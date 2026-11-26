@@ -1000,6 +1000,17 @@ int GetNodeOrder( ASTNode* t )
 			}
 			return 3;
 		}
+		else if( t->GetType().storageClass == OP_GROUPSHARED )
+		{
+			// Nor is a `groupshared` global: it is thread-group memory, not a constant. Swept into
+			// `cbuffer Globals` with the order-2 run, `groupshared uint histogram[N]` became a
+			// read-only uniform member, and every write to it a store to a uniform block --
+			// DXC's SPIR-V output then fails VUID-StandaloneSpirv-Uniform-06925 and the effect does
+			// not compile for Vulkan at all (the histogram exposure passes, OccluderManagement).
+			// FXC let the same declaration through for DX12. Placed with the other non-constant
+			// globals, after the resources.
+			return 3;
+		}
 		else
 		{
 			return 2;
@@ -1136,9 +1147,11 @@ void CreateGlobalsCB( ParserState& state )
 					continue;
 				}
 			}
-			// Not a resource, and not `static` (const or not): see GetNodeOrder. Stated here too so
-			// that a reordering elsewhere cannot silently put a static back into the cbuffer.
-			if( !GetRegisterType( child->GetType() ) && child->GetType().storageClass != OP_STATIC )
+			// Not a resource, not `static` (const or not) and not `groupshared`: see GetNodeOrder.
+			// Stated here too so that a reordering elsewhere cannot silently put one of them back
+			// into the cbuffer.
+			if( !GetRegisterType( child->GetType() ) && child->GetType().storageClass != OP_STATIC
+				&& child->GetType().storageClass != OP_GROUPSHARED )
 			{
 				varStart = std::min( varStart, i );
 				varEnd = std::max( varEnd, i );
