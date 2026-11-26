@@ -1,7 +1,11 @@
 // Copyright © 2023 CCP ehf.
 
 #include "StdAfx.h"
+#include <algorithm>
+#include <cstdlib>
+#include <map>
 #include <set>
+#include <string>
 #include "Tr2Renderer.h"
 #include "Shader/Tr2Effect.h"
 #include "Shader/Tr2Shader.h"
@@ -838,6 +842,102 @@ bool Tr2Renderer::DrawTexture( Tr2RenderContext& renderContext, Tr2Material* eff
 }
 
 // --------------------------------------------------------------------------------------
+// TRINITY_DISPATCH_STATS=<frames>: how many compute dispatches each effect and technique
+// actually issued, summed per frame and reported every <frames> frames (one log line per
+// effect and technique, then a line with the window's frame count). Off unless asked for, read
+// once. It exists to show that a compute pass runs, not only that its effect loaded: the two
+// RunComputeShader logs below fire once per material when nothing is dispatched, and the
+// technique-name overload and the indirect variant say nothing either way. Every compute
+// dispatch in trinity goes through the three functions below, so counting here sees all of
+// them. A count is taken when the render context accepted the dispatch.
+// --------------------------------------------------------------------------------------
+namespace
+{
+uint32_t DispatchStatsWindow()
+{
+	static const uint32_t frames = [] {
+		const char* value = getenv( "TRINITY_DISPATCH_STATS" );
+		const long parsed = value ? strtol( value, nullptr, 10 ) : 0;
+		return parsed > 0 ? uint32_t( parsed ) : uint32_t( 0 );
+	}();
+	return frames;
+}
+
+struct DispatchTally
+{
+	uint64_t total = 0;
+	uint64_t minPerFrame = UINT64_MAX;
+	uint64_t maxPerFrame = 0;
+	uint32_t framesSeen = 0;
+};
+
+std::map<std::string, uint64_t> s_dispatchesThisFrame;
+std::map<std::string, DispatchTally> s_dispatchWindow;
+uint32_t s_dispatchWindowFrames = 0;
+uint64_t s_dispatchWindows = 0;
+
+void NoteDispatch( const Tr2Material* effect, const char* technique, const char* kind )
+{
+	if( !DispatchStatsWindow() )
+	{
+		return;
+	}
+	const Tr2Effect* asEffect = dynamic_cast<const Tr2Effect*>( effect );
+	const char* path = asEffect && asEffect->GetEffectPathName() ? asEffect->GetEffectPathName() : "(not a Tr2Effect)";
+	std::string key( path );
+	key += " | ";
+	key += technique ? technique : "";
+	key += " | ";
+	key += kind;
+	++s_dispatchesThisFrame[key];
+}
+
+void EndDispatchFrame()
+{
+	const uint32_t window = DispatchStatsWindow();
+	if( !window )
+	{
+		return;
+	}
+	for( auto& entry : s_dispatchesThisFrame )
+	{
+		s_dispatchWindow[entry.first];
+	}
+	for( auto& entry : s_dispatchWindow )
+	{
+		auto found = s_dispatchesThisFrame.find( entry.first );
+		const uint64_t count = found == s_dispatchesThisFrame.end() ? 0 : found->second;
+		DispatchTally& tally = entry.second;
+		tally.total += count;
+		tally.minPerFrame = std::min( tally.minPerFrame, count );
+		tally.maxPerFrame = std::max( tally.maxPerFrame, count );
+		++tally.framesSeen;
+	}
+	s_dispatchesThisFrame.clear();
+	if( ++s_dispatchWindowFrames < window )
+	{
+		return;
+	}
+	++s_dispatchWindows;
+	for( auto& entry : s_dispatchWindow )
+	{
+		const DispatchTally& tally = entry.second;
+		// An effect first seen part-way through the window dispatched nothing in the frames
+		// before it, so its minimum is zero.
+		const uint64_t minimum = tally.framesSeen < s_dispatchWindowFrames ? 0 : tally.minPerFrame;
+		CCP_LOG( "dispatch stats: window=%llu frames=%u per_frame_avg=%.2f min=%llu max=%llu total=%llu | %s",
+				 (unsigned long long)s_dispatchWindows, s_dispatchWindowFrames,
+				 double( tally.total ) / double( s_dispatchWindowFrames ), (unsigned long long)minimum,
+				 (unsigned long long)tally.maxPerFrame, (unsigned long long)tally.total, entry.first.c_str() );
+	}
+	CCP_LOG( "dispatch stats: window=%llu frames=%u effects=%u (end of window)",
+			 (unsigned long long)s_dispatchWindows, s_dispatchWindowFrames, unsigned( s_dispatchWindow.size() ) );
+	s_dispatchWindow.clear();
+	s_dispatchWindowFrames = 0;
+}
+}
+
+// --------------------------------------------------------------------------------------
 // Description:
 //   Execute compute shaders in all passes of the specified effect. The function will
 //   unset bound UAVs after each pass.
@@ -890,6 +990,7 @@ bool Tr2Renderer::RunComputeShader( Tr2Material* effect,
 			shader->ApplyAllStateForPass( 0, i, renderContext );
 			effect->ApplyMaterialDataForPass( 0, i, renderContext );
 			CR_RETURN_VAL( renderContext.RunComputeShader( groupDimX, groupDimY, groupDimZ ), false );
+			NoteDispatch( effect, technique.name.c_str(), "direct" );
 			result = true;
 		}
 	}
@@ -951,6 +1052,7 @@ bool Tr2Renderer::RunComputeShader(
 			shader->ApplyAllStateForPass( techniqueIndex, i, renderContext );
 			effect->ApplyMaterialDataForPass( techniqueIndex, i, renderContext );
 			CR_RETURN_VAL( renderContext.RunComputeShader( groupDimX, groupDimY, groupDimZ ), false );
+			NoteDispatch( effect, techniqueName.c_str(), "direct" );
 			result = true;
 		}
 	}
@@ -997,6 +1099,7 @@ bool Tr2Renderer::RunComputeShaderIndirect( Tr2Material* effect, Tr2BufferAL& in
 			shader->ApplyAllStateForPass( 0, uint32_t( i ), renderContext );
 			effect->ApplyMaterialDataForPass( 0, uint32_t( i ), renderContext );
 			CR_RETURN_VAL( renderContext.RunComputeShaderIndirect( indirectParams, offset ), false );
+			NoteDispatch( effect, technique.name.c_str(), "indirect" );
 		}
 	}
 	return true;
@@ -1084,6 +1187,8 @@ void Tr2Renderer::BeginFrame()
 
 void Tr2Renderer::EndFrame()
 {
+	EndDispatchFrame();
+
 	if( s_debugTextRenderer )
 	{
 		s_debugTextRenderer->Clear();
