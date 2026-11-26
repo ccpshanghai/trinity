@@ -9,6 +9,11 @@
 #define PLATFORM_DX11 2
 #define PLATFORM_DX12 6
 #define PLATFORM_METAL 10
+// Vulkan (Android): SPIR-V from DXC, HLSL 2018, vulkan1.3. The same value EVE's Compile.fxh uses
+// for it, so that `PLATFORM 20` means one thing to every effect. Capabilities as in the mobile
+// technical route: compute, MSAA reads, size queries, Load, precise and 64 KB constant buffers
+// yes; geometry shaders, heap views and ray tracing no.
+#define PLATFORM_VULKAN 20
 
 #ifndef PLATFORM
 #error Missing value for PLATFORM macro
@@ -39,7 +44,7 @@
 #endif
 
 // Maximum size of constant buffer in bytes
-#if PLATFORM==PLATFORM_DX11 || PLATFORM==PLATFORM_DX12
+#if PLATFORM==PLATFORM_DX11 || PLATFORM==PLATFORM_DX12 || PLATFORM==PLATFORM_VULKAN
 #define PLATFORM_MAX_CONSTANT_BUFFER_SIZE 65536
 #else
 #define PLATFORM_MAX_CONSTANT_BUFFER_SIZE 4096
@@ -52,8 +57,8 @@
 #define PLATFORM_SUPPORTS_RAY_TRACING 0
 #endif
 
-// Support for "precise" keyword is for DirectX only
-#if PLATFORM==PLATFORM_DX11 || PLATFORM==PLATFORM_DX12
+// Support for the "precise" keyword: DirectX, and Vulkan, whose HLSL goes through DXC as well
+#if PLATFORM==PLATFORM_DX11 || PLATFORM==PLATFORM_DX12 || PLATFORM==PLATFORM_VULKAN
 #define DX11_PRECISE precise
 #else
 #define DX11_PRECISE
