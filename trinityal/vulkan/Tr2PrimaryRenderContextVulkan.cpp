@@ -773,6 +773,12 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// Tr2PipelineStatsQueryAL cannot be implemented at all without this.
 	enabledFeatures.pipelineStatisticsQuery = physicalDevice.features.pipelineStatisticsQuery;
 
+	// Texture gathers with an offset (HLSL GatherRed( s, uv, offset ) and friends) compile to
+	// SPIR-V that declares the ImageGatherExtended capability, which is legal only with this
+	// feature enabled -- VUID-VkShaderModuleCreateInfo-pCode-08740 otherwise. EVE's SSAO (AMD
+	// FidelityFX CACAO) gathers that way in seven of its compute shaders.
+	enabledFeatures.shaderImageGatherExtended = physicalDevice.features.shaderImageGatherExtended;
+
 	VkDeviceCreateInfo device_create_info = {
 		VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
 		&enabledDynamicRendering,
