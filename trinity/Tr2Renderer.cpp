@@ -841,6 +841,46 @@ bool Tr2Renderer::DrawTexture( Tr2RenderContext& renderContext, Tr2Material* eff
 	return false;
 }
 
+
+// --------------------------------------------------------------------------------------
+// Skipped compute dispatches are logged the way Tr2Blitter logs skipped draws: once when a
+// material starts being skipped, and once when it dispatches again, with the number of calls
+// in between. "Skipped while its effect was still loading, for the first few frames" and
+// "skipped for the whole run" are the benign and the fatal reading of the same first line, and
+// only the second line tells them apart. All three RunComputeShader functions report this way;
+// the technique-name overload and the indirect variant used to skip without a word.
+// --------------------------------------------------------------------------------------
+namespace
+{
+std::map<const Tr2Material*, uint32_t> s_computeSkipping;
+
+void NoteComputeSkipped( const Tr2Material* effect, const char* what )
+{
+	auto inserted = s_computeSkipping.emplace( effect, 0u );
+	if( inserted.second )
+	{
+		const Tr2Effect* asEffect = dynamic_cast<const Tr2Effect*>( effect );
+		CCP_LOGERR( "Tr2Renderer::RunComputeShader: %s: %s (%s)", what,
+					asEffect && asEffect->GetEffectPathName() ? asEffect->GetEffectPathName() : "(not a Tr2Effect)",
+					asEffect ? asEffect->DescribeShaderResolution() : "-" );
+	}
+	++inserted.first->second;
+}
+
+void NoteComputeResumed( const Tr2Material* effect )
+{
+	auto found = s_computeSkipping.find( effect );
+	if( found == s_computeSkipping.end() )
+	{
+		return;
+	}
+	const Tr2Effect* asEffect = dynamic_cast<const Tr2Effect*>( effect );
+	CCP_LOG( "Tr2Renderer::RunComputeShader: dispatch resumed after %u skipped: %s", found->second,
+			 asEffect && asEffect->GetEffectPathName() ? asEffect->GetEffectPathName() : "(not a Tr2Effect)" );
+	s_computeSkipping.erase( found );
+}
+}
+
 // --------------------------------------------------------------------------------------
 // TRINITY_DISPATCH_STATS=<frames>: how many compute dispatches each effect and technique
 // actually issued, summed per frame and reported every <frames> frames (one log line per
@@ -962,19 +1002,12 @@ bool Tr2Renderer::RunComputeShader( Tr2Material* effect,
 	auto shader = effect->GetShaderStateInterface();
 	if( !shader )
 	{
-		// Once per material, as Tr2Blitter does: a compute pass that is skipped here leaves
-		// its output texture holding whatever the pool last put there, and the pass that
-		// samples it next has no way of knowing.
-		static std::set<const Tr2Material*> logged;
-		if( logged.insert( effect ).second )
-		{
-			const Tr2Effect* asEffect = dynamic_cast<const Tr2Effect*>( effect );
-			CCP_LOGERR( "Tr2Renderer::RunComputeShader: dispatch skipped, the material has no shader state: %s (%s)",
-						asEffect && asEffect->GetEffectPathName() ? asEffect->GetEffectPathName() : "(not a Tr2Effect)",
-						asEffect ? asEffect->DescribeShaderResolution() : "-" );
-		}
+		// A compute pass that is skipped here leaves its output texture holding whatever the
+		// pool last put there, and the pass that samples it next has no way of knowing.
+		NoteComputeSkipped( effect, "dispatch skipped, the material has no shader state" );
 		return false;
 	}
+	NoteComputeResumed( effect );
 	bool result = false;
 	auto& desc = shader->GetEffectDescription();
 	if( desc.techniques.empty() )
@@ -1030,8 +1063,10 @@ bool Tr2Renderer::RunComputeShader(
 	auto shader = effect->GetShaderStateInterface();
 	if( !shader )
 	{
+		NoteComputeSkipped( effect, "dispatch skipped, the material has no shader state" );
 		return false;
 	}
+	NoteComputeResumed( effect );
 	uint32_t techniqueIndex;
 	if( !shader->GetTechniqueIndex( techniqueName, techniqueIndex ) )
 	{
@@ -1082,8 +1117,10 @@ bool Tr2Renderer::RunComputeShaderIndirect( Tr2Material* effect, Tr2BufferAL& in
 	auto shader = effect->GetShaderStateInterface();
 	if( !shader )
 	{
+		NoteComputeSkipped( effect, "dispatch skipped, the material has no shader state" );
 		return false;
 	}
+	NoteComputeResumed( effect );
 
 	auto& desc = shader->GetEffectDescription();
 	if( desc.techniques.empty() )
