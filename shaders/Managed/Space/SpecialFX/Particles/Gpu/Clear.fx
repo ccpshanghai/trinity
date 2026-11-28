@@ -1,5 +1,6 @@
 // Copyright © 2026 CCP ehf.
 
+#include "../../../../../include/Carbon/System.fxh"
 #include "../../../../../include/Carbon/SpaceScene/GpuParticles.fxh"
 
 struct PerObjectVSData
@@ -8,7 +9,15 @@ struct PerObjectVSData
 } PerObjectVS;
 
 RWStructuredBuffer<uint> DeadBuffer;
+#if PLATFORM == PLATFORM_VULKAN
+// On Vulkan a typed RWBuffer is a storage texel buffer, and the Adreno 740 driver fails to
+// build a compute pipeline that does atomics on one (vkCreateComputePipelines returns
+// VK_ERROR_UNKNOWN for PopulateDead). As a structured buffer the same memory is a plain storage
+// buffer. Probe for prototype-android-shaders, 2026-11-28; other platforms are unchanged.
+RWStructuredBuffer<int> ParticleCounters;
+#else
 RWBuffer<int> ParticleCounters;
+#endif
 RWStructuredBuffer<GpuParticleData> ParticleBuffer;
 
 
