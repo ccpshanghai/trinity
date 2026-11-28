@@ -92,7 +92,14 @@ namespace TrinityALImpl
 			stride = GetBytesPerPixel( desc.format );
 		}
 
-		if( HasFlag( desc.gpuUsage, Tr2GpuUsage::INDEX_BUFFER ) && stride != 2 && stride != 4 )
+		// A pure index buffer must have a 16- or 32-bit stride. A buffer that is also a vertex
+		// buffer is a byte pool that index and vertex data are suballocated from -- the shared
+		// geometry buffer Tr2SuballocatedBuffer grows with stride 1 -- and its index type comes
+		// from the stride passed at bind time (SetIndices), not from this description: a
+		// VkBuffer carries no index type. Rejecting the pool made every growth of it fail
+		// ("Failed to allocate 64 MBs for buffer 'TriGeometryRes shared vertex/index buffer'").
+		if( HasFlag( desc.gpuUsage, Tr2GpuUsage::INDEX_BUFFER ) && !HasFlag( desc.gpuUsage, Tr2GpuUsage::VERTEX_BUFFER ) &&
+			stride != 2 && stride != 4 )
 		{
 			return E_INVALIDARG;
 		}
