@@ -1878,6 +1878,12 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 	auto* program = m_pipelineSource.m_shaderProgram.m_program.get();
 	if( !program || !program->m_pipelineLayout || program->m_shaderInfo.empty() )
 	{
+		// Every failure of this function is reported here and below, also in release:
+		// Tr2Renderer::RunComputeShader turns it into a bare `false` (CR_RETURN_VAL logs only
+		// in debug), and a multi-pass compute effect then stops at the failing pass without a
+		// trace -- the GPU particle Clear.fx on the S23 (2026-11-28, prototype-android-shaders).
+		CCP_AL_LOGWARN_LIMITED( "Vulkan: dispatch %ux%ux%u failed: no program (%p), pipeline layout or compute stage",
+								groupDimX, groupDimY, groupDimZ, static_cast<const void*>( program ) );
 		return E_INVALIDCALL;
 	}
 
@@ -1905,7 +1911,14 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 			VK_NULL_HANDLE,
 			0
 		};
-		CR_RETURN_HR( Vk2Al( vkCreateComputePipelines( m_owner->m_device, m_owner->m_pipelineCache, 1, &pipelineInfo, nullptr, &m_computePipeline ) ) );
+		const VkResult created = vkCreateComputePipelines( m_owner->m_device, m_owner->m_pipelineCache, 1, &pipelineInfo, nullptr, &m_computePipeline );
+		if( created != VK_SUCCESS )
+		{
+			CCP_AL_LOGWARN_LIMITED( "Vulkan: dispatch %ux%ux%u failed: vkCreateComputePipelines returned %d (program %p)",
+									groupDimX, groupDimY, groupDimZ, int( created ), static_cast<const void*>( program ) );
+			m_computePipeline = VK_NULL_HANDLE;
+		}
+		CR_RETURN_HR( Vk2Al( created ) );
 	}
 
 	// The draw path moves the resource set's images into the layouts its descriptors
@@ -1941,10 +1954,22 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 
 	if( m_bindings.GetProgram() )
 	{
-		FORWARD_HR( m_bindings.Commit( *m_owner, m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE ) );
+		const HRESULT committed = m_bindings.Commit( *m_owner, m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE );
+		if( FAILED( committed ) )
+		{
+			CCP_AL_LOGWARN_LIMITED( "Vulkan: dispatch %ux%ux%u failed: resource bindings commit returned 0x%08x (program %p)",
+									groupDimX, groupDimY, groupDimZ, unsigned( committed ), static_cast<const void*>( program ) );
+			return committed;
+		}
 	}
 
-	FORWARD_HR( BindConstantBuffers( VK_PIPELINE_BIND_POINT_COMPUTE ) );
+	const HRESULT constants = BindConstantBuffers( VK_PIPELINE_BIND_POINT_COMPUTE );
+	if( FAILED( constants ) )
+	{
+		CCP_AL_LOGWARN_LIMITED( "Vulkan: dispatch %ux%ux%u failed: constant buffer binding returned 0x%08x (program %p)",
+								groupDimX, groupDimY, groupDimZ, unsigned( constants ), static_cast<const void*>( program ) );
+		return constants;
+	}
 
 	if( DrawLogEnabled() ) { TrinityALImpl::CountDispatchVulkan(); }
 	vkCmdDispatch( m_commandBuffer, groupDimX, groupDimY, groupDimZ );
