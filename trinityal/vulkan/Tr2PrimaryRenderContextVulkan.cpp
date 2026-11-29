@@ -680,8 +680,9 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// synchronization2 rides the same policy: every barrier and submit in the backend is
 	// the 2 form, so it is required, not preferred. Same version bracket, same clean
 	// failure.
-	// shaderDemoteToHelperInvocation: what dxc emits for `discard` when the target is
-	// vulkan1.3 (OpDemoteToHelperInvocation, capability DemoteToHelperInvocation), so every
+	// shaderDemoteToHelperInvocation: what dxc emits for `discard` (OpDemoteToHelperInvocation,
+	// capability DemoteToHelperInvocation; the shaders are vulkan1.1 with
+	// SPV_EXT_demote_to_helper_invocation since 2026-11-29, vulkan1.3 before), so every
 	// effect with a discard declares it and vkCreateShaderModule refuses the module unless the
 	// feature is enabled -- VUID-VkShaderModuleCreateInfo-pCode-08740, twelve modules per
 	// shippreview frame on the S23 (2026-09-10). Core in 1.3 and required there, so on the

@@ -157,11 +157,12 @@ namespace
 					instanceVersion = VK_API_VERSION_1_0;
 				}
 			}
-			// The shader pipeline emits SPIR-V 1.6 for vulkan1.3, and a module
-			// targeting a newer environment than the instance declares is a
-			// validation error. A loader older than 1.3 therefore cannot run
-			// anything this backend produces: fail here, loudly, instead of
-			// creating an instance the first shader would invalidate.
+			// The backend requires Vulkan 1.3: dynamic rendering and synchronization2
+			// are used everywhere, as core. (The shaders are SPIR-V 1.3 since
+			// 2026-11-29 -- vulkan1.1 plus the demote extension -- so they no longer
+			// set the floor themselves.) A loader older than 1.3 cannot run this
+			// backend: fail here, loudly, instead of creating an instance that the
+			// first render pass would invalidate.
 			if( instanceVersion < VK_API_VERSION_1_3 )
 			{
 				CCP_AL_LOGERR( "Vulkan loader reports %u.%u; this backend requires 1.3",
