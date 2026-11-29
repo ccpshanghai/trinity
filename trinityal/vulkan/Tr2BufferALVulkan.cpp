@@ -131,11 +131,7 @@ namespace TrinityALImpl
 		}
 		if( HasFlag( desc.gpuUsage, Tr2GpuUsage::UNORDERED_ACCESS ) )
 		{
-			// A typed UAV buffer may also be bound as a storage buffer: a shader that does
-			// atomics on it declares it structured on Vulkan, because the Adreno 740 driver
-			// cannot build a pipeline with atomics on a storage texel buffer (GPU particle
-			// counters, Clear.fx). The bit is always legal on a VkBuffer.
-			usage |= isTypedBuffer ? ( VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT ) : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+			usage |= isTypedBuffer ? VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 		}
 
 		// CreateBuffer takes VkMemoryPropertyFlagBits, not VkMemoryPropertyFlags, so a
