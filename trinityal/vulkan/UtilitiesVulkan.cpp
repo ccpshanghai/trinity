@@ -124,6 +124,11 @@ namespace TrinityALImpl
 		case Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_6x6_UNORM_SRGB: return VK_FORMAT_ASTC_6x6_SRGB_BLOCK;
 		case Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_8x8_UNORM: return VK_FORMAT_ASTC_8x8_UNORM_BLOCK;
 		case Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_8x8_UNORM_SRGB: return VK_FORMAT_ASTC_8x8_SRGB_BLOCK;
+		// ASTC HDR: the same blocks decoded to half float. Only usable when the device was created
+		// with textureCompressionASTC_HDR (logged at device creation); an HDR .ktx2 on a device
+		// without it fails to create. No sRGB sibling.
+		case Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_4x4_SFLOAT: return VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK;
+		case Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_6x6_SFLOAT: return VK_FORMAT_ASTC_6x6_SFLOAT_BLOCK;
 		default:
 			return VK_FORMAT_UNDEFINED;
 		}

@@ -687,7 +687,14 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// feature is enabled -- VUID-VkShaderModuleCreateInfo-pCode-08740, twelve modules per
 	// shippreview frame on the S23 (2026-09-10). Core in 1.3 and required there, so on the
 	// devices this backend runs on it is always reported; queried anyway, and enabled only if so.
-	VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures supportedDemote = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES };
+	// textureCompressionASTC_HDR: the half-float ASTC formats (HDR cube maps). Core in 1.3 as an
+	// optional feature; below 1.3 it is VK_EXT_texture_compression_astc_hdr, which no device this
+	// backend targets needs, so it is only queried on 1.3 (the struct is not legal in the chain
+	// otherwise) and reported 0 below that.
+	const bool astcHdrQueryable = physicalDevice.properties.apiVersion >= VK_API_VERSION_1_3;
+	VkPhysicalDeviceTextureCompressionASTCHDRFeatures supportedAstcHdr = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXTURE_COMPRESSION_ASTC_HDR_FEATURES };
+	VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures supportedDemote = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES,
+		astcHdrQueryable ? &supportedAstcHdr : nullptr };
 	VkPhysicalDeviceSynchronization2Features supportedSynchronization2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, &supportedDemote };
 	VkPhysicalDeviceDynamicRenderingFeatures supportedDynamicRendering = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, &supportedSynchronization2 };
 	VkPhysicalDeviceFeatures2 supportedFeatures2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &supportedDynamicRendering };
@@ -735,7 +742,11 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 		extensions.push_back( VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME );
 	}
 
-	VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures enabledDemote = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES };
+	// Enabled when reported, like ASTC LDR below; chained only where it was queried.
+	VkPhysicalDeviceTextureCompressionASTCHDRFeatures enabledAstcHdr = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXTURE_COMPRESSION_ASTC_HDR_FEATURES };
+	enabledAstcHdr.textureCompressionASTC_HDR = supportedAstcHdr.textureCompressionASTC_HDR;
+	VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures enabledDemote = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES,
+		astcHdrQueryable ? &enabledAstcHdr : nullptr };
 	enabledDemote.shaderDemoteToHelperInvocation = supportedDemote.shaderDemoteToHelperInvocation;
 	if( !supportedDemote.shaderDemoteToHelperInvocation )
 	{
@@ -784,10 +795,11 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// device that reports it, so the format table's ASTC rows are only reachable through
 	// Tr2CapsAL::SupportsAstcTextures, which is set from this enabled value below. One line in the
 	// log says what the device reported and what was enabled, so a run shows which path its
-	// textures took (.ktx2/ASTC or .dds/BC).
+	// textures took (.ktx2/ASTC or .dds/BC). ASTC HDR on the same line, enabled above.
 	enabledFeatures.textureCompressionASTC_LDR = physicalDevice.features.textureCompressionASTC_LDR;
-	CCP_LOG( "Vulkan texture compression: ASTC_LDR reported=%d enabled=%d",
-		int( physicalDevice.features.textureCompressionASTC_LDR ), int( enabledFeatures.textureCompressionASTC_LDR ) );
+	CCP_LOG( "Vulkan texture compression: ASTC_LDR reported=%d enabled=%d ASTC_HDR reported=%d enabled=%d",
+		int( physicalDevice.features.textureCompressionASTC_LDR ), int( enabledFeatures.textureCompressionASTC_LDR ),
+		int( supportedAstcHdr.textureCompressionASTC_HDR ), int( astcHdrQueryable && enabledAstcHdr.textureCompressionASTC_HDR ) );
 
 	VkDeviceCreateInfo device_create_info = {
 		VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,

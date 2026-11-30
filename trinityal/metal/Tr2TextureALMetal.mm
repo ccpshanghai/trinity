@@ -277,6 +277,25 @@ ALResult Tr2TextureAL::Create( const Tr2BitmapDimensions& desc,
 			msaa.samples,
 			desc.GetType() == Tr2RenderContextEnum::TEX_TYPE_CUBE ? 1 : desc.GetArraySize() );
 
+		// One line per ASTC HDR cube map, so a device run shows the half-float format was created
+		// as such (and not quietly something else): the HDR cube maps are new with this format.
+		if( desc.GetType() == Tr2RenderContextEnum::TEX_TYPE_CUBE &&
+			( desc.GetFormat() == Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_4x4_SFLOAT ||
+				desc.GetFormat() == Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_6x6_SFLOAT ) )
+		{
+			const char* name = desc.GetFormat() == Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_4x4_SFLOAT
+				? "MTLPixelFormatASTC_4x4_HDR"
+				: "MTLPixelFormatASTC_6x6_HDR";
+			if( m_mtlTexture )
+			{
+				CCP_AL_LOG( "Metal: %s cube map created, %ux%u, %u mips", name, desc.GetWidth(), desc.GetHeight(), mipMapCount );
+			}
+			else
+			{
+				CCP_AL_LOGERR( "Metal: %s cube map NOT created, %ux%u, %u mips", name, desc.GetWidth(), desc.GetHeight(), mipMapCount );
+			}
+		}
+
 		if( initialData )
 		{
 			uint32_t sliceCount = desc.GetArraySize();
