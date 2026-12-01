@@ -1053,6 +1053,13 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 		// draws a best-practices advisory per device; the dummy has one mip either way.
 		dummySamplerInfo.maxLod = VK_LOD_CLAMP_NONE;
 		vkCreateSampler( m_device, &dummySamplerInfo, nullptr, &m_dummySampler );
+
+		// Not fatal: without them an unset non-2D SRV is left unwritten, as before.
+		if( FAILED( CreateZeroImagesVulkan() ) )
+		{
+			CCP_AL_LOGERR( "Vulkan: could not create the zero fallback images; unset non-2D texture SRVs stay unwritten" );
+			DestroyZeroImagesVulkan();
+		}
 	}
 
 	if( m_events )
@@ -1089,6 +1096,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 		vkDestroySampler( m_device, m_dummySampler, nullptr );
 		m_dummySampler = VK_NULL_HANDLE;
 	}
+	DestroyZeroImagesVulkan();
 
 	m_defaultBackBuffer.m_texture->Destroy();
 
@@ -1428,6 +1436,201 @@ VkImageView Tr2PrimaryRenderContextAL::GetDummyImageViewVulkan() const
 	return m_dummyTexture.IsValid()
 		? m_dummyTexture.m_texture->GetImageView( Tr2RenderContextEnum::COLOR_SPACE_LINEAR )
 		: VK_NULL_HANDLE;
+}
+
+VkImageView Tr2PrimaryRenderContextAL::GetZeroImageViewVulkan( Tr2ShaderRegisterAL::RegisterType registerType ) const
+{
+	if( registerType < Tr2ShaderRegisterAL::SRV_TEXTURE1D || registerType > Tr2ShaderRegisterAL::SRV_TEXTURECUBEARRAY )
+	{
+		return VK_NULL_HANDLE;
+	}
+	return m_zeroImageViews[registerType - Tr2ShaderRegisterAL::SRV_TEXTURE1D];
+}
+
+// See GetZeroImageViewVulkan. Called once, at device creation, while the first frame's
+// command buffer records: the clears and the barriers into SHADER_READ_ONLY_OPTIMAL go
+// ahead of any draw that could sample the images.
+ALResult Tr2PrimaryRenderContextAL::CreateZeroImagesVulkan()
+{
+	// RGBA8 UNORM: sampling, transfer and colour-attachment support (which multisampling
+	// needs) are all mandatory for it, in every image type. A float view, so it matches
+	// a shader that declares float components; an integer Texture2DArray<uint> would not
+	// match it, the same as the 2D dummy.
+	const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+	const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
+	// The lowest sample count above 1 that the format offers for sampling. Texture2DMS
+	// does not declare one, so any count matches the shader.
+	VkSampleCountFlagBits msSamples = VK_SAMPLE_COUNT_1_BIT;
+	{
+		VkImageFormatProperties properties = {};
+		if( vkGetPhysicalDeviceImageFormatProperties( m_physicalDevice, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0, &properties ) == VK_SUCCESS )
+		{
+			for( uint32_t bit = VK_SAMPLE_COUNT_2_BIT; bit <= VK_SAMPLE_COUNT_64_BIT; bit <<= 1 )
+			{
+				if( properties.sampleCounts & bit )
+				{
+					msSamples = VkSampleCountFlagBits( bit );
+					break;
+				}
+			}
+		}
+	}
+
+	struct ImageSpec
+	{
+		VkImageType type;
+		uint32_t layers;
+		VkImageCreateFlags flags;
+		VkSampleCountFlagBits samples;
+	};
+	const ImageSpec images[ZERO_IMAGE_COUNT] = {
+		{ VK_IMAGE_TYPE_1D, 1, 0, VK_SAMPLE_COUNT_1_BIT },
+		{ VK_IMAGE_TYPE_2D, 6, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, VK_SAMPLE_COUNT_1_BIT },
+		{ VK_IMAGE_TYPE_2D, 1, 0, msSamples },
+		{ VK_IMAGE_TYPE_3D, 1, 0, VK_SAMPLE_COUNT_1_BIT },
+	};
+
+	for( uint32_t i = 0; i < ZERO_IMAGE_COUNT; ++i )
+	{
+		if( i == ZERO_IMAGE_2DMS && msSamples == VK_SAMPLE_COUNT_1_BIT )
+		{
+			CCP_AL_LOGWARN( "Vulkan: no multisampled sampled-image support for R8G8B8A8_UNORM; unset Texture2DMS SRVs stay unwritten" );
+			continue;
+		}
+		VkImageCreateInfo createInfo = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+		createInfo.flags = images[i].flags;
+		createInfo.imageType = images[i].type;
+		createInfo.format = format;
+		createInfo.extent = { 1, 1, 1 };
+		createInfo.mipLevels = 1;
+		createInfo.arrayLayers = images[i].layers;
+		createInfo.samples = images[i].samples;
+		createInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+		createInfo.usage = usage;
+		createInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		createInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		CR_RETURN_HR( Vk2Al( vkCreateImage( m_device, &createInfo, nullptr, &m_zeroImages[i] ) ) );
+
+		VkMemoryRequirements requirements;
+		vkGetImageMemoryRequirements( m_device, m_zeroImages[i], &requirements );
+		CR_RETURN_HR( TrinityALImpl::AllocateMemory( m_zeroImageMemory[i], requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, *this ) );
+		CR_RETURN_HR( Vk2Al( vkBindImageMemory( m_device, m_zeroImages[i], m_zeroImageMemory[i], 0 ) ) );
+	}
+
+	struct ViewSpec
+	{
+		Tr2ShaderRegisterAL::RegisterType registerType;
+		ZeroImageKind image;
+		VkImageViewType viewType;
+		uint32_t layers;
+	};
+	const ViewSpec views[] = {
+		{ Tr2ShaderRegisterAL::SRV_TEXTURE1D, ZERO_IMAGE_1D, VK_IMAGE_VIEW_TYPE_1D, 1 },
+		{ Tr2ShaderRegisterAL::SRV_TEXTURE1DARRAY, ZERO_IMAGE_1D, VK_IMAGE_VIEW_TYPE_1D_ARRAY, 1 },
+		{ Tr2ShaderRegisterAL::SRV_TEXTURE2DARRAY, ZERO_IMAGE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, 6 },
+		{ Tr2ShaderRegisterAL::SRV_TEXTURE2DMS, ZERO_IMAGE_2DMS, VK_IMAGE_VIEW_TYPE_2D, 1 },
+		{ Tr2ShaderRegisterAL::SRV_TEXTURE2DMSARRAY, ZERO_IMAGE_2DMS, VK_IMAGE_VIEW_TYPE_2D_ARRAY, 1 },
+		{ Tr2ShaderRegisterAL::SRV_TEXTURE3D, ZERO_IMAGE_3D, VK_IMAGE_VIEW_TYPE_3D, 1 },
+		{ Tr2ShaderRegisterAL::SRV_TEXTURECUBE, ZERO_IMAGE_2D, VK_IMAGE_VIEW_TYPE_CUBE, 6 },
+		{ Tr2ShaderRegisterAL::SRV_TEXTURECUBEARRAY, ZERO_IMAGE_2D, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, 6 },
+	};
+	for( const auto& view : views )
+	{
+		if( m_zeroImages[view.image] == VK_NULL_HANDLE )
+		{
+			continue;
+		}
+		// VUID-VkImageViewCreateInfo-viewType-01004. A shader declaring TextureCubeArray
+		// cannot be created without the feature either, so nothing is lost.
+		if( view.viewType == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY && !m_enabledFeatures.imageCubeArray )
+		{
+			continue;
+		}
+		VkImageViewCreateInfo createInfo = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+		createInfo.image = m_zeroImages[view.image];
+		createInfo.viewType = view.viewType;
+		createInfo.format = format;
+		createInfo.components = { VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY };
+		createInfo.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, view.layers };
+		CR_RETURN_HR( Vk2Al( vkCreateImageView( m_device, &createInfo, nullptr, &m_zeroImageViews[view.registerType - Tr2ShaderRegisterAL::SRV_TEXTURE1D] ) ) );
+	}
+
+	// UNDEFINED -> TRANSFER_DST, clear to transparent black, -> SHADER_READ_ONLY_OPTIMAL.
+	// The read side is every stage: a fallback can be bound to a vertex, fragment or
+	// compute shader alike.
+	VkImageMemoryBarrier2 barriers[ZERO_IMAGE_COUNT];
+	uint32_t barrierCount = 0;
+	for( uint32_t i = 0; i < ZERO_IMAGE_COUNT; ++i )
+	{
+		if( m_zeroImages[i] == VK_NULL_HANDLE )
+		{
+			continue;
+		}
+		VkImageMemoryBarrier2 barrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+		barrier.srcStageMask = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+		barrier.srcAccessMask = 0;
+		barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+		barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+		barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.image = m_zeroImages[i];
+		barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, images[i].layers };
+		barriers[barrierCount++] = barrier;
+	}
+	if( barrierCount == 0 )
+	{
+		return S_OK;
+	}
+	VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	dependencyInfo.imageMemoryBarrierCount = barrierCount;
+	dependencyInfo.pImageMemoryBarriers = barriers;
+	EndRenderPassVulkan();
+	m_vkCmdPipelineBarrier2( m_commandBuffer, &dependencyInfo );
+
+	const VkClearColorValue zero = {};
+	for( uint32_t b = 0; b < barrierCount; ++b )
+	{
+		vkCmdClearColorImage( m_commandBuffer, barriers[b].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &barriers[b].subresourceRange );
+
+		barriers[b].srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+		barriers[b].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+		barriers[b].dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		barriers[b].dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+		barriers[b].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		barriers[b].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	}
+	m_vkCmdPipelineBarrier2( m_commandBuffer, &dependencyInfo );
+	return S_OK;
+}
+
+void Tr2PrimaryRenderContextAL::DestroyZeroImagesVulkan()
+{
+	// Only from Destroy, after vkDeviceWaitIdle, or from a failed CreateZeroImagesVulkan
+	// before anything was recorded against them; nothing in flight can still read them.
+	for( auto& view : m_zeroImageViews )
+	{
+		if( view != VK_NULL_HANDLE )
+		{
+			vkDestroyImageView( m_device, view, nullptr );
+			view = VK_NULL_HANDLE;
+		}
+	}
+	for( uint32_t i = 0; i < ZERO_IMAGE_COUNT; ++i )
+	{
+		if( m_zeroImages[i] != VK_NULL_HANDLE )
+		{
+			vkDestroyImage( m_device, m_zeroImages[i], nullptr );
+			m_zeroImages[i] = VK_NULL_HANDLE;
+		}
+		if( m_zeroImageMemory[i] != VK_NULL_HANDLE )
+		{
+			vkFreeMemory( m_device, m_zeroImageMemory[i], nullptr );
+			m_zeroImageMemory[i] = VK_NULL_HANDLE;
+		}
+	}
 }
 
 // TRINITY_BINDING_STATS=<frames>: the direct binding model's CPU cost, sampled once per Present
