@@ -1447,9 +1447,8 @@ VkImageView Tr2PrimaryRenderContextAL::GetZeroImageViewVulkan( Tr2ShaderRegister
 	return m_zeroImageViews[registerType - Tr2ShaderRegisterAL::SRV_TEXTURE1D];
 }
 
-// See GetZeroImageViewVulkan. Called once, at device creation, while the first frame's
-// command buffer records: the clears and the barriers into SHADER_READ_ONLY_OPTIMAL go
-// ahead of any draw that could sample the images.
+// See GetZeroImageViewVulkan. Called once, at device creation; the images are cleared and
+// in SHADER_READ_ONLY_OPTIMAL before it returns, ahead of any draw that could sample them.
 ALResult Tr2PrimaryRenderContextAL::CreateZeroImagesVulkan()
 {
 	// RGBA8 UNORM: sampling, transfer and colour-attachment support (which multisampling
@@ -1584,32 +1583,72 @@ ALResult Tr2PrimaryRenderContextAL::CreateZeroImagesVulkan()
 	{
 		return S_OK;
 	}
-	VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-	dependencyInfo.imageMemoryBarrierCount = barrierCount;
-	dependencyInfo.pImageMemoryBarriers = barriers;
-	EndRenderPassVulkan();
-	m_vkCmdPipelineBarrier2( m_commandBuffer, &dependencyInfo );
+	// In a command buffer of its own, submitted and waited for here -- not in the frame's.
+	// SetPresentParameters ends and discards the frame being recorded, and TriDevice calls
+	// it right after creating the device, so a clear recorded into the first frame never
+	// ran: every draw that sampled these found them still UNDEFINED
+	// (VUID-vkCmdDraw-None-09600, r28 on the S23). A one-off stall at device creation.
+	VkCommandBufferAllocateInfo allocateInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+	allocateInfo.commandPool = m_commandPool;
+	allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+	allocateInfo.commandBufferCount = 1;
+	VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+	CR_RETURN_HR( Vk2Al( vkAllocateCommandBuffers( m_device, &allocateInfo, &commandBuffer ) ) );
 
-	const VkClearColorValue zero = {};
-	for( uint32_t b = 0; b < barrierCount; ++b )
+	VkCommandBufferBeginInfo beginInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+	beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	VkResult result = vkBeginCommandBuffer( commandBuffer, &beginInfo );
+	if( result == VK_SUCCESS )
 	{
-		vkCmdClearColorImage( m_commandBuffer, barriers[b].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &barriers[b].subresourceRange );
+		VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+		dependencyInfo.imageMemoryBarrierCount = barrierCount;
+		dependencyInfo.pImageMemoryBarriers = barriers;
+		m_vkCmdPipelineBarrier2( commandBuffer, &dependencyInfo );
 
-		barriers[b].srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-		barriers[b].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-		barriers[b].dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-		barriers[b].dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
-		barriers[b].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-		barriers[b].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		const VkClearColorValue zero = {};
+		for( uint32_t b = 0; b < barrierCount; ++b )
+		{
+			vkCmdClearColorImage( commandBuffer, barriers[b].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &barriers[b].subresourceRange );
+
+			barriers[b].srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+			barriers[b].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+			barriers[b].dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+			barriers[b].dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+			barriers[b].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+			barriers[b].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		}
+		m_vkCmdPipelineBarrier2( commandBuffer, &dependencyInfo );
+		result = vkEndCommandBuffer( commandBuffer );
 	}
-	m_vkCmdPipelineBarrier2( m_commandBuffer, &dependencyInfo );
-	return S_OK;
+	bool submitted = false;
+	if( result == VK_SUCCESS )
+	{
+		// The queue every frame is submitted to (see Present).
+		VkCommandBufferSubmitInfo commandBufferInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
+		commandBufferInfo.commandBuffer = commandBuffer;
+		VkSubmitInfo2 submitInfo = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+		submitInfo.commandBufferInfoCount = 1;
+		submitInfo.pCommandBufferInfos = &commandBufferInfo;
+		result = m_vkQueueSubmit2( m_presentQueue, 1, &submitInfo, VK_NULL_HANDLE );
+		if( result == VK_SUCCESS )
+		{
+			submitted = true;
+			result = vkQueueWaitIdle( m_presentQueue );
+		}
+	}
+	// Freed once nothing can still be executing it: never submitted, or waited for. A
+	// failed wait (a lost device) leaves it to the pool's destruction.
+	if( !submitted || result == VK_SUCCESS )
+	{
+		vkFreeCommandBuffers( m_device, m_commandPool, 1, &commandBuffer );
+	}
+	return Vk2Al( result );
 }
 
 void Tr2PrimaryRenderContextAL::DestroyZeroImagesVulkan()
 {
-	// Only from Destroy, after vkDeviceWaitIdle, or from a failed CreateZeroImagesVulkan
-	// before anything was recorded against them; nothing in flight can still read them.
+	// Only from Destroy, after vkDeviceWaitIdle, or from a failed CreateZeroImagesVulkan,
+	// whose clear either never ran or was waited for; nothing in flight can still read them.
 	for( auto& view : m_zeroImageViews )
 	{
 		if( view != VK_NULL_HANDLE )
