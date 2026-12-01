@@ -1038,13 +1038,39 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 
 		// See the members' comment. Opaque black, matching what D3D9 samples from an
 		// unassigned stage.
+		//
+		// Uploaded through a setup command buffer, not the first frame's: SetPresentParameters
+		// discards that frame (see CreateZeroImagesVulkan) and the upload with it, which left
+		// the texture UNDEFINED and every unset Texture2D reading undefined contents
+		// (VUID-vkCmdDraw-None-09600 in the hangar, image 0x...20, since r26 at least).
+		// Create records its upload into m_commandBuffer, so that names the setup buffer for
+		// the call. Any rendering on the frame's buffer is ended first, as Create itself would
+		// have, so Create's own EndRenderPassVulkan cannot record into the setup buffer.
 		static const uint32_t BLACK = 0xff000000;
 		Tr2SubresourceData dummyData = { &BLACK, sizeof( BLACK ), sizeof( BLACK ) };
-		m_dummyTexture.Create(
-			Tr2BitmapDimensions( 1, 1, 1, Tr2RenderContextEnum::PIXEL_FORMAT_B8G8R8A8_UNORM ),
-			Tr2GpuUsage::SHADER_RESOURCE,
-			&dummyData,
-			*this );
+		VkCommandBuffer setupCommandBuffer = VK_NULL_HANDLE;
+		if( SUCCEEDED( BeginSetupCommandsVulkan( setupCommandBuffer ) ) )
+		{
+			EndRenderPassVulkan();
+			const VkCommandBuffer frameCommandBuffer = m_commandBuffer;
+			m_commandBuffer = setupCommandBuffer;
+			m_dummyTexture.Create(
+				Tr2BitmapDimensions( 1, 1, 1, Tr2RenderContextEnum::PIXEL_FORMAT_B8G8R8A8_UNORM ),
+				Tr2GpuUsage::SHADER_RESOURCE,
+				&dummyData,
+				*this );
+			m_commandBuffer = frameCommandBuffer;
+			if( FAILED( SubmitSetupCommandsVulkan( setupCommandBuffer ) ) )
+			{
+				// Released: an unset Texture2D is then left unwritten, which validation
+				// names, rather than written with a layout the image never reached.
+				m_dummyTexture = Tr2TextureAL();
+			}
+		}
+		if( !m_dummyTexture.IsValid() )
+		{
+			CCP_AL_LOGERR( "Vulkan: could not create the 2D fallback texture; unset Texture2D SRVs stay unwritten" );
+		}
 
 		VkSamplerCreateInfo dummySamplerInfo = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
 		dummySamplerInfo.magFilter = VK_FILTER_NEAREST;
@@ -1588,38 +1614,57 @@ ALResult Tr2PrimaryRenderContextAL::CreateZeroImagesVulkan()
 	// it right after creating the device, so a clear recorded into the first frame never
 	// ran: every draw that sampled these found them still UNDEFINED
 	// (VUID-vkCmdDraw-None-09600, r28 on the S23). A one-off stall at device creation.
+	VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+	CR_RETURN_HR( BeginSetupCommandsVulkan( commandBuffer ) );
+
+	VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	dependencyInfo.imageMemoryBarrierCount = barrierCount;
+	dependencyInfo.pImageMemoryBarriers = barriers;
+	m_vkCmdPipelineBarrier2( commandBuffer, &dependencyInfo );
+
+	const VkClearColorValue zero = {};
+	for( uint32_t b = 0; b < barrierCount; ++b )
+	{
+		vkCmdClearColorImage( commandBuffer, barriers[b].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &barriers[b].subresourceRange );
+
+		barriers[b].srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+		barriers[b].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+		barriers[b].dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		barriers[b].dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+		barriers[b].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+		barriers[b].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	}
+	m_vkCmdPipelineBarrier2( commandBuffer, &dependencyInfo );
+	return SubmitSetupCommandsVulkan( commandBuffer );
+}
+
+// A command buffer from the frame pool for work that has to have run before the first frame
+// (see CreateZeroImagesVulkan for why the first frame's own buffer cannot carry it).
+ALResult Tr2PrimaryRenderContextAL::BeginSetupCommandsVulkan( VkCommandBuffer& commandBuffer )
+{
 	VkCommandBufferAllocateInfo allocateInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
 	allocateInfo.commandPool = m_commandPool;
 	allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 	allocateInfo.commandBufferCount = 1;
-	VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+	commandBuffer = VK_NULL_HANDLE;
 	CR_RETURN_HR( Vk2Al( vkAllocateCommandBuffers( m_device, &allocateInfo, &commandBuffer ) ) );
 
 	VkCommandBufferBeginInfo beginInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
 	beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	VkResult result = vkBeginCommandBuffer( commandBuffer, &beginInfo );
-	if( result == VK_SUCCESS )
+	const VkResult result = vkBeginCommandBuffer( commandBuffer, &beginInfo );
+	if( result != VK_SUCCESS )
 	{
-		VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-		dependencyInfo.imageMemoryBarrierCount = barrierCount;
-		dependencyInfo.pImageMemoryBarriers = barriers;
-		m_vkCmdPipelineBarrier2( commandBuffer, &dependencyInfo );
-
-		const VkClearColorValue zero = {};
-		for( uint32_t b = 0; b < barrierCount; ++b )
-		{
-			vkCmdClearColorImage( commandBuffer, barriers[b].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &barriers[b].subresourceRange );
-
-			barriers[b].srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-			barriers[b].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-			barriers[b].dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-			barriers[b].dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
-			barriers[b].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-			barriers[b].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		}
-		m_vkCmdPipelineBarrier2( commandBuffer, &dependencyInfo );
-		result = vkEndCommandBuffer( commandBuffer );
+		vkFreeCommandBuffers( m_device, m_commandPool, 1, &commandBuffer );
+		commandBuffer = VK_NULL_HANDLE;
 	}
+	return Vk2Al( result );
+}
+
+// Ends, submits and waits for a buffer from BeginSetupCommandsVulkan, then frees it. A
+// one-off stall at device creation.
+ALResult Tr2PrimaryRenderContextAL::SubmitSetupCommandsVulkan( VkCommandBuffer commandBuffer )
+{
+	VkResult result = vkEndCommandBuffer( commandBuffer );
 	bool submitted = false;
 	if( result == VK_SUCCESS )
 	{

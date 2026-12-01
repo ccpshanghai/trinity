@@ -390,6 +390,13 @@ private:
 	ALResult CreateZeroImagesVulkan();
 	void DestroyZeroImagesVulkan();
 
+	// Work that has to have run before the first frame: SetPresentParameters discards the
+	// frame being recorded, and TriDevice calls it right after device creation. Begin hands
+	// out a recording one-off command buffer; Submit ends it, submits it, waits for the
+	// queue and frees it.
+	ALResult BeginSetupCommandsVulkan( VkCommandBuffer& commandBuffer );
+	ALResult SubmitSetupCommandsVulkan( VkCommandBuffer commandBuffer );
+
 	enum ZeroImageKind
 	{
 		ZERO_IMAGE_1D,		// one texel: the 1D and 1D array views
