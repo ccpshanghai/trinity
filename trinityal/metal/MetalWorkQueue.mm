@@ -2,7 +2,9 @@
 
 #if TRINITY_PLATFORM == TRINITY_METAL
 #import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #include "CarbonDiagnosticsAL.h"
 #include <TargetConditionals.h>
 #include <float.h>
@@ -647,6 +649,12 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 		{
 			auto duration = commandBuffer.GPUEndTime - commandBuffer.GPUStartTime;
 			s_gpuFrameTime += duration;
+#if CARBON_DIAGNOSTICS
+			{
+				const double offset = CarbonDiagnosticsAL::Now() - CACurrentMediaTime();
+				CarbonDiagnosticsAL::Event( "gpu_end", commandBuffer.GPUEndTime + offset, commandBuffer.GPUEndTime + offset );
+			}
+#endif
 #if CCP_STATS_ENABLED
 			g_ccpStatistics_gpuFrameTime.Set( s_gpuFrameTime );
 #endif
@@ -655,20 +663,32 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 	}];
 #if CARBON_DIAGNOSTICS
 	// prototype-content-update: when the frame reached the screen, on the diagnostics clock.
-	if( @available( iOS 10.3, macOS 10.15.4, * ) )
+	// MTLDrawable's addPresentedHandler and presentedTime are gone from the iOS 27 SDK's headers,
+	// so they are reached through the runtime where the drawable still answers them; the command
+	// buffer's GPUEndTime (below) is recorded either way as the fallback.
 	{
-		[drawable addPresentedHandler:^( id<MTLDrawable> presented ) {
-			const CFTimeInterval at = presented.presentedTime;
-			const double offset = CarbonDiagnosticsAL::Now() - CACurrentMediaTime();
-			if( at > 0 )
-			{
-				CarbonDiagnosticsAL::Event( "present", at + offset, at + offset );
-			}
-			else
-			{
-				CarbonDiagnosticsAL::Event( "present_dropped", 0.0, 0.0 );
-			}
-		}];
+		SEL addPresented = NSSelectorFromString( @"addPresentedHandler:" );
+		if( [drawable respondsToSelector:addPresented] )
+		{
+			void ( ^handler )( id ) = ^( id presented ) {
+				SEL presentedTime = NSSelectorFromString( @"presentedTime" );
+				CFTimeInterval at = 0.0;
+				if( [presented respondsToSelector:presentedTime] )
+				{
+					at = ( (CFTimeInterval( * )( id, SEL ))objc_msgSend )( presented, presentedTime );
+				}
+				const double offset = CarbonDiagnosticsAL::Now() - CACurrentMediaTime();
+				if( at > 0 )
+				{
+					CarbonDiagnosticsAL::Event( "present", at + offset, at + offset );
+				}
+				else
+				{
+					CarbonDiagnosticsAL::Event( "present_dropped", 0.0, 0.0 );
+				}
+			};
+			( (void ( * )( id, SEL, id ))objc_msgSend )( drawable, addPresented, handler );
+		}
 	}
 #endif
 	[m_commandBuffer presentDrawable:drawable];
@@ -681,6 +701,12 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 		{
 			auto duration = commandBuffer.GPUEndTime - commandBuffer.GPUStartTime;
 			s_gpuFrameTime += duration;
+#if CARBON_DIAGNOSTICS
+			{
+				const double offset = CarbonDiagnosticsAL::Now() - CACurrentMediaTime();
+				CarbonDiagnosticsAL::Event( "gpu_end", commandBuffer.GPUEndTime + offset, commandBuffer.GPUEndTime + offset );
+			}
+#endif
 #if CCP_STATS_ENABLED
 			g_ccpStatistics_gpuFrameTime.Set( s_gpuFrameTime );
 #endif
@@ -691,20 +717,32 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 	}];
 #if CARBON_DIAGNOSTICS
 	// prototype-content-update: when the frame reached the screen, on the diagnostics clock.
-	if( @available( iOS 10.3, macOS 10.15.4, * ) )
+	// MTLDrawable's addPresentedHandler and presentedTime are gone from the iOS 27 SDK's headers,
+	// so they are reached through the runtime where the drawable still answers them; the command
+	// buffer's GPUEndTime (below) is recorded either way as the fallback.
 	{
-		[drawable addPresentedHandler:^( id<MTLDrawable> presented ) {
-			const CFTimeInterval at = presented.presentedTime;
-			const double offset = CarbonDiagnosticsAL::Now() - CACurrentMediaTime();
-			if( at > 0 )
-			{
-				CarbonDiagnosticsAL::Event( "present", at + offset, at + offset );
-			}
-			else
-			{
-				CarbonDiagnosticsAL::Event( "present_dropped", 0.0, 0.0 );
-			}
-		}];
+		SEL addPresented = NSSelectorFromString( @"addPresentedHandler:" );
+		if( [drawable respondsToSelector:addPresented] )
+		{
+			void ( ^handler )( id ) = ^( id presented ) {
+				SEL presentedTime = NSSelectorFromString( @"presentedTime" );
+				CFTimeInterval at = 0.0;
+				if( [presented respondsToSelector:presentedTime] )
+				{
+					at = ( (CFTimeInterval( * )( id, SEL ))objc_msgSend )( presented, presentedTime );
+				}
+				const double offset = CarbonDiagnosticsAL::Now() - CACurrentMediaTime();
+				if( at > 0 )
+				{
+					CarbonDiagnosticsAL::Event( "present", at + offset, at + offset );
+				}
+				else
+				{
+					CarbonDiagnosticsAL::Event( "present_dropped", 0.0, 0.0 );
+				}
+			};
+			( (void ( * )( id, SEL, id ))objc_msgSend )( drawable, addPresented, handler );
+		}
 	}
 #endif
 	[m_commandBuffer presentDrawable:drawable];
