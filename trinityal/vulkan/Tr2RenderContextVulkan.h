@@ -115,10 +115,7 @@ public:
 		uint32_t destOffset,
 		Tr2BufferAL& src,
 		uint32_t offset,
-		uint32_t length )
-	{
-		return E_NOTIMPL;
-	}
+		uint32_t length );
 
 	ALResult SetTopology( Tr2RenderContextEnum::Topology topology ) throw( );
 	ALResult SetVertexLayout( const Tr2VertexLayoutAL& layout ) throw( );

@@ -111,7 +111,11 @@ namespace TrinityALImpl
 		// device-local buffer the only way to service that is a staging copy into it.
 		// Deciding the bit from initialData/WRITE here left exactly those buffers
 		// without it. The bit is always legal on a VkBuffer and costs nothing.
-		VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		// TRANSFER_SRC for the same reason, from the other side: Tr2RenderContextAL::CopySubBuffer
+		// copies out of any buffer (Tr2SuballocatedBuffer::Expand copies the whole old geometry
+		// buffer into the new one), and without the bit every such copy is
+		// VUID-vkCmdCopyBuffer-srcBuffer-00118.
+		VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 		if( HasFlag( desc.gpuUsage, Tr2GpuUsage::INDEX_BUFFER ) )
 		{
 			usage |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
@@ -354,9 +358,16 @@ namespace TrinityALImpl
 		return m_buffer != VK_NULL_HANDLE;
 	}
 
+	// Managed, as on dx11, dx12 and Metal: a buffer outlives a device reset. TriDevice::ResetDevice
+	// destroys every AL resource of the video class (DestroyDeviceResources), but on Vulkan a reset
+	// keeps the VkDevice and rebuilds only the swapchain (Tr2PrimaryRenderContextAL::
+	// SetPresentParameters), so nothing requires a buffer to go. Reporting video destroyed them
+	// anyway, and the owners that only recreate on a managed release never put them back: the
+	// shared geometry buffer came back empty and every cached mesh after trinity.SetShaderModel
+	// drew nothing (task prototype-android-shaders).
 	Tr2ALMemoryType Tr2BufferAL::GetMemoryClass() const
 	{
-		return AL_MEMORY_VIDEO;
+		return AL_MEMORY_MANAGED;
 	}
 
 	const Tr2BufferDescriptionAL& Tr2BufferAL::GetDesc() const
