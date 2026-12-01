@@ -5,6 +5,7 @@
 #if TRINITY_PLATFORM == TRINITY_VULKAN
 
 #include "Tr2RenderContextVulkan.h"
+#include "CarbonDiagnosticsAL.h"
 #include "Tr2BufferALVulkan.h"
 #include "Tr2ShaderProgramALVulkan.h"
 #include "Tr2PrimaryRenderContextVulkan.h"
@@ -1905,7 +1906,10 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 			VK_NULL_HANDLE,
 			0
 		};
-		CR_RETURN_HR( Vk2Al( vkCreateComputePipelines( m_owner->m_device, m_owner->m_pipelineCache, 1, &pipelineInfo, nullptr, &m_computePipeline ) ) );
+		const double diagStart = CarbonDiagnosticsAL::Now();
+		const VkResult created = vkCreateComputePipelines( m_owner->m_device, m_owner->m_pipelineCache, 1, &pipelineInfo, nullptr, &m_computePipeline );
+		CarbonDiagnosticsAL::Event( "pipeline_create_compute", diagStart, CarbonDiagnosticsAL::Now() );
+		CR_RETURN_HR( Vk2Al( created ) );
 	}
 
 	// The draw path moves the resource set's images into the layouts its descriptors
@@ -2108,7 +2112,12 @@ ALResult Tr2RenderContextAL::CreatePipeline( VkPipeline& pipeline )
 		VK_NULL_HANDLE,
 		-1
 	};
-	return Vk2Al( vkCreateGraphicsPipelines( m_owner->m_device, m_owner->m_pipelineCache, 1, &pipelineCreateInfo, nullptr, &pipeline ) );
+	// prototype-content-update: each creation and how long it took; one served from the pipeline
+	// cache is fast, a real compile is not.
+	const double diagStart = CarbonDiagnosticsAL::Now();
+	const VkResult created = vkCreateGraphicsPipelines( m_owner->m_device, m_owner->m_pipelineCache, 1, &pipelineCreateInfo, nullptr, &pipeline );
+	CarbonDiagnosticsAL::Event( "pipeline_create_graphics", diagStart, CarbonDiagnosticsAL::Now() );
+	return Vk2Al( created );
 }
 
 void Tr2RenderContextAL::RenderPassHint( const Tr2ColorAttachment&, const Tr2DepthAttachment& )

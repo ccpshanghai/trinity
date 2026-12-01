@@ -95,6 +95,18 @@ endif()
 
 project(carbon-trinity VERSION 1.0.0)
 
+# Diagnostics for the mobile prototypes (trinityal/include/CarbonDiagnosticsAL.h): off unless
+# asked for, with -DCARBON_DIAGNOSTICS=ON or CARBON_DIAGNOSTICS=1 in the environment of the
+# configure (carbon-trinity-mobile configures with `cmake --preset --fresh`). Nothing of it is
+# compiled in when off.
+if(DEFINED ENV{CARBON_DIAGNOSTICS} AND "$ENV{CARBON_DIAGNOSTICS}")
+    set(_carbon_diagnostics_default ON)
+else()
+    set(_carbon_diagnostics_default OFF)
+endif()
+option(CARBON_DIAGNOSTICS "Compile the prototype diagnostics" ${_carbon_diagnostics_default})
+add_compile_definitions(CARBON_DIAGNOSTICS=$<BOOL:${CARBON_DIAGNOSTICS}>)
+
 if(PROJECT_IS_TOP_LEVEL)
     option(BUILD_TESTING "Build tests. Enabled by default." ON)
 endif()

@@ -2,6 +2,8 @@
 
 #if TRINITY_PLATFORM == TRINITY_METAL
 #import <Foundation/Foundation.h>
+#import <QuartzCore/QuartzCore.h>
+#include "CarbonDiagnosticsAL.h"
 #include <TargetConditionals.h>
 #include <float.h>
 #include "MetalWorkQueue.h"
@@ -651,6 +653,24 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 			s_gpuFrameTime = 0;
 		}
 	}];
+#if CARBON_DIAGNOSTICS
+	// prototype-content-update: when the frame reached the screen, on the diagnostics clock.
+	if( @available( iOS 10.3, macOS 10.15.4, * ) )
+	{
+		[drawable addPresentedHandler:^( id<MTLDrawable> presented ) {
+			const CFTimeInterval at = presented.presentedTime;
+			const double offset = CarbonDiagnosticsAL::Now() - CACurrentMediaTime();
+			if( at > 0 )
+			{
+				CarbonDiagnosticsAL::Event( "present", at + offset, at + offset );
+			}
+			else
+			{
+				CarbonDiagnosticsAL::Event( "present_dropped", 0.0, 0.0 );
+			}
+		}];
+	}
+#endif
 	[m_commandBuffer presentDrawable:drawable];
 	CommitCommandBuffer( MTLCBCOMMIT_WAITUNTILCOMPLETE );
 	++*renderedFrameNumber;
@@ -669,6 +689,24 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 		++*renderedFrameNumber;
 		dispatch_semaphore_signal( frameSemaphore );
 	}];
+#if CARBON_DIAGNOSTICS
+	// prototype-content-update: when the frame reached the screen, on the diagnostics clock.
+	if( @available( iOS 10.3, macOS 10.15.4, * ) )
+	{
+		[drawable addPresentedHandler:^( id<MTLDrawable> presented ) {
+			const CFTimeInterval at = presented.presentedTime;
+			const double offset = CarbonDiagnosticsAL::Now() - CACurrentMediaTime();
+			if( at > 0 )
+			{
+				CarbonDiagnosticsAL::Event( "present", at + offset, at + offset );
+			}
+			else
+			{
+				CarbonDiagnosticsAL::Event( "present_dropped", 0.0, 0.0 );
+			}
+		}];
+	}
+#endif
 	[m_commandBuffer presentDrawable:drawable];
 	CommitCommandBuffer( MTLCBCOMMIT_NOFLAGS );
 #endif
@@ -1750,7 +1788,9 @@ bool MetalWorkQueue::EmitRenderPipelineState()
 
 		NSError* error = nil;
 
+		const double diagStart = CarbonDiagnosticsAL::Now();
 		pipelineState = [m_device newRenderPipelineStateWithDescriptor:renderPipelineStateDescriptor error:&error];
+		CarbonDiagnosticsAL::Event( "pipeline_create_render", diagStart, CarbonDiagnosticsAL::Now() );
 
 #if !__has_feature( objc_arc )
 		[renderPipelineStateDescriptor release];
@@ -1947,7 +1987,9 @@ bool MetalWorkQueue::EmitComputePipelineState()
 	if( !pipelineState )
 	{
 		NSError* error = NULL;
+		const double diagStart = CarbonDiagnosticsAL::Now();
 		pipelineState = [m_device newComputePipelineStateWithFunction:m_computeFunction error:&error];
+		CarbonDiagnosticsAL::Event( "pipeline_create_compute", diagStart, CarbonDiagnosticsAL::Now() );
 
 		if( !pipelineState )
 		{

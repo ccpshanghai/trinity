@@ -1540,6 +1540,7 @@ set(_SOURCES
     Tr2GpuProfiler.cpp
     Tr2GpuProfiler.h
     Tr2GpuProfiler_Blue.cpp
+    CarbonDiagnostics_Blue.cpp
     Tr2GpuResourcePool.cpp
     Tr2GpuResourcePool.h
     Tr2GpuStructuredBuffer.cpp
