@@ -96,7 +96,40 @@ HRESULT CreateDeviceInt(
 	// The one place the device's ASTC answer becomes a resource-loading policy (spec O3, D7).
 	// Here rather than in TriTextureRes because this is where a render context first exists and
 	// where the main thread still owns it -- the loader threads that read the flag cannot ask.
-	TriTextureRes::SetSubstituteKtx2ForDds( renderContext.GetCaps().SupportsAstcTextures() );
+	//
+	// The startup arg textureContainer=auto|dds|ktx2 overrides it on every backend:
+	// - auto (the default, also an absent or unknown value): .ktx2 siblings when the device samples
+	//   ASTC, else .dds.
+	// - dds: never substitute. A diagnostic switch: on a device without BC sampling the BC textures
+	//   then fail to load.
+	// - ktx2: substitute when the device samples ASTC; on one that does not, stay on .dds (an ASTC
+	//   upload there would fail) and say so.
+	// The decision is logged at warn level, so it reaches the log at a default echo level.
+	{
+		const bool astc = renderContext.GetCaps().SupportsAstcTextures();
+		const std::wstring container = BeOS->GetStartupArgValue( L"textureContainer" );
+		bool substitute = astc;
+		if( container == L"dds" )
+		{
+			substitute = false;
+			CCP_LOGWARN( "Texture container: dds (textureContainer=dds)" );
+		}
+		else if( container == L"ktx2" )
+		{
+			CCP_LOGWARN( astc ? "Texture container: ktx2 (textureContainer=ktx2, device samples ASTC)"
+							  : "Texture container: dds (textureContainer=ktx2, but the device does not sample ASTC)" );
+		}
+		else
+		{
+			if( !container.empty() && container != L"auto" )
+			{
+				CCP_LOGWARN( "textureContainer=%ls is not auto, dds or ktx2; using auto", container.c_str() );
+			}
+			CCP_LOGWARN( astc ? "Texture container: ktx2 (device samples ASTC)"
+							  : "Texture container: dds (device does not sample ASTC)" );
+		}
+		TriTextureRes::SetSubstituteKtx2ForDds( substitute );
+	}
 
 	return hr;
 }

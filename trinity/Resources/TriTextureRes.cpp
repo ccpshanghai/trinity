@@ -623,6 +623,7 @@ bool TriTextureRes::DoOpenStream()
 			BePaths->GetStreamFromPathW( substituted.c_str(), &m_dataStream ) )
 		{
 			m_actualPath = std::move( substituted );
+			CCP_LOG( "Texture load: %ls opened %ls", m_path.c_str(), m_actualPath.c_str() );
 			return true;
 		}
 		// GetStreamFromPathW answering no IS the existence check -- one filesystem hit rather
@@ -631,7 +632,18 @@ bool TriTextureRes::DoOpenStream()
 		m_dataStream = nullptr;
 	}
 
-	return BlueAsyncRes::DoOpenStream();
+	// One info line per load, naming the requested path and the file opened, so a run can tell
+	// which container every texture came from (the device checks of the ASTC path read it).
+	const bool opened = BlueAsyncRes::DoOpenStream();
+	if( opened )
+	{
+		CCP_LOG( "Texture load: %ls opened %ls", m_path.c_str(), m_path.c_str() );
+	}
+	else
+	{
+		CCP_LOG( "Texture load: %ls opened nothing", m_path.c_str() );
+	}
+	return opened;
 }
 
 // Called on background thread
