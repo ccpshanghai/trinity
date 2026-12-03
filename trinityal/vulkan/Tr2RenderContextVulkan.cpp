@@ -1720,6 +1720,55 @@ void Tr2RenderContextAL::InvalidateAttachmentsVulkan()
 	m_dirtyPass = true;
 }
 
+ALResult Tr2RenderContextAL::CopySubBuffer( Tr2BufferAL& dest, uint32_t destOffset, Tr2BufferAL& src, uint32_t offset, uint32_t length )
+{
+	if( !dest.IsValid() || !src.IsValid() || !dest.m_buffer || !src.m_buffer )
+	{
+		return E_INVALIDCALL;
+	}
+	auto& to = *dest.m_buffer;
+	auto& from = *src.m_buffer;
+	if( to.m_mapped || from.m_mapped )
+	{
+		return E_INVALIDCALL;
+	}
+	if( length == 0 )
+	{
+		return S_OK;
+	}
+	const auto byteSize = []( const Tr2BufferDescriptionAL& desc ) {
+		const uint32_t stride = desc.format != Tr2RenderContextEnum::PIXEL_FORMAT_UNKNOWN ? GetBytesPerPixel( desc.format ) : desc.stride;
+		return uint64_t( desc.count ) * stride;
+	};
+	if( uint64_t( destOffset ) + length > byteSize( to.m_desc ) || uint64_t( offset ) + length > byteSize( from.m_desc ) )
+	{
+		return E_INVALIDARG;
+	}
+
+	// The source's earlier writes (staging copies, compute through a UAV) must be done before
+	// the copy reads it. Outside any render pass: transfer commands are illegal inside one.
+	to.m_owner->EndRenderPassVulkan();
+	const VkDeviceSize sourceOffset = from.GetOffsetVulkan() + offset;
+	VkBufferMemoryBarrier2 barrier = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+	barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+	barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+	barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+	barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.buffer = from.m_buffer;
+	barrier.offset = sourceOffset;
+	barrier.size = length;
+	VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	dependencyInfo.bufferMemoryBarrierCount = 1;
+	dependencyInfo.pBufferMemoryBarriers = &barrier;
+	to.m_owner->m_vkCmdPipelineBarrier2( to.m_owner->m_commandBuffer, &dependencyInfo );
+
+	// The copy itself, with the destination's barriers before and after it.
+	to.RecordStagingCopyVulkan( from.m_buffer, sourceOffset, uint32_t( to.GetOffsetVulkan() + destOffset ), length );
+	return S_OK;
+}
+
 void Tr2RenderContextAL::EndRenderPassVulkan()
 {
 	m_asBatch.open = false;

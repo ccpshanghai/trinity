@@ -111,15 +111,15 @@ public:
 	ALResult ClearUav( const Tr2BufferAL& buffer, const float values[4] ) throw( );
 	ALResult ClearUav( const Tr2BufferAL& buffer, const uint32_t values[4] ) throw( );
 
+	// A GPU copy ordered in the command buffer, as the buffers' own staging copies are
+	// (Tr2BufferALVulkan.cpp RecordStagingCopyVulkan). Tr2SuballocatedBuffer::Expand needs it
+	// to keep a grown buffer's contents.
 	ALResult CopySubBuffer(
 		Tr2BufferAL& dest,
 		uint32_t destOffset,
 		Tr2BufferAL& src,
 		uint32_t offset,
-		uint32_t length )
-	{
-		return E_NOTIMPL;
-	}
+		uint32_t length );
 
 	ALResult SetTopology( Tr2RenderContextEnum::Topology topology ) throw( );
 	ALResult SetVertexLayout( const Tr2VertexLayoutAL& layout ) throw( );
