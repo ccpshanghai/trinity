@@ -18,7 +18,9 @@
 // split). TrinityAL_vulkan is one library for Windows, Android and Linux, so the S23 gets the
 // classes too and is kept off them by the run-time answer alone.
 #define TRINITY_PLATFORM_SUPPORTS_RAY_TRACING 1
-#define TRINITY_PLATFORM_SUPPORTS_ASTC_TEXTURES 0
+// 1 says this backend has ASTC rows in its format table; whether *this* device samples them is
+// SupportsAstcTextures() below, decided at device creation from textureCompressionASTC_LDR.
+#define TRINITY_PLATFORM_SUPPORTS_ASTC_TEXTURES 1
 
 
 // How much of Vulkan ray tracing the device was created with; Vulkan-internal, the public
@@ -103,31 +105,35 @@ public:
 	// differs between two Metal devices, so a compile-time #if would be wrong even here.
 	bool SupportsAstcTextures() const
 	{
-		// Vulkan does define the ASTC formats and mobile Vulkan devices do sample them; this
-		// backend simply has no rows for them yet -- UtilitiesVulkan.cpp's table stops at BC.
-		// No until that changes, because a yes here would mean uploading blocks the format
-		// table cannot name.
-		return false;
+		// True only when the device was created with textureCompressionASTC_LDR enabled, which
+		// Tr2PrimaryRenderContextAL::CreateDevice does whenever the physical device reports it
+		// (mobile GPUs do; desktop NVIDIA and AMD do not). UtilitiesVulkan.cpp maps the six
+		// LDR ASTC formats and their sRGB pairs.
+		return m_supportsAstcTextures;
 	}
 
 private:
 	Tr2CapsAL() :
-		m_raytracingLevel( RaytracingLevelVulkan::NONE )
+		m_raytracingLevel( RaytracingLevelVulkan::NONE ),
+		m_supportsAstcTextures( false )
 	{
 	}
 
 	Tr2CapsAL( const Tr2CapsAL& other ) :
-		m_raytracingLevel( other.m_raytracingLevel )
+		m_raytracingLevel( other.m_raytracingLevel ),
+		m_supportsAstcTextures( other.m_supportsAstcTextures )
 	{
 	}
 
 	Tr2CapsAL& operator=( const Tr2CapsAL& other )
 	{
 		m_raytracingLevel = other.m_raytracingLevel;
+		m_supportsAstcTextures = other.m_supportsAstcTextures;
 		return *this;
 	}
 
 	RaytracingLevelVulkan m_raytracingLevel;
+	bool m_supportsAstcTextures;
 
 	friend class Tr2PrimaryRenderContextAL;
 };

@@ -320,8 +320,9 @@ namespace TrinityALImpl
 			// had built leaked through to vkDestroyDevice: 40 of the 57 objects reported by
 			// VUID-vkDestroyDevice-device-05137 came from these four tests alone.
 			const bool isCompressed = Tr2RenderContextEnum::IsCompressedFormat( desc.GetFormat() );
-			const uint32_t blockWidth = isCompressed ? 4u : 1u;
-			const uint32_t blockHeight = isCompressed ? 4u : 1u;
+			// The format's own footprint: 4x4 for BC, 4x4 / 6x6 / 8x8 for ASTC.
+			const uint32_t blockWidth = isCompressed ? Tr2RenderContextEnum::GetBlockWidth( desc.GetFormat() ) : 1u;
+			const uint32_t blockHeight = isCompressed ? Tr2RenderContextEnum::GetBlockHeight( desc.GetFormat() ) : 1u;
 			const uint32_t blockBytes = isCompressed
 				? Tr2RenderContextEnum::GetBlockByteSize( desc.GetFormat() )
 				: Tr2RenderContextEnum::GetBytesPerPixel( desc.GetFormat() );
@@ -680,10 +681,7 @@ namespace TrinityALImpl
 			{
 				// Rows of blocks, not rows of texels -- the same distinction the upload path
 				// in Create has to make.
-				// Through the enum's block extent. Vulkan maps no ASTC format today
-				// (UtilitiesVulkan.cpp:152 says so), so this is not a behaviour change here --
-				// it is the same arithmetic stated once, so that the gap closing later does not
-				// need this line found again.
+				// Through the enum's block extent, so ASTC 6x6 and 8x8 count their own blocks.
 				pitch = Tr2RenderContextEnum::GetBlockCount(
 							extent.width, Tr2RenderContextEnum::GetBlockWidth( desc.GetFormat() ) )
 					* Tr2RenderContextEnum::GetBlockByteSize( desc.GetFormat() );

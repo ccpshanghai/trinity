@@ -886,6 +886,10 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// Tr2PipelineStatsQueryAL cannot be implemented at all without this.
 	enabledFeatures.pipelineStatisticsQuery = physicalDevice.features.pipelineStatisticsQuery;
 
+	// LDR ASTC sampling (Tr2CapsAL::SupportsAstcTextures). Mobile GPUs report it; desktop
+	// NVIDIA and AMD do not, and there the texture loader stays on DDS.
+	enabledFeatures.textureCompressionASTC_LDR = physicalDevice.features.textureCompressionASTC_LDR;
+
 	// Chained in front of the existing features only when every ray-tracing requirement above
 	// was met; otherwise pNext is &enabledDynamicRendering, as it always was.
 	VkPhysicalDeviceBufferDeviceAddressFeatures enabledBufferDeviceAddress = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, &enabledDynamicRendering };
@@ -1075,6 +1079,9 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// Before anything below creates a buffer: Tr2BufferAL::Create reads the cap to decide its
 	// usage bits, and m_zeroBuffer / the dummy texture are created further down.
 	m_caps.m_raytracingLevel = raytracingLevel;
+	m_caps.m_supportsAstcTextures = enabledFeatures.textureCompressionASTC_LDR == VK_TRUE;
+	CCP_AL_LOGNOTICE( m_caps.m_supportsAstcTextures ? "Device samples ASTC textures"
+													: "Device does not sample ASTC textures" );
 	m_raytracing = raytracingEntryPoints;
 	m_rayTracingPipelineProperties = rayTracingPipelineProperties;
 	m_accelerationStructureProperties = accelerationStructureProperties;
@@ -1364,6 +1371,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 	// After the device and everything destroyed with it: a pending destroy above may still
 	// call through one of these entry points.
 	m_caps.m_raytracingLevel = RaytracingLevelVulkan::NONE;
+	m_caps.m_supportsAstcTextures = false;
 	m_raytracing = RaytracingEntryPointsVulkan();
 	m_graphicsQueue = VK_NULL_HANDLE;
 	m_presentQueue = VK_NULL_HANDLE;
