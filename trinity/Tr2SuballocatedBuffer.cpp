@@ -160,7 +160,14 @@ ALResult Tr2SuballocatedBuffer::Expand()
 	//If the previous buffer had valid data, we copy it over to the new buffer.
 	if( m_buffer.IsValid() )
 	{
-		renderContext.CopySubBuffer( newBuffer, 0, m_buffer, 0, oldBufferSize );
+		// Checked: a backend without the copy would leave every earlier allocation empty in
+		// the new buffer (the Vulkan AL returned E_NOTIMPL until it implemented it).
+		ALResult copied = renderContext.CopySubBuffer( newBuffer, 0, m_buffer, 0, oldBufferSize );
+		if( FAILED( copied ) )
+		{
+			CCP_LOGERR( "Failed to copy %u bytes into the grown buffer '%s'.", oldBufferSize, m_name.c_str() );
+			return copied;
+		}
 	}
 
 	m_buffer = newBuffer;
