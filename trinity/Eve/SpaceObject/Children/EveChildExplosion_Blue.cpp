@@ -137,6 +137,15 @@ const Be::ClassInfo* EveChildExplosion::ExposeToBlue()
 			"Assigns transforms for local explosions.\n"
 			":param transforms: list of matricies to be used as local explosion transforms" )
 		MAP_METHOD_AND_WRAP(
+			"AddLocalExplosionTransform",
+			AddLocalExplosionTransform,
+			"Appends one transform to the local explosion transforms (SetLocalExplosionTransforms one at a time).\n"
+			":param transform: a local explosion transform" )
+		MAP_METHOD_AND_WRAP(
+			"ClearLocalExplosionTransforms",
+			ClearLocalExplosionTransforms,
+			"Removes every local explosion transform." )
+		MAP_METHOD_AND_WRAP(
 			"SetGlobalExplosionOffset",
 			SetGlobalExplosionOffset,
 			"Sets the global explosion offset.\n"
