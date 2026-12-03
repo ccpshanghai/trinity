@@ -145,7 +145,10 @@ ALResult Tr2SuballocatedBuffer::Expand()
 	uint32_t newBufferSize = oldBufferSize + static_cast<uint32_t>( m_allocator.GetBlockSize() );
 
 	Tr2BufferAL newBuffer;
-	Tr2BufferDescriptionAL desc( 1, newBufferSize, m_gpuUsage, Tr2CpuUsage::READ | Tr2CpuUsage::WRITE );
+	// Stride 4, as the first block (Create): this buffer is also an index buffer, and the Vulkan AL
+	// refuses an index buffer whose stride is not 2 or 4, so stride 1 kept every TriGeometryRes on
+	// Vulkan inside the first block (32 MB). Block sizes are multiples of 4.
+	Tr2BufferDescriptionAL desc( 4, newBufferSize / 4, m_gpuUsage, Tr2CpuUsage::READ | Tr2CpuUsage::WRITE );
 	ALResult result = newBuffer.Create( desc, nullptr, renderContext );
 	if( FAILED( result ) )
 	{
