@@ -18,6 +18,8 @@
 // split). TrinityAL_vulkan is one library for Windows, Android and Linux, so the S23 gets the
 // classes too and is kept off them by the run-time answer alone.
 #define TRINITY_PLATFORM_SUPPORTS_RAY_TRACING 1
+// 1 says this backend has ASTC rows in its format table; whether *this* device samples them is
+// SupportsAstcTextures() below, decided at device creation from textureCompressionASTC_LDR.
 #define TRINITY_PLATFORM_SUPPORTS_ASTC_TEXTURES 1
 
 

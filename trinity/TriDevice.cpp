@@ -2,9 +2,6 @@
 
 #include "StdAfx.h"
 
-#include <cstdlib>
-#include <cstring>
-
 #include "TriDevice.h"
 #include "Tr2Renderer.h"
 #include "Resources/TriGeometryRes.h"
@@ -26,10 +23,8 @@
 #endif
 
 
-
 #if TBB_ENABLED
 #include <oneapi/tbb.h>
-
 
 size_t g_currentThreadCount = tbb::info::default_concurrency();
 tbb::global_control* g_threadCountControl = new tbb::global_control( tbb::global_control::max_allowed_parallelism, g_currentThreadCount );
@@ -102,31 +97,40 @@ HRESULT CreateDeviceInt(
 	// The one place the device's ASTC answer becomes a resource-loading policy (spec O3, D7).
 	// Here rather than in TriTextureRes because this is where a render context first exists and
 	// where the main thread still owns it -- the loader threads that read the flag cannot ask.
-	const bool astc = SUCCEEDED( hr ) && renderContext.GetCaps().SupportsAstcTextures();
-#if TRINITY_TEXTURES_KTX2_ONLY
-	// The mobile packages carry no .dds: every texture is an ASTC or uncompressed .ktx2. A device
-	// that cannot sample ASTC could draw almost none of them, so it gets no device rather than a
-	// scene with its textures missing. The caller destroys the render context.
-	if( SUCCEEDED( hr ) && !astc )
+	//
+	// The startup arg textureContainer=auto|dds|ktx2 overrides it on every backend:
+	// - auto (the default, also an absent or unknown value): .ktx2 siblings when the device samples
+	//   ASTC, else .dds.
+	// - dds: never substitute. A diagnostic switch: on a device without BC sampling the BC textures
+	//   then fail to load.
+	// - ktx2: substitute when the device samples ASTC; on one that does not, stay on .dds (an ASTC
+	//   upload there would fail) and say so.
+	// The decision is logged at warn level, so it reaches the log at a default echo level.
 	{
-		CCP_LOGERR( "This GPU cannot sample ASTC textures. The mobile packages carry textures as ASTC "
-					"KTX2 only, so no device is created on it (unsupported device)." );
-		return E_FAIL;
+		const bool astc = renderContext.GetCaps().SupportsAstcTextures();
+		const std::wstring container = BeOS->GetStartupArgValue( L"textureContainer" );
+		bool substitute = astc;
+		if( container == L"dds" )
+		{
+			substitute = false;
+			CCP_LOGWARN( "Texture container: dds (textureContainer=dds)" );
+		}
+		else if( container == L"ktx2" )
+		{
+			CCP_LOGWARN( astc ? "Texture container: ktx2 (textureContainer=ktx2, device samples ASTC)"
+							  : "Texture container: dds (textureContainer=ktx2, but the device does not sample ASTC)" );
+		}
+		else
+		{
+			if( !container.empty() && container != L"auto" )
+			{
+				CCP_LOGWARN( "textureContainer=%ls is not auto, dds or ktx2; using auto", container.c_str() );
+			}
+			CCP_LOGWARN( astc ? "Texture container: ktx2 (device samples ASTC)"
+							  : "Texture container: dds (device does not sample ASTC)" );
+		}
+		TriTextureRes::SetSubstituteKtx2ForDds( substitute );
 	}
-	CCP_LOG( "Texture loading: .ktx2 only (mobile build; device samples ASTC: %s)", astc ? "yes" : "no" );
-#elif defined( __APPLE__ ) && TARGET_OS_OSX
-	// Native macOS takes its textures as .dds (BC), like Windows, although Apple-silicon GPUs
-	// can sample ASTC: the Mac build is the desktop reference the phones are compared against,
-	// and its package carries no .ktx2 (prototype-macos-build). So the substitution stays off
-	// whatever the device answers, and the line below says so for the run's log.
-	TriTextureRes::SetSubstituteKtx2ForDds( false );
-	CCP_LOG( "Texture loading: .ktx2 for .dds substitution off on macOS (device samples ASTC: %s)",
-		astc ? "yes" : "no" );
-#else
-	TriTextureRes::SetSubstituteKtx2ForDds( astc );
-	CCP_LOG( "Texture loading: .ktx2 for .dds substitution %s (device samples ASTC: %s)",
-		TriTextureRes::GetSubstituteKtx2ForDds() ? "on" : "off", astc ? "yes" : "no" );
-#endif
 
 	return hr;
 }
@@ -331,16 +335,7 @@ bool TriDevice::CreateSimpleDevice(
 	uint32_t adapterToUse = adapter;
 
 	CreateUpscalingTechnique( adapter );
-#if TRINITY_TEXTURES_KTX2_ONLY
-	if( FAILED( CreateDeviceInt( adapterToUse, hwnd, pp ) ) )
-	{
-		// A device CreateDeviceInt refused after creating it (a GPU without ASTC) must not stay
-		// behind; for a device that was never created this does nothing.
-		DestroyRenderContext();
-	}
-#else
 	CreateDeviceInt( adapterToUse, hwnd, pp );
-#endif
 
 	if( !DeviceExists() )
 	{
@@ -443,9 +438,6 @@ bool TriDevice::ChangeDevice(
 
 	if( FAILED( CreateDeviceInt( adapter, hWnd, *pp ) ) )
 	{
-#if TRINITY_TEXTURES_KTX2_ONLY
-		DestroyRenderContext();   // a device refused for having no ASTC (CreateDeviceInt)
-#endif
 		return false;
 	}
 
