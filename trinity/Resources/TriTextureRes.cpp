@@ -53,6 +53,10 @@ BLUE_REGISTER_RESOURCE_EXTENSION( L"bmp", CreateTextureResource );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"ecs", CreateTextureResource );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"ctr", CreateTextureResource );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"vta", CreateTextureResource );
+// A .ktx2 path loads directly as well as through the .dds substitution (DoOpenStream); imageio
+// dispatches on the extension, and a device that cannot sample the container's format fails the
+// upload as for any other format.
+BLUE_REGISTER_RESOURCE_EXTENSION( L"ktx2", CreateTextureResource );
 
 
 bool IsCtrPath( const wchar_t* name )
