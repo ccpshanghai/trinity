@@ -76,6 +76,9 @@ if(BUILD_FOR_PYTHON_2)
 endif()
 
 set(_SOURCES
+    Audio/AudStubs.cpp
+    Audio/AudStubs.h
+    Audio/AudStubs_Blue.cpp
     Audio/Tr2AudioStretchAuto.cpp
     Audio/Tr2AudioStretchAuto.h
     Audio/Tr2AudioStretchAuto_Blue.cpp
