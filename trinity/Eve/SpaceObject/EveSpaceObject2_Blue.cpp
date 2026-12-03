@@ -25,8 +25,6 @@ BLUE_DEFINE_INTERFACE( IEveSpaceObjectAttachmentOwner );
 BLUE_DEFINE_INTERFACE( ITr2AudGeometry );
 BLUE_DEFINE_ABSTRACT( EveSpaceObject2 );
 
-#if BLUE_WITH_PYTHON
-
 namespace
 {
 void TransformLocator( Vector3& position, Quaternion& rotation, int boneIndex, Tr2GrannyAnimation* animation )
@@ -64,6 +62,26 @@ void ApplyModelTransform( Vector3& position, Quaternion& rotation, ITriVectorFun
 	}
 }
 }
+
+Vector3 EveSpaceObject2::TransformLocatorPosition( const Vector3& position, const Quaternion& rotation, int boneIndex )
+{
+	Vector3 p = position;
+	Quaternion r = rotation;
+	TransformLocator( p, r, boneIndex, m_animationUpdater );
+	ApplyModelTransform( p, r, GetModelTranslationCurve(), GetModelRotationCurve() );
+	return p;
+}
+
+Quaternion EveSpaceObject2::TransformLocatorRotation( const Vector3& position, const Quaternion& rotation, int boneIndex )
+{
+	Vector3 p = position;
+	Quaternion r = rotation;
+	TransformLocator( p, r, boneIndex, m_animationUpdater );
+	ApplyModelTransform( p, r, GetModelTranslationCurve(), GetModelRotationCurve() );
+	return r;
+}
+
+#if BLUE_WITH_PYTHON
 
 PyObject* EveSpaceObject2::PyTransformLocators( PyObject* self, PyObject* args )
 {
@@ -637,6 +655,20 @@ const Be::ClassInfo* EveSpaceObject2::ExposeToBlue()
 			":param name: variable name\n"
 			":param value: new variable value\n" )
 
+		MAP_METHOD_AND_WRAP(
+			"TransformLocatorPosition",
+			TransformLocatorPosition,
+			"A locator's position (one item of a locator set's locators) moved by the current bone setup and the model curves, as TransformLocators does\n"
+			":param position: the locator's position\n"
+			":param rotation: the locator's direction\n"
+			":param boneIndex: the locator's bone index" )
+		MAP_METHOD_AND_WRAP(
+			"TransformLocatorRotation",
+			TransformLocatorRotation,
+			"A locator's direction (one item of a locator set's locators) turned by the current bone setup and the model curves, as TransformLocators does\n"
+			":param position: the locator's position\n"
+			":param rotation: the locator's direction\n"
+			":param boneIndex: the locator's bone index" )
 #if BLUE_WITH_PYTHON
 		MAP_METHOD(
 			"TransformLocators",

@@ -156,6 +156,16 @@ void EveChildExplosion::SetLocalExplosionTransforms( const std::vector<Matrix>& 
 		transforms.end() );
 }
 
+void EveChildExplosion::AddLocalExplosionTransform( const Matrix& transform )
+{
+	m_localExplosionTransforms.push_back( transform );
+}
+
+void EveChildExplosion::ClearLocalExplosionTransforms()
+{
+	m_localExplosionTransforms.clear();
+}
+
 // --------------------------------------------------------------------------------------
 // Description:
 //   Assigns a offset to use as an offset for the global explosion
