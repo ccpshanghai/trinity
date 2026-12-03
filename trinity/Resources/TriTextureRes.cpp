@@ -650,7 +650,19 @@ bool TriTextureRes::OpenTextureStream( const std::wstring& path, IBlueStreamPtr&
 // Called on background thread
 bool TriTextureRes::DoOpenStream()
 {
-	return OpenTextureStream( m_path, m_dataStream, m_actualPath );
+	const bool opened = OpenTextureStream( m_path, m_dataStream, m_actualPath );
+
+	// One info line per load, naming the requested path and the file opened, so a run can tell
+	// which container every texture came from (the device checks of the ASTC path read it).
+	if( opened )
+	{
+		CCP_LOG( "Texture load: %ls opened %ls", m_path.c_str(), m_actualPath.empty() ? m_path.c_str() : m_actualPath.c_str() );
+	}
+	else
+	{
+		CCP_LOG( "Texture load: %ls opened nothing", m_path.c_str() );
+	}
+	return opened;
 }
 
 // Called on background thread

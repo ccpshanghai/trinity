@@ -128,6 +128,38 @@ HRESULT CreateDeviceInt(
 		TriTextureRes::GetSubstituteKtx2ForDds() ? "on" : "off", astc ? "yes" : "no" );
 #endif
 
+	// The startup arg textureContainer=auto|dds|ktx2 overrides the policy above on desktop:
+	// - auto (the default, also an absent or unknown value): the policy above.
+	// - dds: never substitute.
+	// - ktx2: substitute when the device samples ASTC; on one that does not, stay on .dds (an ASTC
+	//   upload there would fail) and say so.
+	// The mobile builds load .ktx2 only, whatever it says. The outcome is logged at warn level, so
+	// it reaches the log at a default echo level.
+	const std::wstring container = BeOS->GetStartupArgValue( L"textureContainer" );
+	if( !container.empty() && container != L"auto" && container != L"dds" && container != L"ktx2" )
+	{
+		CCP_LOGWARN( "textureContainer=%ls is not auto, dds or ktx2; using auto", container.c_str() );
+	}
+#if TRINITY_TEXTURES_KTX2_ONLY
+	if( container == L"dds" )
+	{
+		CCP_LOGWARN( "textureContainer=dds has no effect: the mobile builds load .ktx2 only" );
+	}
+#else
+	if( container == L"dds" )
+	{
+		TriTextureRes::SetSubstituteKtx2ForDds( false );
+	}
+	else if( container == L"ktx2" )
+	{
+		TriTextureRes::SetSubstituteKtx2ForDds( astc );
+	}
+#endif
+	CCP_LOGWARN( "Texture container: %s (textureContainer=%ls, device %s ASTC)",
+		TriTextureRes::GetSubstituteKtx2ForDds() ? "ktx2" : "dds",
+		container.empty() ? L"auto" : container.c_str(),
+		astc ? "samples" : "does not sample" );
+
 	return hr;
 }
 
