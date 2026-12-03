@@ -801,6 +801,8 @@ protected:
 
 private:
 #if BLUE_WITH_PYTHON
+	Vector3 TransformLocatorPosition( const Vector3& position, const Quaternion& rotation, int boneIndex );
+	Quaternion TransformLocatorRotation( const Vector3& position, const Quaternion& rotation, int boneIndex );
 	static PyObject* PyTransformLocators( PyObject * self, PyObject * args );
 	static PyObject* PyGetTransformedLocatorsFromSet( PyObject * self, PyObject * args );
 #endif

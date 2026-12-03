@@ -27,6 +27,8 @@ public:
 	void Play();
 	void Stop();
 	void SetLocalExplosionTransforms( const std::vector<Matrix>& transforms );
+	void AddLocalExplosionTransform( const Matrix& transform );
+	void ClearLocalExplosionTransforms();
 	void SetGlobalExplosionOffset( const Vector3& offset );
 
 	void UpdateSyncronous( const EveUpdateContext& updateContext, const EveChildUpdateParams& params );
