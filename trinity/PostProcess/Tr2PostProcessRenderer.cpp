@@ -20,6 +20,11 @@ TRI_REGISTER_SETTING( "upscalingDebugView", g_upscalingDebugView );
 bool g_frameGenDebugView = false;
 TRI_REGISTER_SETTING( "frameGenDebugView", g_frameGenDebugView );
 
+// Writes the upscaled output as R16G16B16A16_FLOAT even where the device could store the
+// source's format, so the fallback for devices that cannot is exercised on one that can.
+bool g_upscalingForceRgba16Output = false;
+TRI_REGISTER_SETTING( "upscalingForceRgba16Output", g_upscalingForceRgba16Output );
+
 bool g_newBloom = true;
 TRI_REGISTER_SETTING( "newBloom", g_newBloom );
 
@@ -1350,7 +1355,12 @@ Tr2GpuResourcePool::Texture Tr2PostProcessRenderer::RenderUpscaling(
 
 	Tr2UpscalingAL::DispatchParameters dispatchParameters = {};
 	auto dispatchRequirements = upscalingContext->GetDispatchRequirements();
-	auto dest = gpuResourcePool.GetTempTexture( "Upscaled Output", w, h, GetUavCompatibleFormat( source.GetFormat() ), RENDER_TARGET | Tr2GpuUsage::UNORDERED_ACCESS );
+	auto outputFormat = GetUavCompatibleFormat( source.GetFormat() );
+	if( g_upscalingForceRgba16Output || !renderContext.GetPrimaryRenderContext().GetCaps().SupportsStorageImage( outputFormat ) )
+	{
+		outputFormat = ImageIO::PIXEL_FORMAT_R16G16B16A16_FLOAT;
+	}
+	auto dest = gpuResourcePool.GetTempTexture( "Upscaled Output", w, h, outputFormat, RENDER_TARGET | Tr2GpuUsage::UNORDERED_ACCESS );
 	dispatchParameters.output = &dest.Get();
 
 	bool wantsExposure = dispatchRequirements & Tr2UpscalingAL::DispatchRequirements::OPTIONAL_EXPOSURE;

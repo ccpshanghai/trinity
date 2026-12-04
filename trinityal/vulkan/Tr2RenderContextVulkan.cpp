@@ -300,7 +300,6 @@ void Tr2RenderContextAL::Destroy() throw( )
 	{
 		m_bindings.Release( *m_owner );
 	}
-	ReleaseUpscaling();
 	m_rtPipelineSource.reset();
 	m_asBatch = AccelerationStructureBatchVulkan();
 	m_pipelineSource.m_shaderProgram = Tr2ShaderProgramAL();
@@ -1087,18 +1086,6 @@ ALResult Tr2RenderContextAL::SetRenderTarget( const Tr2TextureAL& renderTarget, 
 	m_boundRenderTargets[slot] = renderTarget;
 	m_boundRenderTargetSlices[slot] = boundSlice;
 
-	// A new render target gets a viewport of its own size, as on Metal
-	// (Tr2RenderContextMetal.mm, SetRenderTarget). Tr2EffectStateManager::SetRenderTarget resets
-	// only its own record of the viewport and pushes nothing, so the previous target's viewport
-	// stood here: with an upscaler, the post-process draws its display-size result into the back
-	// buffer through the render-size viewport of the passes before it, and the picture came out
-	// shrunk into the top-left corner (prototype-frame-pacing, H4). A viewport set after this
-	// call still wins.
-	if( slot == 0 && m_boundRenderTargets[0].IsValid() )
-	{
-		SetViewport( Tr2Viewport( m_boundRenderTargets[0].GetWidth(), m_boundRenderTargets[0].GetHeight() ) );
-	}
-
 	if( renderTarget.IsValid() )
 	{
 		VkAttachmentDescription attachment = {
@@ -1145,6 +1132,7 @@ ALResult Tr2RenderContextAL::SetRenderTarget( const Tr2TextureAL& renderTarget, 
 			m_dirtyPass = true;
 		}
 	}
+	ResetViewportToTargetsVulkan();
 	return S_OK;
 }
 
@@ -1190,7 +1178,20 @@ ALResult Tr2RenderContextAL::SetDepthStencil( const Tr2TextureAL& depthStencil )
 		m_renderPassSource.m_rt[0] = attachment;
 		m_dirtyPass = true;
 	}
+	ResetViewportToTargetsVulkan();
 	return S_OK;
+}
+
+void Tr2RenderContextAL::ResetViewportToTargetsVulkan()
+{
+	if( m_boundRenderTargets[0].IsValid() )
+	{
+		SetViewport( Tr2Viewport( m_boundRenderTargets[0].GetWidth(), m_boundRenderTargets[0].GetHeight() ) );
+	}
+	else if( m_boundDepthStencil.IsValid() )
+	{
+		SetViewport( Tr2Viewport( m_boundDepthStencil.GetWidth(), m_boundDepthStencil.GetHeight() ) );
+	}
 }
 
 ALResult Tr2RenderContextAL::PushRenderTarget( uint32_t slot ) throw()
@@ -1865,6 +1866,30 @@ ALResult Tr2RenderContextAL::SetPipeline()
 void Tr2RenderContextAL::InvalidateAttachmentsVulkan()
 {
 	m_dirtyPass = true;
+}
+
+VkImage Tr2RenderContextAL::TransitionForExternalVulkan( const Tr2TextureAL& texture, VkImageLayout layout )
+{
+	if( !texture.IsValid() )
+	{
+		return VK_NULL_HANDLE;
+	}
+	texture.m_texture->TransitionVulkan( m_commandBuffer, layout );
+	return texture.m_texture->GetImageVulkan();
+}
+
+void Tr2RenderContextAL::AdoptExternalLayoutVulkan( const Tr2TextureAL& texture, VkImageLayout layout )
+{
+	if( texture.IsValid() )
+	{
+		texture.m_texture->SetLayoutVulkan( layout );
+	}
+}
+
+void Tr2RenderContextAL::InvalidateAfterExternalCommandsVulkan()
+{
+	m_dirtyPass = true;
+	m_dirtyPso = true;
 }
 
 void Tr2RenderContextAL::EndRenderPassVulkan()

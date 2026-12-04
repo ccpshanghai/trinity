@@ -373,6 +373,7 @@ bool TriDevice::CreateSimpleDevice(
 #else
 	CreateDeviceInt( adapterToUse, hwnd, pp );
 #endif
+	ReadUpscalingSetup();
 
 	if( !DeviceExists() )
 	{
@@ -480,6 +481,7 @@ bool TriDevice::ChangeDevice(
 #endif
 		return false;
 	}
+	ReadUpscalingSetup();
 
 	Tr2Renderer::SetResourceCreationAllowed( true );
 
@@ -1559,13 +1561,22 @@ void TriDevice::CreateUpscalingTechnique( uint32_t adapter )
 	auto upscalingResult = renderContext.EnableUpscaling( m_upscalingTechnique, m_upscalingSetting, m_upscalingWithFrameGeneration, adapter );
 	if( upscalingResult != Tr2UpscalingAL::Result::OK )
 	{
-		CCP_LOGWARN( "Could not enable upscaling" );
+		CCP_LOGWARN( "Could not enable upscaling technique %s", Tr2UpscalingAL::GetTechniqueName( m_upscalingTechnique ) );
+		Tr2UpscalingAL::LogResult( upscalingResult );
 	}
-	bool _temporal;
-	// if setting up failed, or we pass in incorrect technique or setting or framegen then this will let us know what was actually applied
-	renderContext.GetUpscalingSetup( m_upscalingTechnique, m_upscalingSetting, m_upscalingWithFrameGeneration, _temporal );
+	ReadUpscalingSetup();
 
 	m_upscalingChanged = false;
+}
+
+void TriDevice::ReadUpscalingSetup()
+{
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+
+	// What the render context applied: it may have refused the technique, or sanitised the
+	// setting or the frame generation flag.
+	bool temporal;
+	renderContext.GetUpscalingSetup( m_upscalingTechnique, m_upscalingSetting, m_upscalingWithFrameGeneration, temporal );
 }
 
 void TriDevice::SetUpscaling( Tr2UpscalingAL::Technique technique, Tr2UpscalingAL::Setting setting, bool frameGeneration )

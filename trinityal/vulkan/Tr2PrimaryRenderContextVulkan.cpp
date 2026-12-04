@@ -863,8 +863,65 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// Enabled when reported, like ASTC LDR below; chained only where it was queried.
 	VkPhysicalDeviceTextureCompressionASTCHDRFeatures enabledAstcHdr = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXTURE_COMPRESSION_ASTC_HDR_FEATURES };
 	enabledAstcHdr.textureCompressionASTC_HDR = supportedAstcHdr.textureCompressionASTC_HDR;
-	VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures enabledDemote = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES,
-		astcHdrQueryable ? &enabledAstcHdr : nullptr };
+	// 16-bit float and integer arithmetic in shaders: Arm ASR's shaders declare the Float16 and
+	// Int16 capabilities and run subgroup operations on 16-bit values. Optional, and all three or
+	// none, so SupportsFloat16 has one meaning. shaderFloat16 and shaderSubgroupExtendedTypes are
+	// core from 1.2. TRINITY_VULKAN_FLOAT16=0 leaves them off on a device that has them, so the
+	// path that refuses Arm ASR can run on such a device.
+	const char* float16Missing = nullptr;
+	{
+		const char* forced = getenv( "TRINITY_VULKAN_FLOAT16" );
+		if( forced && strcmp( forced, "0" ) == 0 )
+		{
+			float16Missing = "forced off by TRINITY_VULKAN_FLOAT16=0";
+		}
+		else if( physicalDevice.properties.apiVersion < VK_API_VERSION_1_2 )
+		{
+			float16Missing = "device API version below 1.2";
+		}
+		else
+		{
+			VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures supportedSubgroupTypes = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES };
+			VkPhysicalDeviceShaderFloat16Int8Features supportedFloat16Int8 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, &supportedSubgroupTypes };
+			VkPhysicalDeviceFeatures2 supportedFloat16Features = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &supportedFloat16Int8 };
+			vkGetPhysicalDeviceFeatures2( physicalDevice.device, &supportedFloat16Features );
+			if( !supportedFloat16Int8.shaderFloat16 )
+			{
+				float16Missing = "no shaderFloat16 feature";
+			}
+			else if( !physicalDevice.features.shaderInt16 )
+			{
+				float16Missing = "no shaderInt16 feature";
+			}
+			else if( !supportedSubgroupTypes.shaderSubgroupExtendedTypes )
+			{
+				float16Missing = "no shaderSubgroupExtendedTypes feature";
+			}
+		}
+	}
+	if( float16Missing )
+	{
+		CCP_AL_LOG( "vulkan: 16-bit shader arithmetic off (%s)", float16Missing );
+	}
+	else
+	{
+		CCP_AL_LOG( "vulkan: 16-bit shader arithmetic on" );
+	}
+	VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures enabledSubgroupTypes = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES };
+	enabledSubgroupTypes.shaderSubgroupExtendedTypes = VK_TRUE;
+	VkPhysicalDeviceShaderFloat16Int8Features enabledFloat16Int8 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, &enabledSubgroupTypes };
+	enabledFloat16Int8.shaderFloat16 = VK_TRUE;
+
+	// The optional feature structs, each in the chain only where its feature was found. The
+	// 1.2-promoted ones are chained on their own, never through VkPhysicalDeviceVulkan12Features,
+	// which may not share a chain with the promoted structs the ray-tracing branch adds.
+	void* optionalFeatures = astcHdrQueryable ? &enabledAstcHdr : nullptr;
+	if( !float16Missing )
+	{
+		enabledSubgroupTypes.pNext = optionalFeatures;
+		optionalFeatures = &enabledFloat16Int8;
+	}
+	VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures enabledDemote = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES, optionalFeatures };
 	enabledDemote.shaderDemoteToHelperInvocation = supportedDemote.shaderDemoteToHelperInvocation;
 	if( !supportedDemote.shaderDemoteToHelperInvocation )
 	{
@@ -918,6 +975,13 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	CCP_LOG( "Vulkan texture compression: ASTC_LDR reported=%d enabled=%d ASTC_HDR reported=%d enabled=%d",
 		int( physicalDevice.features.textureCompressionASTC_LDR ), int( enabledFeatures.textureCompressionASTC_LDR ),
 		int( supportedAstcHdr.textureCompressionASTC_HDR ), int( astcHdrQueryable && enabledAstcHdr.textureCompressionASTC_HDR ) );
+
+	enabledFeatures.shaderInt16 = float16Missing ? VK_FALSE : VK_TRUE;
+
+	// Storage images in the extended formats (R11G11B10, RG16 and others) that upscaling
+	// shaders write, the StorageImageExtendedFormats capability.
+	enabledFeatures.shaderStorageImageExtendedFormats = physicalDevice.features.shaderStorageImageExtendedFormats;
+
 	// Chained in front of the existing features only when every ray-tracing requirement above
 	// was met; otherwise pNext is &enabledDynamicRendering, as it always was.
 	VkPhysicalDeviceBufferDeviceAddressFeatures enabledBufferDeviceAddress = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, &enabledDynamicRendering };
@@ -1109,6 +1173,8 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// usage bits, and m_zeroBuffer / the dummy texture are created further down.
 	m_caps.m_raytracingLevel = raytracingLevel;
 	m_caps.m_supportsAstcTextures = enabledFeatures.textureCompressionASTC_LDR == VK_TRUE;
+	m_caps.m_supportsFloat16 = float16Missing == nullptr;
+	m_caps.m_physicalDevice = physicalDevice.device;
 	CCP_AL_LOGNOTICE( m_caps.m_supportsAstcTextures ? "Device samples ASTC textures"
 													: "Device does not sample ASTC textures" );
 	m_raytracing = raytracingEntryPoints;
@@ -1283,6 +1349,17 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 		}
 	}
 
+	// A technique asked for before the device existed: its availability depends on the
+	// features enabled above.
+	if( m_upscalingRequest.technique != Tr2UpscalingAL::Technique::NONE )
+	{
+		const Tr2UpscalingAL::Result result = BuildUpscalingTechniqueVulkan();
+		if( result != Tr2UpscalingAL::Result::OK )
+		{
+			Tr2UpscalingAL::LogResult( result );
+		}
+	}
+
 	if( m_events )
 	{
 		m_events->OnContextCreated( *this );
@@ -1304,6 +1381,11 @@ void Tr2PrimaryRenderContextAL::Destroy()
 	{
 		vkDeviceWaitIdle( m_device );
 	}
+
+	// The technique's objects belong to this device. The request stays, so a device created
+	// next builds the same technique again.
+	delete m_upscalingTechnique;
+	m_upscalingTechnique = nullptr;
 
 	for( auto it = begin( m_pipelines ); it != end( m_pipelines ); ++it )
 	{
@@ -1424,6 +1506,8 @@ void Tr2PrimaryRenderContextAL::Destroy()
 	// call through one of these entry points.
 	m_caps.m_raytracingLevel = RaytracingLevelVulkan::NONE;
 	m_caps.m_supportsAstcTextures = false;
+	m_caps.m_supportsFloat16 = false;
+	m_caps.m_physicalDevice = VK_NULL_HANDLE;
 	m_raytracing = RaytracingEntryPointsVulkan();
 	m_graphicsQueue = VK_NULL_HANDLE;
 	m_presentQueue = VK_NULL_HANDLE;
@@ -2215,7 +2299,7 @@ ALResult Tr2PrimaryRenderContextAL::FlushAndSyncVulkan()
 	// path in Tr2RenderContextVulkan.cpp), so dropping it here is not a new behaviour --
 	// but it does mean a caller that flushes mid-pass pays a pass restart, which on a
 	// tiler is a resolve and a reload. That is the tile-GPU cost this backend's design
-	// notes warn about, and it is why this is a readback path and not a general one.
+	// notes warn about, and it is why only the stalls listed in the header call this.
 	EndRenderPassVulkan();
 
 	CR_RETURN_HR( Vk2Al( vkEndCommandBuffer( m_commandBuffer ) ) );
@@ -2600,5 +2684,176 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 VkBuffer Tr2PrimaryRenderContextAL::GetZeroBufferVulkan() const
 {
 	return m_zeroBuffer;
+}
+
+bool Tr2CapsAL::SupportsStorageImage( Tr2RenderContextEnum::PixelFormat format ) const
+{
+	if( m_physicalDevice == VK_NULL_HANDLE )
+	{
+		return false;
+	}
+	const VkFormat vkFormat = TrinityALImpl::GetVulkanFormat( format );
+	if( vkFormat == VK_FORMAT_UNDEFINED )
+	{
+		return false;
+	}
+	VkFormatProperties properties = {};
+	vkGetPhysicalDeviceFormatProperties( m_physicalDevice, vkFormat, &properties );
+	return ( properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT ) != 0;
+}
+
+void Tr2PrimaryRenderContextAL::DeleteUpscalingTechniqueVulkan()
+{
+	if( m_upscalingTechnique == nullptr )
+	{
+		return;
+	}
+	// Frames in flight still read the technique's images and pipelines, and a switch is rare
+	// enough that a full wait costs nothing worth saving.
+	if( m_device != VK_NULL_HANDLE )
+	{
+		vkDeviceWaitIdle( m_device );
+	}
+	delete m_upscalingTechnique;
+	m_upscalingTechnique = nullptr;
+}
+
+Tr2UpscalingAL::Result Tr2PrimaryRenderContextAL::BuildUpscalingTechniqueVulkan()
+{
+	DeleteUpscalingTechniqueVulkan();
+
+	const UpscalingRequest& request = m_upscalingRequest;
+	if( request.technique == Tr2UpscalingAL::Technique::NONE )
+	{
+		return Tr2UpscalingAL::Result::OK;
+	}
+	if( std::find( TrinityALImpl::AVAILABLE_UPSCALING_TECHNIQUES.begin(), TrinityALImpl::AVAILABLE_UPSCALING_TECHNIQUES.end(), request.technique ) == TrinityALImpl::AVAILABLE_UPSCALING_TECHNIQUES.end() )
+	{
+		m_upscalingRequest = UpscalingRequest();
+		return Tr2UpscalingAL::Result::TECHNIQUE_NOT_SUPPORTED;
+	}
+
+	Tr2UpscalingTechniqueAL* technique = TrinityALImpl::CreateUpscalingTechnique( *this, request.technique, request.setting, request.frameGeneration, request.adapter );
+	if( technique == nullptr )
+	{
+		m_upscalingRequest = UpscalingRequest();
+		return Tr2UpscalingAL::Result::TECHNIQUE_NOT_SUPPORTED;
+	}
+	if( !technique->IsAvailable() )
+	{
+		delete technique;
+		m_upscalingRequest = UpscalingRequest();
+		return Tr2UpscalingAL::Result::HARDWARE_NOT_SUPPORTED;
+	}
+	m_upscalingTechnique = technique;
+	return Tr2UpscalingAL::Result::OK;
+}
+
+Tr2UpscalingAL::Result Tr2PrimaryRenderContextAL::EnableUpscaling( Tr2UpscalingAL::Technique tech, Tr2UpscalingAL::Setting setting, bool framegeneration, uint32_t adapter )
+{
+	m_upscalingRequest.technique = tech;
+	m_upscalingRequest.setting = setting;
+	m_upscalingRequest.frameGeneration = framegeneration;
+	m_upscalingRequest.adapter = adapter;
+
+	if( m_device == VK_NULL_HANDLE )
+	{
+		DeleteUpscalingTechniqueVulkan();
+		return Tr2UpscalingAL::Result::OK;
+	}
+	return BuildUpscalingTechniqueVulkan();
+}
+
+Tr2UpscalingContextAL* Tr2PrimaryRenderContextAL::GetUpscalingContext( uint32_t upscalingContextID ) const
+{
+	if( m_upscalingTechnique == nullptr )
+	{
+		return nullptr;
+	}
+	return m_upscalingTechnique->GetContext( upscalingContextID );
+}
+
+Tr2UpscalingContextAL* Tr2PrimaryRenderContextAL::CreateUpscalingContext( Tr2UpscalingAL::UpscalingContextParams params, uint32_t existingContext )
+{
+	if( m_upscalingTechnique == nullptr || params.displayWidth == 0 || params.displayHeight == 0 )
+	{
+		return nullptr;
+	}
+	return m_upscalingTechnique->CreateContext( params, existingContext );
+}
+
+void Tr2PrimaryRenderContextAL::DeleteUpscalingContext( uint32_t contextID )
+{
+	if( m_upscalingTechnique == nullptr )
+	{
+		return;
+	}
+	m_upscalingTechnique->DeleteContext( contextID );
+}
+
+Tr2UpscalingAL::UpscalingInfo Tr2PrimaryRenderContextAL::GetUpscalingInfo( uint32_t upscalingContextID ) const
+{
+	Tr2UpscalingAL::UpscalingInfo info = Tr2UpscalingAL::UpscalingInfo();
+	auto context = GetUpscalingContext( upscalingContextID );
+	if( context != nullptr )
+	{
+		info.temporal = m_upscalingTechnique->IsTemporal();
+		info.upscalingAmount = context->GetUpscalingAmount();
+		info.mipLevelBias = context->GetMipLevelBias( info.temporal );
+		info.hasSharpening = context->HasSharpening();
+		context->GetJitter( info.jitterX, info.jitterY );
+		context->GetRenderDimensions( info.renderWidth, info.renderHeight );
+		context->GetDisplayDimensions( info.displayWidth, info.displayHeight );
+		m_upscalingTechnique->GetState( info.technique, info.setting, info.frameGeneration );
+	}
+	return info;
+}
+
+std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>> Tr2PrimaryRenderContextAL::GetSupportedUpscalingTechniques( uint32_t adapter )
+{
+	std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>> supported;
+	if( m_device == VK_NULL_HANDLE )
+	{
+		return supported;
+	}
+	for( const auto technique : TrinityALImpl::AVAILABLE_UPSCALING_TECHNIQUES )
+	{
+		std::unique_ptr<Tr2UpscalingTechniqueAL> probe( TrinityALImpl::CreateUpscalingTechnique( *this, technique, Tr2UpscalingAL::Setting::NATIVE, false, adapter ) );
+		if( !probe || !probe->IsAvailable() )
+		{
+			continue;
+		}
+		uint32_t allSettings = 0;
+		for( const auto setting : probe->GetAvailableSettings() )
+		{
+			allSettings |= setting;
+		}
+		supported.push_back( { technique, allSettings, probe->SupportsFrameGeneration() } );
+	}
+	return supported;
+}
+
+void Tr2PrimaryRenderContextAL::GetUpscalingSetup( Tr2UpscalingAL::Technique& technique, Tr2UpscalingAL::Setting& setting, bool& framegeneration, bool& temporal ) const
+{
+	if( m_upscalingTechnique )
+	{
+		m_upscalingTechnique->GetState( technique, setting, framegeneration );
+		temporal = m_upscalingTechnique->IsTemporal();
+		return;
+	}
+	// Before the device exists the request is what will be built; it reads as applied until
+	// CreateDevice finds out otherwise.
+	technique = m_device == VK_NULL_HANDLE ? m_upscalingRequest.technique : Tr2UpscalingAL::Technique::NONE;
+	setting = m_device == VK_NULL_HANDLE ? m_upscalingRequest.setting : Tr2UpscalingAL::Setting::NATIVE;
+	framegeneration = false;
+	temporal = false;
+}
+
+void Tr2PrimaryRenderContextAL::MarkFrameEvent( Tr2RenderContextEnum::FrameEvent frameEvent )
+{
+	if( m_upscalingTechnique )
+	{
+		m_upscalingTechnique->MarkFrameEvent( frameEvent );
+	}
 }
 #endif
