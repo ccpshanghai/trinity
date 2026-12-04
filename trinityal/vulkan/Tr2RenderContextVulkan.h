@@ -682,6 +682,12 @@ public:
 	// SetRenderTarget also reopens it when the bound image stays and the slice changes.
 	bool SameImageVulkan( const Tr2TextureAL& a, const Tr2TextureAL& b ) const;
 
+	// SetRenderTarget and SetDepthStencil end here, as dx11 and dx12 do: the viewport becomes the
+	// whole of render target 0, or of the depth buffer when no colour target is bound. Callers set
+	// a smaller viewport after binding; the space driver's post-process relies on the reset when it
+	// moves from the render-size scene targets to the display-size upscaled output.
+	void ResetViewportToTargetsVulkan();
+
 	VkCommandBuffer m_commandBuffer;
 
 private:	
