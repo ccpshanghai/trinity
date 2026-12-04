@@ -17,7 +17,10 @@ enum Technique
 	FSR3,
 	DLSS,
 	XESS,
-	METALFX
+	METALFX,
+	SGSR2_FS,
+	SGSR2_CS,
+	ARM_ASR
 };
 
 enum Setting
@@ -147,12 +150,16 @@ public:
 	virtual std::vector<Tr2UpscalingAL::Setting> GetAvailableSettings() const = 0;
 
 	Tr2UpscalingContextAL* GetContext( uint32_t upscalingContextID );
+	// Returns a context for params, reusing existingContext when it fits and deleting it
+	// otherwise. Returns null when the technique cannot create one; the technique keeps
+	// ownership of the returned context.
 	Tr2UpscalingContextAL* CreateContext( Tr2UpscalingAL::UpscalingContextParams params, uint32_t existingContext = Tr2UpscalingAL::INVALID_CONTEXT_ID );
 	void DeleteContext( uint32_t contextID );
 
 	void GetState( Tr2UpscalingAL::Technique& technique, Tr2UpscalingAL::Setting& setting, bool& frameGeneration ) const;
 
 protected:
+	// Returns a new context the caller owns, or null when the backend cannot create one.
 	virtual Tr2UpscalingContextAL* CreateContextInstance( Tr2UpscalingAL::UpscalingContextParams params ) = 0;
 
 	std::map<uint32_t, std::unique_ptr<Tr2UpscalingContextAL>> m_contexts;

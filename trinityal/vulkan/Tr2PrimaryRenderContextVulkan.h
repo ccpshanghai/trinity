@@ -10,6 +10,7 @@
 #include "../include/Tr2CapsAL.h"
 #include "../include/Tr2SamplerStateAL.h"
 #include "../include/Tr2TextureAL.h"
+#include "../include/upscaling/Tr2UpscalingAL.h"
 #include "../Tr2AdapterStructures.h"
 
 
@@ -45,6 +46,14 @@ public:
 	bool IsPresentationSuspendedVulkan() const
 	{
 		return m_presentationSuspended;
+	}
+
+	// True while a frame's command buffer is open for recording. FlushAndSyncVulkan needs
+	// one: it ends the buffer, and ending a buffer that is not recording is
+	// VUID-vkEndCommandBuffer-commandBuffer-00059.
+	bool IsRecordingFrameVulkan() const
+	{
+		return m_commandBufferRecording;
 	}
 
 	// The present mode the live swapchain was created with (GetSwapChainPresentMode's choice for
@@ -139,16 +148,14 @@ public:
 	}
 
 	// Submit everything recorded so far and wait for the GPU to finish it, then carry on
-	// recording into the same command buffer. The dx12 equivalent is FlushAndSyncDx12,
-	// and it is called from the same place: a CPU read of something the GPU wrote.
-	//
-	// Until this existed the only vkQueueSubmit in the backend was the one inside
-	// Present, so there was no way to make GPU work observable without also presenting a
-	// frame -- and every Map-for-read returned host memory the GPU had not written yet.
-	// That is what made all three Compute tests return zeros while every AL call
-	// reported S_OK.
-	//
-	// This is a full stall by design, as dx12's is. It is a readback path.
+	// recording into the same command buffer. The dx12 equivalent is FlushAndSyncDx12.
+	// It is for the few places that must see recorded work finished:
+	// - a CPU read of something the GPU wrote (Map-for-read, fences, readbacks);
+	// - device setup, so the dummy resources' uploads are not dropped;
+	// - the device, before the device reset of an upscaler change, so the reset destroys
+	//   nothing the open frame still uses.
+	// This is a full stall by design, as dx12's is. Call it only while a frame is
+	// recording (IsRecordingFrameVulkan).
 	ALResult FlushAndSyncVulkan();
 
 	// Frame numbering. dx12 and the stub backend both expose this pair, and everything in
@@ -174,6 +181,24 @@ public:
 	// The device's minUniformBufferOffsetAlignment, for a constant buffer that hands out
 	// slots of itself at offsets (Tr2ConstantBufferALVulkan). Never below 16.
 	VkDeviceSize GetUniformBufferOffsetAlignmentVulkan() const;
+
+	// trinity's upscaling contract (Tr2UpscalingAL.h). The primary context owns the one live
+	// technique. Main thread only.
+	// - EnableUpscaling replaces the technique, waiting for the GPU before the old one goes.
+	//   It returns TECHNIQUE_NOT_SUPPORTED for a technique this backend lacks and
+	//   HARDWARE_NOT_SUPPORTED for one this device cannot run; either leaves no technique.
+	//   Called before the device exists, it keeps the request and builds it in CreateDevice.
+	// - A context id stays valid until its context is deleted or the technique is replaced.
+	Tr2UpscalingAL::Result EnableUpscaling( Tr2UpscalingAL::Technique tech, Tr2UpscalingAL::Setting setting, bool framegeneration, uint32_t adapter );
+	Tr2UpscalingContextAL* GetUpscalingContext( uint32_t upscalingContextID ) const;
+	Tr2UpscalingContextAL* CreateUpscalingContext( Tr2UpscalingAL::UpscalingContextParams params, uint32_t existingContext = Tr2UpscalingAL::INVALID_CONTEXT_ID );
+	void DeleteUpscalingContext( uint32_t contextID );
+	Tr2UpscalingAL::UpscalingInfo GetUpscalingInfo( uint32_t upscalingContextID ) const;
+	// Only the techniques this device can run, each with the settings it offers. Every probe
+	// technique is deleted before the call returns.
+	std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>> GetSupportedUpscalingTechniques( uint32_t adapter );
+	void GetUpscalingSetup( Tr2UpscalingAL::Technique& technique, Tr2UpscalingAL::Setting& setting, bool& framegeneration, bool& temporal ) const;
+	void MarkFrameEvent( Tr2RenderContextEnum::FrameEvent frameEvent );
 
 private:
 	Tr2PrimaryRenderContextAL( const Tr2PrimaryRenderContextAL& ) /* = delete */;
@@ -325,6 +350,20 @@ private:
 	// teardown half of that handshake. Always immediately followed, in the same
 	// SetPresentParameters call, by RebuildSwapChainVulkan( true ).
 	ALResult RecreateSurfaceVulkan();
+
+	// Builds the requested technique on the live device; deletes it when the device cannot run it.
+	Tr2UpscalingAL::Result BuildUpscalingTechniqueVulkan();
+	void DeleteUpscalingTechniqueVulkan();
+
+	struct UpscalingRequest
+	{
+		Tr2UpscalingAL::Technique technique = Tr2UpscalingAL::Technique::NONE;
+		Tr2UpscalingAL::Setting setting = Tr2UpscalingAL::Setting::NATIVE;
+		bool frameGeneration = false;
+		uint32_t adapter = 0;
+	};
+	UpscalingRequest m_upscalingRequest;
+	Tr2UpscalingTechniqueAL* m_upscalingTechnique = nullptr;
 
 	Tr2CapsAL m_caps;
 	VkQueue m_graphicsQueue;

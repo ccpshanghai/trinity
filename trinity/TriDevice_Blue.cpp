@@ -175,6 +175,9 @@ Be::VarChooser Tr2UpsclaingAL_UpscalingTechnique_Chooser[] = {
 	{ "DLSS", BeCast( Tr2UpscalingAL::Technique::DLSS ), "" },
 	{ "XESS", BeCast( Tr2UpscalingAL::Technique::XESS ), "" },
 	{ "METALFX", BeCast( Tr2UpscalingAL::Technique::METALFX ), "" },
+	{ "SGSR2_FS", BeCast( Tr2UpscalingAL::Technique::SGSR2_FS ), "Snapdragon Game Super Resolution 2, 2-pass fragment variant" },
+	{ "SGSR2_CS", BeCast( Tr2UpscalingAL::Technique::SGSR2_CS ), "Snapdragon Game Super Resolution 2, 3-pass compute variant" },
+	{ "ARM_ASR", BeCast( Tr2UpscalingAL::Technique::ARM_ASR ), "Arm Accuracy Super Resolution" },
 	{ 0 }
 };
 

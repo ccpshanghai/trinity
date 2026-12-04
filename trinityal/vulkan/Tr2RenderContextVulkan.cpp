@@ -1129,6 +1129,7 @@ ALResult Tr2RenderContextAL::SetRenderTarget( const Tr2TextureAL& renderTarget, 
 			m_dirtyPass = true;
 		}
 	}
+	ResetViewportToTargetsVulkan();
 	return S_OK;
 }
 
@@ -1174,7 +1175,20 @@ ALResult Tr2RenderContextAL::SetDepthStencil( const Tr2TextureAL& depthStencil )
 		m_renderPassSource.m_rt[0] = attachment;
 		m_dirtyPass = true;
 	}
+	ResetViewportToTargetsVulkan();
 	return S_OK;
+}
+
+void Tr2RenderContextAL::ResetViewportToTargetsVulkan()
+{
+	if( m_boundRenderTargets[0].IsValid() )
+	{
+		SetViewport( Tr2Viewport( m_boundRenderTargets[0].GetWidth(), m_boundRenderTargets[0].GetHeight() ) );
+	}
+	else if( m_boundDepthStencil.IsValid() )
+	{
+		SetViewport( Tr2Viewport( m_boundDepthStencil.GetWidth(), m_boundDepthStencil.GetHeight() ) );
+	}
 }
 
 ALResult Tr2RenderContextAL::PushRenderTarget( uint32_t slot ) throw()
@@ -1718,6 +1732,30 @@ ALResult Tr2RenderContextAL::SetPipeline()
 void Tr2RenderContextAL::InvalidateAttachmentsVulkan()
 {
 	m_dirtyPass = true;
+}
+
+VkImage Tr2RenderContextAL::TransitionForExternalVulkan( const Tr2TextureAL& texture, VkImageLayout layout )
+{
+	if( !texture.IsValid() )
+	{
+		return VK_NULL_HANDLE;
+	}
+	texture.m_texture->TransitionVulkan( m_commandBuffer, layout );
+	return texture.m_texture->GetImageVulkan();
+}
+
+void Tr2RenderContextAL::AdoptExternalLayoutVulkan( const Tr2TextureAL& texture, VkImageLayout layout )
+{
+	if( texture.IsValid() )
+	{
+		texture.m_texture->SetLayoutVulkan( layout );
+	}
+}
+
+void Tr2RenderContextAL::InvalidateAfterExternalCommandsVulkan()
+{
+	m_dirtyPass = true;
+	m_dirtyPso = true;
 }
 
 ALResult Tr2RenderContextAL::CopySubBuffer( Tr2BufferAL& dest, uint32_t destOffset, Tr2BufferAL& src, uint32_t offset, uint32_t length )

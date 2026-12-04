@@ -248,6 +248,16 @@
         }
       ]
     },
+    "arm-asr": {
+      "description": "Arm ASR temporal upscaling in the Vulkan backend",
+      "supports": "android | (linux & x64) | (windows & x64)",
+      "dependencies": [
+        {
+          "name": "arm-asr",
+          "version>=": "25.6"
+        }
+      ]
+    },
     "vulkan-tests": {
       "description": "The Vulkan AL test suite's host tool: dxc compiles the test shaders to SPIR-V at build time",
       "dependencies": [

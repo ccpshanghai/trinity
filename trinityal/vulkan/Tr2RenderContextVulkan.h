@@ -434,53 +434,6 @@ public:
 	// dx12's reason: it reads the owner, which this header cannot dereference.
 	uint64_t GetNativeBackBufferFormat() const;
 
-	Tr2UpscalingAL::Result EnableUpscaling( Tr2UpscalingAL::Technique tech, Tr2UpscalingAL::Setting setting, bool framegeneration, uint32_t adapter )
-	{
-		return Tr2UpscalingAL::Result::OK;
-	}
-
-	Tr2UpscalingContextAL* GetUpscalingContext( uint32_t upscalingContextID )
-	{
-		return nullptr;
-	}
-
-	// The four loose parameters this used to take are now fields of UpscalingContextParams,
-	// and the engine passes the struct plus the id of a context to reuse. The answer is
-	// still nullptr -- upscaling is not implemented on this backend -- but the signature
-	// has to be the one the callers use.
-	Tr2UpscalingContextAL* CreateUpscalingContext( Tr2UpscalingAL::UpscalingContextParams params, uint32_t existingContext = Tr2UpscalingAL::INVALID_CONTEXT_ID )
-	{
-		return nullptr;
-	}
-
-	void DeleteUpscalingContext( uint32_t contextID )
-	{
-	}
-
-	std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>> GetSupportedUpscalingTechniques( uint32_t adapter )
-	{
-		return std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>>();
-	}
-
-	// 'temporal' was added to the out-parameters after this stub was written; NONE is not a
-	// temporal technique, so false is the right value and not a placeholder.
-	void GetUpscalingSetup( Tr2UpscalingAL::Technique& technique, Tr2UpscalingAL::Setting& setting, bool& framegeneration, bool& temporal )
-	{
-		technique = Tr2UpscalingAL::Technique::NONE;
-		setting = Tr2UpscalingAL::Setting::NATIVE;
-		framegeneration = false;
-		temporal = false;
-	}
-
-	Tr2UpscalingAL::UpscalingInfo GetUpscalingInfo( uint32_t upscalingContextID )
-	{
-		return Tr2UpscalingAL::UpscalingInfo();
-	}
-
-	void MarkFrameEvent( Tr2RenderContextEnum::FrameEvent frameEvent )
-	{
-	}
-
 private:
 	ALResult SetPass();
 
@@ -665,6 +618,19 @@ public:
 	// see at the call site than a bare flag assignment.
 	void InvalidateAttachmentsVulkan();
 
+	// For a library that records its own commands into m_commandBuffer (Arm ASR). The caller ends
+	// any open rendering scope first (EndRenderPassVulkan), hands each image over with
+	// TransitionForExternalVulkan, records the library's commands, then reports the layout the
+	// library left each image in with AdoptExternalLayoutVulkan and calls
+	// InvalidateAfterExternalCommandsVulkan.
+	// Moves the texture's current image to `layout` with a barrier and returns it.
+	VkImage TransitionForExternalVulkan( const Tr2TextureAL& texture, VkImageLayout layout );
+	// Records that the image is now in `layout`; records no barrier.
+	void AdoptExternalLayoutVulkan( const Tr2TextureAL& texture, VkImageLayout layout );
+	// The library bound its own pipelines, descriptor sets, viewport and scissor: the next draw
+	// begins rendering again and binds all of trinity's.
+	void InvalidateAfterExternalCommandsVulkan();
+
 	// Close any rendering instance that is open, so that a command which is illegal
 	// inside one can be recorded. vkCmdResetQueryPool is the case that needs it; the
 	// clear path in Tr2RenderContextVulkan.cpp does the same thing inline for
@@ -715,6 +681,12 @@ public:
 	// only when its attachment description does; this is the comparison they use.
 	// SetRenderTarget also reopens it when the bound image stays and the slice changes.
 	bool SameImageVulkan( const Tr2TextureAL& a, const Tr2TextureAL& b ) const;
+
+	// SetRenderTarget and SetDepthStencil end here, as dx11 and dx12 do: the viewport becomes the
+	// whole of render target 0, or of the depth buffer when no colour target is bound. Callers set
+	// a smaller viewport after binding; the space driver's post-process relies on the reset when it
+	// moves from the render-size scene targets to the display-size upscaled output.
+	void ResetViewportToTargetsVulkan();
 
 	VkCommandBuffer m_commandBuffer;
 

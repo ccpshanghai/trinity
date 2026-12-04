@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "../Tr2RenderContextEnum.h"
+
 #if TRINITY_PLATFORM==TRINITY_VULKAN
 
 #define TRINITY_PLATFORM_SUPPORTS_BUFFER_SHADER_RESOURCES 1
@@ -45,10 +47,15 @@ enum class RaytracingLevelVulkan : uint8_t
 class Tr2CapsAL
 {
 public:
+	// True when the device was created with shaderFloat16 and shaderInt16 enabled. Arm ASR's
+	// shaders use both. TRINITY_VULKAN_FLOAT16=0 forces it off on a device that has them.
 	bool SupportsFloat16() const
 	{
-		return true;
+		return m_supportsFloat16;
 	}
+	// Whether an optimally tiled image of this format can be a storage image on the device.
+	// False with no device.
+	bool SupportsStorageImage( Tr2RenderContextEnum::PixelFormat format ) const;
 	bool SupportsGpuBuffer() const
 	{
 		return true;
@@ -115,13 +122,17 @@ public:
 private:
 	Tr2CapsAL() :
 		m_raytracingLevel( RaytracingLevelVulkan::NONE ),
-		m_supportsAstcTextures( false )
+		m_supportsAstcTextures( false ),
+		m_supportsFloat16( false ),
+		m_physicalDevice( VK_NULL_HANDLE )
 	{
 	}
 
 	Tr2CapsAL( const Tr2CapsAL& other ) :
 		m_raytracingLevel( other.m_raytracingLevel ),
-		m_supportsAstcTextures( other.m_supportsAstcTextures )
+		m_supportsAstcTextures( other.m_supportsAstcTextures ),
+		m_supportsFloat16( other.m_supportsFloat16 ),
+		m_physicalDevice( other.m_physicalDevice )
 	{
 	}
 
@@ -129,11 +140,15 @@ private:
 	{
 		m_raytracingLevel = other.m_raytracingLevel;
 		m_supportsAstcTextures = other.m_supportsAstcTextures;
+		m_supportsFloat16 = other.m_supportsFloat16;
+		m_physicalDevice = other.m_physicalDevice;
 		return *this;
 	}
 
 	RaytracingLevelVulkan m_raytracingLevel;
 	bool m_supportsAstcTextures;
+	bool m_supportsFloat16;
+	VkPhysicalDevice m_physicalDevice;
 
 	friend class Tr2PrimaryRenderContextAL;
 };
