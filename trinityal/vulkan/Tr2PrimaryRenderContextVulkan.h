@@ -148,16 +148,14 @@ public:
 	}
 
 	// Submit everything recorded so far and wait for the GPU to finish it, then carry on
-	// recording into the same command buffer. The dx12 equivalent is FlushAndSyncDx12,
-	// and it is called from the same place: a CPU read of something the GPU wrote.
-	//
-	// Until this existed the only vkQueueSubmit in the backend was the one inside
-	// Present, so there was no way to make GPU work observable without also presenting a
-	// frame -- and every Map-for-read returned host memory the GPU had not written yet.
-	// That is what made all three Compute tests return zeros while every AL call
-	// reported S_OK.
-	//
-	// This is a full stall by design, as dx12's is. It is a readback path.
+	// recording into the same command buffer. The dx12 equivalent is FlushAndSyncDx12.
+	// It is for the few places that must see recorded work finished:
+	// - a CPU read of something the GPU wrote (Map-for-read, fences, readbacks);
+	// - device setup, so the dummy resources' uploads are not dropped;
+	// - the device, before the device reset of an upscaler change, so the reset destroys
+	//   nothing the open frame still uses.
+	// This is a full stall by design, as dx12's is. Call it only while a frame is
+	// recording (IsRecordingFrameVulkan).
 	ALResult FlushAndSyncVulkan();
 
 	// Frame numbering. dx12 and the stub backend both expose this pair, and everything in

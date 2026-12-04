@@ -1938,7 +1938,7 @@ ALResult Tr2PrimaryRenderContextAL::FlushAndSyncVulkan()
 	// path in Tr2RenderContextVulkan.cpp), so dropping it here is not a new behaviour --
 	// but it does mean a caller that flushes mid-pass pays a pass restart, which on a
 	// tiler is a resolve and a reload. That is the tile-GPU cost this backend's design
-	// notes warn about, and it is why this is a readback path and not a general one.
+	// notes warn about, and it is why only the stalls listed in the header call this.
 	EndRenderPassVulkan();
 
 	CR_RETURN_HR( Vk2Al( vkEndCommandBuffer( m_commandBuffer ) ) );

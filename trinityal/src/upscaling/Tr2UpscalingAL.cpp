@@ -251,6 +251,10 @@ Tr2UpscalingContextAL* Tr2UpscalingTechniqueAL::CreateContext( Tr2UpscalingAL::U
 		return nullptr;
 	}
 	auto context = CreateContextInstance( params );
+	if( context == nullptr )
+	{
+		return nullptr;
+	}
 	m_contexts[context->GetID()].reset( context );
 
 	return context;
