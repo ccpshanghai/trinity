@@ -48,6 +48,14 @@ public:
 		return m_presentationSuspended;
 	}
 
+	// True while a frame's command buffer is open for recording. FlushAndSyncVulkan needs
+	// one: it ends the buffer, and ending a buffer that is not recording is
+	// VUID-vkEndCommandBuffer-commandBuffer-00059.
+	bool IsRecordingFrameVulkan() const
+	{
+		return m_commandBufferRecording;
+	}
+
 	// The present mode the live swapchain was created with (GetSwapChainPresentMode's choice for
 	// the present interval among the modes the surface offers), VK_PRESENT_MODE_MAX_ENUM_KHR while
 	// there is no swapchain. A host that lets the user switch vsync reports what it got with it.
