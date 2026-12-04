@@ -4,6 +4,7 @@
 
 #if TRINITY_PLATFORM == TRINITY_VULKAN
 #include "Tr2UpscalingALVulkan.h"
+#include "Tr2ArmAsrUpscaling.h"
 #include "Tr2Sgsr2Upscaling.h"
 
 namespace TrinityALImpl
@@ -15,6 +16,8 @@ Tr2UpscalingTechniqueAL* CreateUpscalingTechnique( Tr2RenderContextAL& renderCon
 	case Tr2UpscalingAL::Technique::SGSR2_FS:
 	case Tr2UpscalingAL::Technique::SGSR2_CS:
 		return new Tr2Sgsr2UpscalingTechnique( renderContext, technique, setting, frameGeneration, adapter );
+	case Tr2UpscalingAL::Technique::ARM_ASR:
+		return new Tr2ArmAsrUpscalingTechnique( renderContext, technique, setting, frameGeneration, adapter );
 	default:
 		return nullptr;
 	}

@@ -618,6 +618,19 @@ public:
 	// see at the call site than a bare flag assignment.
 	void InvalidateAttachmentsVulkan();
 
+	// For a library that records its own commands into m_commandBuffer (Arm ASR). The caller ends
+	// any open rendering scope first (EndRenderPassVulkan), hands each image over with
+	// TransitionForExternalVulkan, records the library's commands, then reports the layout the
+	// library left each image in with AdoptExternalLayoutVulkan and calls
+	// InvalidateAfterExternalCommandsVulkan.
+	// Moves the texture's current image to `layout` with a barrier and returns it.
+	VkImage TransitionForExternalVulkan( const Tr2TextureAL& texture, VkImageLayout layout );
+	// Records that the image is now in `layout`; records no barrier.
+	void AdoptExternalLayoutVulkan( const Tr2TextureAL& texture, VkImageLayout layout );
+	// The library bound its own pipelines, descriptor sets, viewport and scissor: the next draw
+	// begins rendering again and binds all of trinity's.
+	void InvalidateAfterExternalCommandsVulkan();
+
 	// Close any rendering instance that is open, so that a command which is illegal
 	// inside one can be recorded. vkCmdResetQueryPool is the case that needs it; the
 	// clear path in Tr2RenderContextVulkan.cpp does the same thing inline for

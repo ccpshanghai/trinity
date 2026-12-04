@@ -360,6 +360,8 @@ set(_SOURCES
     vulkan/Tr2VertexLayoutALVulkan.h
     vulkan/Tr2VideoAdapterInfoALVulkan.cpp
     vulkan/Tr2VideoAdapterInfoALVulkan.h
+    vulkan/upscaling/Tr2ArmAsrUpscaling.cpp
+    vulkan/upscaling/Tr2ArmAsrUpscaling.h
     vulkan/upscaling/Tr2Sgsr2Upscaling.cpp
     vulkan/upscaling/Tr2Sgsr2Upscaling.h
     vulkan/upscaling/sgsr2/sgsr2_cs_activate.spv.h
@@ -658,6 +660,14 @@ elseif(APPLE)
     endif()
 else()
     message(FATAL_ERROR "Unsupported trinity platform, only stub would be available!")
+endif()
+
+# Arm ASR (Tr2ArmAsrUpscaling.cpp) is compiled in only with the arm-asr manifest feature, which the root
+# CMakeLists requests for WITH_ARM_ASR; without it the technique reports itself unavailable.
+if(TARGET TrinityAL_vulkan AND WITH_ARM_ASR)
+    find_package(arm-asr CONFIG REQUIRED)
+    target_link_libraries(TrinityAL_vulkan PRIVATE arm-asr::arm-asr)
+    target_compile_definitions(TrinityAL_vulkan PRIVATE TRINITY_WITH_ARM_ASR=1)
 endif()
 
 if(BUILD_TESTING)
