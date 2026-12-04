@@ -848,9 +848,10 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	}
 
 	// 16-bit float and integer arithmetic in shaders: Arm ASR's shaders declare the Float16 and
-	// Int16 capabilities. Optional, and both or neither, so SupportsFloat16 has one meaning.
-	// shaderFloat16 is core from 1.2. TRINITY_VULKAN_FLOAT16=0 leaves it off on a device that
-	// has it, so the path that refuses Arm ASR can run on such a device.
+	// Int16 capabilities and run subgroup operations on 16-bit values. Optional, and all three or
+	// none, so SupportsFloat16 has one meaning. shaderFloat16 and shaderSubgroupExtendedTypes are
+	// core from 1.2. TRINITY_VULKAN_FLOAT16=0 leaves them off on a device that has them, so the
+	// path that refuses Arm ASR can run on such a device.
 	const char* float16Missing = nullptr;
 	{
 		const char* forced = getenv( "TRINITY_VULKAN_FLOAT16" );
@@ -864,7 +865,8 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 		}
 		else
 		{
-			VkPhysicalDeviceShaderFloat16Int8Features supportedFloat16Int8 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES };
+			VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures supportedSubgroupTypes = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES };
+			VkPhysicalDeviceShaderFloat16Int8Features supportedFloat16Int8 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, &supportedSubgroupTypes };
 			VkPhysicalDeviceFeatures2 supportedFloat16Features = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &supportedFloat16Int8 };
 			vkGetPhysicalDeviceFeatures2( physicalDevice.device, &supportedFloat16Features );
 			if( !supportedFloat16Int8.shaderFloat16 )
@@ -874,6 +876,10 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 			else if( !physicalDevice.features.shaderInt16 )
 			{
 				float16Missing = "no shaderInt16 feature";
+			}
+			else if( !supportedSubgroupTypes.shaderSubgroupExtendedTypes )
+			{
+				float16Missing = "no shaderSubgroupExtendedTypes feature";
 			}
 		}
 	}
@@ -885,7 +891,9 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	{
 		CCP_AL_LOG( "vulkan: 16-bit shader arithmetic on" );
 	}
-	VkPhysicalDeviceShaderFloat16Int8Features enabledFloat16Int8 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES };
+	VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures enabledSubgroupTypes = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES };
+	enabledSubgroupTypes.shaderSubgroupExtendedTypes = VK_TRUE;
+	VkPhysicalDeviceShaderFloat16Int8Features enabledFloat16Int8 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, &enabledSubgroupTypes };
 	enabledFloat16Int8.shaderFloat16 = VK_TRUE;
 
 	VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures enabledDemote = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES };
@@ -939,6 +947,10 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// Storage images in the extended formats (R11G11B10, RG16 and others) that upscaling
 	// shaders write, the StorageImageExtendedFormats capability.
 	enabledFeatures.shaderStorageImageExtendedFormats = physicalDevice.features.shaderStorageImageExtendedFormats;
+
+	// Texture gathers with a non-constant offset: effect shaders compiled from HLSL can declare
+	// the ImageGatherExtended capability.
+	enabledFeatures.shaderImageGatherExtended = physicalDevice.features.shaderImageGatherExtended;
 
 	// Chained in front of the existing features only when every ray-tracing requirement above
 	// was met; otherwise pNext is &enabledDynamicRendering, as it always was.
