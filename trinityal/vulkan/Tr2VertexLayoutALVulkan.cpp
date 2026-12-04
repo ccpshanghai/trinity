@@ -83,9 +83,10 @@ namespace
 namespace TrinityALImpl
 {
 	Tr2VertexLayoutAL::Tr2VertexLayoutAL()
-		:m_isValid( false )
+		:m_streamCount( 0 )
+		,m_isValid( false )
 	{
-
+		Destroy();
 	}
 
 	ALResult Tr2VertexLayoutAL::Create( const Tr2VertexDefinition& definition, Tr2PrimaryRenderContextAL& renderContext )
@@ -123,6 +124,9 @@ namespace TrinityALImpl
 
 	void Tr2VertexLayoutAL::Destroy()
 	{
+		// A definition may skip a stream index. The gap still gets a binding description up to
+		// m_streamCount, so its rate must hold a valid value.
+		std::fill( std::begin( m_streamRates ), std::end( m_streamRates ), VK_VERTEX_INPUT_RATE_VERTEX );
 		m_streamCount = 0;
 		m_isValid = false;
 		m_definition = Tr2VertexDefinition();
