@@ -34,13 +34,12 @@ void TriDevice::HandleRenderTick( Be::Time realTime, Be::Time simTime )
 		return;
 	}
 
-	// The Vulkan primary context swaps the technique on the live device (it waits for the GPU and
-	// deletes the old technique's contexts); the scene render driver creates a context for the new
-	// one at its next frame, so no device reset is needed.
 	if( m_upscalingChanged )
 	{
-		CCP_LOGNOTICE( "Upscaler changed" );
+		CCP_LOGNOTICE( "Resetting device - Upscaler changed" );
 		CreateUpscalingTechnique( mAdapter );
+		ResetDevice();
+		return;
 	}
 
 	if( mDeviceLost )
