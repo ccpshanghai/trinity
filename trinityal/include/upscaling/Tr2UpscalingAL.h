@@ -17,7 +17,10 @@ enum Technique
 	FSR3,
 	DLSS,
 	XESS,
-	METALFX
+	METALFX,
+	SGSR2_FS,
+	SGSR2_CS,
+	ARM_ASR
 };
 
 enum Setting

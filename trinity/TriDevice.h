@@ -235,6 +235,8 @@ private:
 
 	void UpdateAvailableUpscalingTechniques();
 	void CreateUpscalingTechnique( uint32_t adapter );
+	// Copies the technique, setting and frame generation flag the render context applied.
+	void ReadUpscalingSetup();
 	void SetUpscaling( Tr2UpscalingAL::Technique technique, Tr2UpscalingAL::Setting setting, bool frameGeneration );
 
 	uint32_t CreateUpscalingContext( uint32_t displayWidth, uint32_t displayHeight, Tr2RenderContextEnum::PixelFormat sourceFormat, Tr2RenderContextEnum::DepthStencilFormat depthFormat, bool allowFramegen, Be::Optional<uint32_t> existingContext );

@@ -49,13 +49,17 @@ Tr2GpuResourcePool::Texture GetEmptySSAO( Tr2GpuResourcePool& gpuResourcePool )
 	return gpuResourcePool.GetPersistentTexture( "EmptySSAO", 1, 1, ImageIO::PIXEL_FORMAT_R8G8B8A8_UNORM, Tr2GpuUsage::SHADER_RESOURCE, &initData );
 }
 
-void DeleteUpscalingContext( Tr2UpscalingContextAL* context )
+void DeleteUpscalingContext( uint32_t contextID )
 {
-	if( context )
+	if( contextID == Tr2UpscalingAL::INVALID_CONTEXT_ID )
 	{
-		USE_MAIN_THREAD_RENDER_CONTEXT();
+		return;
+	}
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+	if( auto context = renderContext.GetUpscalingContext( contextID ) )
+	{
 		context->SetHudLessTexture( nullptr );
-		renderContext.DeleteUpscalingContext( context->GetID() );
+		renderContext.DeleteUpscalingContext( contextID );
 	}
 }
 
@@ -165,15 +169,15 @@ EveSpaceSceneRenderDriver::EveSpaceSceneRenderDriver( IRoot* lockobj ) :
 
 EveSpaceSceneRenderDriver::~EveSpaceSceneRenderDriver()
 {
-	DeleteUpscalingContext( m_upscalingContext );
+	DeleteUpscalingContext( m_upscalingContextID );
 }
 
 void EveSpaceSceneRenderDriver::ReleaseResources( TriStorage s )
 {
 	if( s == TriStorageFlags::TRISTORAGE_ALL )
 	{
-		DeleteUpscalingContext( m_upscalingContext );
-		m_upscalingContext = nullptr;
+		DeleteUpscalingContext( m_upscalingContextID );
+		m_upscalingContextID = Tr2UpscalingAL::INVALID_CONTEXT_ID;
 		m_upscalingInfo = Tr2UpscalingAL::UpscalingInfo();
 	}
 }
@@ -191,9 +195,9 @@ void EveSpaceSceneRenderDriver::SetupUpscaling( const TextureSize2D& displaySize
 	{
 		uint32_t width = 0;
 		uint32_t height = 0;
-		if( m_upscalingContext )
+		if( auto context = GetUpscalingContext() )
 		{
-			m_upscalingContext->GetDisplayDimensions( width, height );
+			context->GetDisplayDimensions( width, height );
 		}
 		if( width != displaySize.width || height != displaySize.height )
 		{
@@ -204,17 +208,27 @@ void EveSpaceSceneRenderDriver::SetupUpscaling( const TextureSize2D& displaySize
 			params.sourceFormat = m_internalPixelFormat;
 			params.depthFormat = Tr2RenderContextEnum::DSFMT_D32F;
 
-			m_upscalingContext = renderContext.CreateUpscalingContext( params, m_upscalingContext ? m_upscalingContext->GetID() : Tr2UpscalingAL::INVALID_CONTEXT_ID );
-			// m_upscalingContext may not have been successfully created, so we need to check it before calling GetUpscalingInfo
-			m_upscalingInfo = renderContext.GetPrimaryRenderContext().GetUpscalingInfo( m_upscalingContext ? m_upscalingContext->GetID() : Tr2UpscalingAL::INVALID_CONTEXT_ID );
+			auto context = renderContext.CreateUpscalingContext( params, m_upscalingContextID );
+			m_upscalingContextID = context ? context->GetID() : Tr2UpscalingAL::INVALID_CONTEXT_ID;
+			m_upscalingInfo = renderContext.GetPrimaryRenderContext().GetUpscalingInfo( m_upscalingContextID );
 		}
 	}
-	else if( m_upscalingContext )
+	else if( m_upscalingContextID != Tr2UpscalingAL::INVALID_CONTEXT_ID )
 	{
-		DeleteUpscalingContext( m_upscalingContext );
-		m_upscalingContext = nullptr;
+		DeleteUpscalingContext( m_upscalingContextID );
+		m_upscalingContextID = Tr2UpscalingAL::INVALID_CONTEXT_ID;
 		m_upscalingInfo = Tr2UpscalingAL::UpscalingInfo();
 	}
+}
+
+Tr2UpscalingContextAL* EveSpaceSceneRenderDriver::GetUpscalingContext() const
+{
+	if( m_upscalingContextID == Tr2UpscalingAL::INVALID_CONTEXT_ID )
+	{
+		return nullptr;
+	}
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+	return renderContext.GetUpscalingContext( m_upscalingContextID );
 }
 
 void EveSpaceSceneRenderDriver::PropagateSettings()
@@ -471,10 +485,10 @@ void EveSpaceSceneRenderDriver::SetCameraToRenderer( Tr2RenderContext& renderCon
 
 TextureSize2D EveSpaceSceneRenderDriver::GetRenderSize( const TextureSize2D& displaySize ) const
 {
-	if( m_upscalingContext )
+	if( auto context = GetUpscalingContext() )
 	{
 		TextureSize2D result;
-		m_upscalingContext->GetRenderDimensions( result.width, result.height );
+		context->GetRenderDimensions( result.width, result.height );
 		return result;
 	}
 	return displaySize;
@@ -484,7 +498,8 @@ EveSceneView::Camera EveSpaceSceneRenderDriver::GetMainCamera( const TextureSize
 {
 	auto projection = m_camera ? m_camera->GetProjection() : m_projection;
 	auto view = m_camera ? m_camera->GetViewMatrix() : m_view;
-	const float upscalingAmount = m_upscalingContext ? m_upscalingContext->GetUpscalingAmount() : 1.0f;
+	const auto upscalingContext = GetUpscalingContext();
+	const float upscalingAmount = upscalingContext ? upscalingContext->GetUpscalingAmount() : 1.0f;
 
 	return EveSceneView::Camera( view->GetTransform(), projection->GetTransform(), renderSize, jitterMatrix, mipLodBias, upscalingAmount );
 }
@@ -590,7 +605,7 @@ void EveSpaceSceneRenderDriver::Execute( const Span<const Tr2TextureAL>& destina
 
 	{
 		TimeSection postProcessSection( m_timers.postProcess, "PostProcess", rootTimer, renderContext );
-		m_postProcess->Execute( *destinations.data, std::move( colorTarget ), targets.depth, std::move( targets.velocity ), std::move( targets.opaqueColor ), m_scene, m_upscalingContext, m_gpuResourcePool, renderContext );
+		m_postProcess->Execute( *destinations.data, std::move( colorTarget ), targets.depth, std::move( targets.velocity ), std::move( targets.opaqueColor ), m_scene, GetUpscalingContext(), m_gpuResourcePool, renderContext );
 	}
 	SetCameraToRenderer( renderContext );
 	{
@@ -623,11 +638,12 @@ Matrix EveSpaceSceneRenderDriver::GetJitterMatrix( uint32_t renderWidth, uint32_
 	// The TAA is read from the scene's default post process, which PropagateSettings has set
 	// up for this driver. The combined post process only picks it up in the scene update,
 	// which runs after the main view's camera is built.
-	if( m_upscalingInfo.temporal )
+	const auto upscalingContext = GetUpscalingContext();
+	if( m_upscalingInfo.temporal && upscalingContext )
 	{
 		float jitterX = 0.0f;
 		float jitterY = 0.0f;
-		m_upscalingContext->GetJitter( jitterX, jitterY );
+		upscalingContext->GetJitter( jitterX, jitterY );
 		jitterMatrix = TranslationMatrix( Vector3( jitterX, jitterY, 0 ) );
 	}
 	else if( m_scene && m_scene->GetDefaultPostProcess() && m_scene->GetDefaultPostProcess()->GetTaaIfAvailable() != nullptr )
@@ -1011,7 +1027,7 @@ Tr2GpuResourcePool::Texture EveSpaceSceneRenderDriver::GetOpaqueColorMapIfNeeded
 	}
 
 	auto namedOutput = FindNamedOutput( outputs, "OpaqueColorMap" );
-	bool needsOpaqueBackBuffer = m_upscalingContext != nullptr || m_settings.antiAliasingQuality >= AntiAliasingQuality::Medium || m_settings.forceOpaqueBuffer || namedOutput;
+	bool needsOpaqueBackBuffer = GetUpscalingContext() != nullptr || m_settings.antiAliasingQuality >= AntiAliasingQuality::Medium || m_settings.forceOpaqueBuffer || namedOutput;
 	if( !needsOpaqueBackBuffer )
 	{
 		// If there are SSSSS batches, we need an opaque back buffer

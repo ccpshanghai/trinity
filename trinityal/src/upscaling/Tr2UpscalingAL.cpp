@@ -124,6 +124,12 @@ const char* GetTechniqueName( Technique technique )
 		return "MetalFx";
 	case XESS:
 		return "XeSS";
+	case SGSR2_FS:
+		return "SGSR2 2-pass fragment";
+	case SGSR2_CS:
+		return "SGSR2 3-pass compute";
+	case ARM_ASR:
+		return "Arm ASR";
 	}
 	return "Unknown";
 }

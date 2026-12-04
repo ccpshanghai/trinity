@@ -7,9 +7,13 @@
 
 namespace TrinityALImpl
 {
-Tr2UpscalingTechniqueAL* CreateUpscalingTechnique( Tr2UpscalingAL::Technique technique, Tr2UpscalingAL::Setting setting, bool frameGeneration, uint32_t adapter )
+Tr2UpscalingTechniqueAL* CreateUpscalingTechnique( Tr2RenderContextAL& renderContext, Tr2UpscalingAL::Technique technique, Tr2UpscalingAL::Setting setting, bool frameGeneration, uint32_t adapter )
 {
-	return nullptr;
+	switch( technique )
+	{
+	default:
+		return nullptr;
+	}
 }
 }
 #endif

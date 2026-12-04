@@ -10,6 +10,7 @@
 #include "../include/Tr2CapsAL.h"
 #include "../include/Tr2SamplerStateAL.h"
 #include "../include/Tr2TextureAL.h"
+#include "../include/upscaling/Tr2UpscalingAL.h"
 #include "../Tr2AdapterStructures.h"
 
 
@@ -175,6 +176,24 @@ public:
 	// slots of itself at offsets (Tr2ConstantBufferALVulkan). Never below 16.
 	VkDeviceSize GetUniformBufferOffsetAlignmentVulkan() const;
 
+	// trinity's upscaling contract (Tr2UpscalingAL.h). The primary context owns the one live
+	// technique. Main thread only.
+	// - EnableUpscaling replaces the technique, waiting for the GPU before the old one goes.
+	//   It returns TECHNIQUE_NOT_SUPPORTED for a technique this backend lacks and
+	//   HARDWARE_NOT_SUPPORTED for one this device cannot run; either leaves no technique.
+	//   Called before the device exists, it keeps the request and builds it in CreateDevice.
+	// - A context id stays valid until its context is deleted or the technique is replaced.
+	Tr2UpscalingAL::Result EnableUpscaling( Tr2UpscalingAL::Technique tech, Tr2UpscalingAL::Setting setting, bool framegeneration, uint32_t adapter );
+	Tr2UpscalingContextAL* GetUpscalingContext( uint32_t upscalingContextID ) const;
+	Tr2UpscalingContextAL* CreateUpscalingContext( Tr2UpscalingAL::UpscalingContextParams params, uint32_t existingContext = Tr2UpscalingAL::INVALID_CONTEXT_ID );
+	void DeleteUpscalingContext( uint32_t contextID );
+	Tr2UpscalingAL::UpscalingInfo GetUpscalingInfo( uint32_t upscalingContextID ) const;
+	// Only the techniques this device can run, each with the settings it offers. Every probe
+	// technique is deleted before the call returns.
+	std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>> GetSupportedUpscalingTechniques( uint32_t adapter );
+	void GetUpscalingSetup( Tr2UpscalingAL::Technique& technique, Tr2UpscalingAL::Setting& setting, bool& framegeneration, bool& temporal ) const;
+	void MarkFrameEvent( Tr2RenderContextEnum::FrameEvent frameEvent );
+
 private:
 	Tr2PrimaryRenderContextAL( const Tr2PrimaryRenderContextAL& ) /* = delete */;
 	Tr2PrimaryRenderContextAL& operator=( const Tr2PrimaryRenderContextAL& ) /* = delete */;
@@ -325,6 +344,20 @@ private:
 	// teardown half of that handshake. Always immediately followed, in the same
 	// SetPresentParameters call, by RebuildSwapChainVulkan( true ).
 	ALResult RecreateSurfaceVulkan();
+
+	// Builds the requested technique on the live device; deletes it when the device cannot run it.
+	Tr2UpscalingAL::Result BuildUpscalingTechniqueVulkan();
+	void DeleteUpscalingTechniqueVulkan();
+
+	struct UpscalingRequest
+	{
+		Tr2UpscalingAL::Technique technique = Tr2UpscalingAL::Technique::NONE;
+		Tr2UpscalingAL::Setting setting = Tr2UpscalingAL::Setting::NATIVE;
+		bool frameGeneration = false;
+		uint32_t adapter = 0;
+	};
+	UpscalingRequest m_upscalingRequest;
+	Tr2UpscalingTechniqueAL* m_upscalingTechnique = nullptr;
 
 	Tr2CapsAL m_caps;
 	VkQueue m_graphicsQueue;
