@@ -153,6 +153,8 @@ private:
 	void SetLightViews( RenderInfo& mainView, ReflectionFaces& faces, Tr2RenderContext& renderContext );
 	void RenderReflectionFaces( const ReflectionFaces& faces, Be::Time realTime, Be::Time simTime, const Tr2ProfileTimer& rootTimer, Tr2RenderContext& renderContext );
 	void SetupUpscaling( const TextureSize2D& displaySize );
+	// The upscaling context of m_upscalingContextID, or nullptr when there is none.
+	Tr2UpscalingContextAL* GetUpscalingContext() const;
 	void PropagateSettings();
 	void ApplyCamera( const EveSceneView::Camera& camera ) const;
 	void UpdateSceneFrame( const EveSceneView::Camera& mainCamera, Be::Time realTime, Be::Time simTime, const Tr2ProfileTimer& rootTimer, Tr2RenderContext& renderContext );
@@ -190,7 +192,9 @@ private:
 	EveCameraPtr m_camera;
 
 	ImageIO::PixelFormat m_internalPixelFormat = ImageIO::PIXEL_FORMAT_R16G16B16A16_FLOAT;
-	Tr2UpscalingContextAL* m_upscalingContext = nullptr;
+	// The id, not the context: the render context deletes every context when the technique
+	// changes, and an id that no longer resolves makes SetupUpscaling create a new one.
+	uint32_t m_upscalingContextID = Tr2UpscalingAL::INVALID_CONTEXT_ID;
 	Tr2UpscalingAL::UpscalingInfo m_upscalingInfo;
 
 	Settings m_settings;

@@ -37,6 +37,15 @@ void TriDevice::HandleRenderTick( Be::Time realTime, Be::Time simTime )
 	if( m_upscalingChanged )
 	{
 		CCP_LOGNOTICE( "Resetting device - Upscaler changed" );
+		// The frame being recorded may still bind the old technique's images and the
+		// render targets the reset destroys, inside an open render pass. Ending that
+		// command buffer after the reset is VUID-vkEndCommandBuffer-commandBuffer-00059 and
+		// crashes some drivers in Present. Submitting and waiting for it first leaves the
+		// reset nothing in use, and Present ends the empty buffer the flush re-began.
+		if( renderContext.IsRecordingFrameVulkan() )
+		{
+			CR_RETURN( renderContext.FlushAndSyncVulkan() );
+		}
 		CreateUpscalingTechnique( mAdapter );
 		ResetDevice();
 		return;

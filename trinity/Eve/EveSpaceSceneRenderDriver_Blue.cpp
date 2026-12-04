@@ -211,6 +211,12 @@ const Be::ClassInfo* EveSpaceSceneRenderDriver::ExposeToBlue()
 			Be::READWRITE )
 
 		MAP_ATTRIBUTE(
+			"upscalingContextID",
+			m_upscalingContextID,
+			"Id of the upscaling context this driver renders through, for TriDevice.GetRenderResolution and GetUpscalingInfo. 0xffffffff when the scene renders without upscaling. Changes when the technique, setting or display size changes",
+			Be::READ )
+
+		MAP_ATTRIBUTE(
 			"enableDistortion",
 			m_settings.enableDistortion,
 			"Enable/disable distortion effects",

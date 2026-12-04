@@ -83,6 +83,12 @@ else()
         list(APPEND VCPKG_MANIFEST_FEATURES "vulkan-tests")
     endif()
 
+    # Arm ASR, the third Vulkan temporal upscaler, is a port outside the default registry.
+    option(WITH_ARM_ASR "Compile the Vulkan backend with Arm ASR upscaling" OFF)
+    if (BUILD_VULKAN AND WITH_ARM_ASR)
+        list(APPEND VCPKG_MANIFEST_FEATURES "arm-asr")
+    endif()
+
     if (BUILD_SHADER_COMPILER)
         list(APPEND VCPKG_MANIFEST_FEATURES "shader-compiler")
     endif()

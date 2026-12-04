@@ -82,18 +82,13 @@ namespace
 
 namespace TrinityALImpl
 {
-	// m_streamRates and m_streamCount were left uninitialized. Create only writes the rate of
-	// a stream some element names, so a stream the definition skips kept whatever the heap
-	// held, and CreatePipeline passed it on as an inputRate
-	// (VUID-VkVertexInputBindingDescription-inputRate-parameter, with a different garbage
-	// value each time; S23, prototype-frame-pacing). A layout Create never ran on (the null
-	// layout) had a garbage stream count as well.
+	// Initialised here too, not only in Create: the null layout never runs Create, and
+	// CreatePipeline reads its stream count and rates.
 	Tr2VertexLayoutAL::Tr2VertexLayoutAL()
 		:m_streamRates{},
 		m_streamCount( 0 ),
 		m_isValid( false )
 	{
-
 	}
 
 	ALResult Tr2VertexLayoutAL::Create( const Tr2VertexDefinition& definition, Tr2PrimaryRenderContextAL& renderContext )
@@ -132,6 +127,8 @@ namespace TrinityALImpl
 	void Tr2VertexLayoutAL::Destroy()
 	{
 		m_streamCount = 0;
+		// A definition may skip a stream index. The gap still gets a binding description up to
+		// m_streamCount, so its rate must hold a valid value.
 		for( auto& rate : m_streamRates )
 		{
 			rate = VK_VERTEX_INPUT_RATE_VERTEX;

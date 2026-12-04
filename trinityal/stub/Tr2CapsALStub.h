@@ -1,6 +1,8 @@
 // Copyright © 2023 CCP ehf.
 
 #pragma once
+
+#include "../Tr2RenderContextEnum.h"
 #ifndef Tr2CapsALStub_H
 #define Tr2CapsALStub_H
 
@@ -22,6 +24,12 @@
 class Tr2CapsAL
 {
 public:
+	// Whether a texture of this format can be bound as a storage image (UAV). Formats that cannot
+	// are written through a wider format instead.
+	bool SupportsStorageImage( Tr2RenderContextEnum::PixelFormat ) const
+	{
+		return true;
+	}
 	bool SupportsFloat16() const;
 	bool SupportsGpuBuffer() const;
 	bool SupportsStandaloneSwapChain() const;

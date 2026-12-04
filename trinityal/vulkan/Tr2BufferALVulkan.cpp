@@ -406,13 +406,10 @@ namespace TrinityALImpl
 		return m_buffer != VK_NULL_HANDLE;
 	}
 
-	// Managed, as on dx11, dx12 and Metal: a buffer outlives a device reset. TriDevice::ResetDevice
-	// destroys every AL resource of the video class (DestroyDeviceResources), but on Vulkan a reset
-	// keeps the VkDevice and rebuilds only the swapchain (Tr2PrimaryRenderContextAL::
-	// SetPresentParameters), so nothing requires a buffer to go. Reporting video destroyed them
-	// anyway, and the owners that only recreate on a managed release never put them back: the
-	// shared geometry buffer came back empty and every cached mesh after trinity.SetShaderModel
-	// drew nothing (task prototype-android-shaders).
+	// Managed, as on dx11, dx12 and Metal: a device reset rebuilds the swap chain and keeps the
+	// VkDevice, so a buffer stays valid across it. The video class would let the reset's
+	// DestroyDeviceResources free buffers whose owners keep using them, such as
+	// TriGeometryRes's shared vertex and index buffer, which is then recreated empty.
 	Tr2ALMemoryType Tr2BufferAL::GetMemoryClass() const
 	{
 		return AL_MEMORY_MANAGED;
