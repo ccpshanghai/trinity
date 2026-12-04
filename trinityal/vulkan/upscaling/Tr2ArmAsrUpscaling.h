@@ -59,6 +59,7 @@ private:
 	std::unique_ptr<ArmAsrFsr2Context> m_fsr2;
 	int32_t m_jitterPhaseCount;
 	bool m_needsReset;
+	bool m_creationFailed;
 };
 
 #endif

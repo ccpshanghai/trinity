@@ -181,7 +181,8 @@ Tr2ArmAsrUpscalingContext::Tr2ArmAsrUpscalingContext( ArmAsrBackend& backend, Tr
 	Tr2UpscalingContextAL( setting, false, params ),
 	m_backend( backend ),
 	m_jitterPhaseCount( 1 ),
-	m_needsReset( true )
+	m_needsReset( true ),
+	m_creationFailed( false )
 {
 	m_upscaling = UpscalingRatio( setting );
 	m_renderWidth = Tr2UpscalingAL::ConvertDisplaySizeToRenderSize( m_displayWidth, m_upscaling );
@@ -211,6 +212,11 @@ bool Tr2ArmAsrUpscalingContext::EnsureFsr2Context( bool withExposure )
 	{
 		return true;
 	}
+	// A failed creation can keep the backend's slot for this context, so it is not retried.
+	if( m_creationFailed )
+	{
+		return false;
+	}
 	DestroyFsr2Context();
 
 	arm::FfxmFsr2ContextDescription description = {};
@@ -231,6 +237,7 @@ bool Tr2ArmAsrUpscalingContext::EnsureFsr2Context( bool withExposure )
 	const auto error = arm::ffxmFsr2ContextCreate( &fsr2->context, &description );
 	if( error != arm::FFXM_OK )
 	{
+		m_creationFailed = true;
 		CCP_LOGERR( "Arm ASR: ffxmFsr2ContextCreate failed (%d) for %ux%u to %ux%u", int( error ), m_renderWidth, m_renderHeight, m_displayWidth, m_displayHeight );
 		return false;
 	}
