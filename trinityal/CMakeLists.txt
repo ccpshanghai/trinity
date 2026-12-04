@@ -360,6 +360,14 @@ set(_SOURCES
     vulkan/Tr2VertexLayoutALVulkan.h
     vulkan/Tr2VideoAdapterInfoALVulkan.cpp
     vulkan/Tr2VideoAdapterInfoALVulkan.h
+    vulkan/upscaling/Tr2Sgsr2Upscaling.cpp
+    vulkan/upscaling/Tr2Sgsr2Upscaling.h
+    vulkan/upscaling/sgsr2/sgsr2_cs_activate.spv.h
+    vulkan/upscaling/sgsr2/sgsr2_cs_convert.spv.h
+    vulkan/upscaling/sgsr2/sgsr2_cs_upscale.spv.h
+    vulkan/upscaling/sgsr2/sgsr2_fs_convert_ps.spv.h
+    vulkan/upscaling/sgsr2/sgsr2_fs_upscale_ps.spv.h
+    vulkan/upscaling/sgsr2/sgsr2_fullscreen_vs.spv.h
     vulkan/upscaling/Tr2UpscalingALVulkan.cpp
     vulkan/upscaling/Tr2UpscalingALVulkan.h
     vulkan/UtilitiesVulkan.cpp
