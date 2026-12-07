@@ -44,6 +44,9 @@ IBlueResource* CreateTextureResource( const wchar_t* name )
 }
 
 BLUE_REGISTER_RESOURCE_EXTENSION( L"dds", CreateTextureResource );
+// A .ktx2 path loads as itself: imageio reads KTX2 by extension, and OpenKtx2Sibling leaves
+// any path that is not a .dds alone.
+BLUE_REGISTER_RESOURCE_EXTENSION( L"ktx2", CreateTextureResource );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"png", CreateTextureResource );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"sdd", CreateTextureResource );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"tga", CreateTextureResource );
