@@ -69,11 +69,7 @@ uint16_t Tr2LightProfileRes::GetTextureIndex() const
 // Called on background thread
 bool Tr2LightProfileRes::DoOpenStream()
 {
-	if( TriTextureRes::OpenKtx2Sibling( m_path, m_dataStream, m_actualPath ) )
-	{
-		return true;
-	}
-	return BlueAsyncRes::DoOpenStream();
+	return TriTextureRes::OpenTextureStream( m_path, m_dataStream, m_actualPath );
 }
 
 Tr2LightProfileRes::LoadingResult Tr2LightProfileRes::DoLoad()

@@ -44,8 +44,8 @@ IBlueResource* CreateTextureResource( const wchar_t* name )
 }
 
 BLUE_REGISTER_RESOURCE_EXTENSION( L"dds", CreateTextureResource );
-// A .ktx2 path loads as itself: imageio reads KTX2 by extension, and OpenKtx2Sibling leaves
-// any path that is not a .dds alone.
+// A .ktx2 path loads as itself: imageio reads KTX2 by extension, and OpenTextureStream
+// substitutes only for a .dds path.
 BLUE_REGISTER_RESOURCE_EXTENSION( L"ktx2", CreateTextureResource );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"png", CreateTextureResource );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"sdd", CreateTextureResource );
@@ -574,6 +574,7 @@ static bool IsTga( const wchar_t* filename )
 namespace
 {
 
+// Desktop only: the mobile builds substitute unconditionally (GetSubstituteKtx2ForDds).
 std::atomic<bool> s_substituteKtx2ForDds( false );
 
 // "….dds" -> "….ktx2", or false when the path is not a .dds at all.
@@ -608,41 +609,48 @@ void TriTextureRes::SetSubstituteKtx2ForDds( bool substitute )
 
 bool TriTextureRes::GetSubstituteKtx2ForDds()
 {
+#if TRINITY_TEXTURES_KTX2_ONLY
+	return true;
+#else
 	return s_substituteKtx2ForDds;
+#endif
 }
 
-bool TriTextureRes::OpenKtx2Sibling( const std::wstring& path, IBlueStreamPtr& stream, std::wstring& actualPath )
+bool TriTextureRes::OpenTextureStream( const std::wstring& path, IBlueStreamPtr& stream, std::wstring& actualPath )
 {
 	actualPath.clear();
+	stream = nullptr;
 
-	// No substitution for a path carrying a query string. The base class splits those on '?'
-	// before opening, and duplicating that here to save one filesystem miss would put the same
-	// rule in two places.
-	if( GetSubstituteKtx2ForDds() && path.find( L'?' ) == std::wstring::npos )
+	// The query string is the resource's, not the file's: BlueAsyncRes::DoOpenStream opens the
+	// part before the '?', and so does this, for the .dds and for its .ktx2 alike.
+	const auto query = path.find( L'?' );
+	const std::wstring file = query == std::wstring::npos ? path : path.substr( 0, query );
+
+	std::wstring substituted;
+	if( GetSubstituteKtx2ForDds() && SubstituteKtx2ForDdsInPath( file, substituted ) )
 	{
-		std::wstring substituted;
-		if( SubstituteKtx2ForDdsInPath( path, substituted ) &&
-			BePaths->GetStreamFromPathW( substituted.c_str(), &stream ) )
+		// GetStreamFromPathW answering no IS the existence check -- one filesystem hit rather
+		// than a FileExists followed by an open.
+		if( BePaths->GetStreamFromPathW( substituted.c_str(), &stream ) )
 		{
 			actualPath = std::move( substituted );
 			return true;
 		}
-		// GetStreamFromPathW answering no IS the existence check -- one filesystem hit rather
-		// than a FileExists followed by an open, and it is the only answer that matters. Most
-		// textures have no .ktx2 sibling and fall through here on every load.
 		stream = nullptr;
+#if TRINITY_TEXTURES_KTX2_ONLY
+		CCP_LOGERR( "Texture '%S' not loaded: '%S' is missing. The mobile packages carry textures "
+					"as .ktx2 only and nothing falls back to the .dds.",
+			path.c_str(), substituted.c_str() );
+		return false;
+#endif
 	}
-	return false;
+	return BePaths->GetStreamFromPathW( file.c_str(), &stream );
 }
 
 // Called on background thread
 bool TriTextureRes::DoOpenStream()
 {
-	if( OpenKtx2Sibling( m_path, m_dataStream, m_actualPath ) )
-	{
-		return true;
-	}
-	return BlueAsyncRes::DoOpenStream();
+	return OpenTextureStream( m_path, m_dataStream, m_actualPath );
 }
 
 // Called on background thread
