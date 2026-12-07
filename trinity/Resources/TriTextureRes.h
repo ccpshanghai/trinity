@@ -215,9 +215,15 @@ protected:
 public:
 	// Set once, from the render context's capability, when the device comes up -- not queried per
 	// load. DoOpenStream runs on a loader thread and GetCaps() is main-thread-only, so a live
-	// query here would be a thread violation dressed as a capability check.
+	// query here would be a thread violation dressed as a capability check. Python's
+	// trinity.SetSubstituteKtx2ForDds also sets it, for tests on a device without ASTC.
 	static void SetSubstituteKtx2ForDds( bool substitute );
 	static bool GetSubstituteKtx2ForDds();
+
+	// "….dds" -> "….ktx2" in `substituted`, or false when `path` is not a .dds at all. The name
+	// DoOpenStream tries first under the substitution; EveSOFDNA asks for the same name when it
+	// checks whether a texture variant exists.
+	static bool SubstituteKtx2ForDdsInPath( const std::wstring& path, std::wstring& substituted );
 
 private:
 	// The path actually opened. Empty unless the substitution above found a .ktx2, in which case

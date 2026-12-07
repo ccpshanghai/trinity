@@ -7,11 +7,31 @@
 #include "EveSOFUtils.h"
 #include "Eve/SpaceObject/EveSpaceObject2.h"
 #include "ITr2Renderable.h"
+#include "Resources/TriTextureRes.h"
 
 bool FileExists( const std::string& path )
 {
 	std::wstring wstrCopy( path.begin(), path.end() );
 	return BePaths->FileExists( wstrCopy );
+}
+
+// A texture variant exists when its file does. Under ktx2 substitution it also exists when only
+// its .ktx2 sibling does, because that sibling is the file TriTextureRes then opens for the .dds
+// name (an ASTC-only build ships no .dds for such a texture). The caller keeps the .dds name.
+// Paths with a query string get no substitution, as in TriTextureRes::DoOpenStream.
+static bool TextureVariantExists( const std::string& path )
+{
+	if( FileExists( path ) )
+	{
+		return true;
+	}
+	if( !TriTextureRes::GetSubstituteKtx2ForDds() || path.find( '?' ) != std::string::npos )
+	{
+		return false;
+	}
+	std::wstring substituted;
+	return TriTextureRes::SubstituteKtx2ForDdsInPath( std::wstring( path.begin(), path.end() ), substituted ) &&
+		BePaths->FileExists( substituted );
 }
 
 // dna syntax
@@ -1000,7 +1020,7 @@ void EveSOFDNA::ModifyTextureResPath( std::string& resPath, std::unordered_map<s
 				}
 				else
 				{
-					auto exists = FileExists( resPathCopy );
+					auto exists = TextureVariantExists( resPathCopy );
 					( *existingFilesCache )[resPathCopy] = exists;
 					if( exists )
 					{
@@ -1008,7 +1028,7 @@ void EveSOFDNA::ModifyTextureResPath( std::string& resPath, std::unordered_map<s
 					}
 				}
 			}
-			else if( FileExists( resPathCopy ) )
+			else if( TextureVariantExists( resPathCopy ) )
 			{
 				resPath = resPathCopy;
 			}

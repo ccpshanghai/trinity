@@ -577,12 +577,12 @@ namespace
 
 std::atomic<bool> s_substituteKtx2ForDds( false );
 
-// "….dds" -> "….ktx2", or false when the path is not a .dds at all.
-//
+} // namespace
+
 // Case-insensitive on the extension, because the .red files are EVE's content and the shipped
 // closure is lowercase by convention rather than by rule -- the staging tool had to match
 // case-insensitively for the same reason.
-bool SubstituteKtx2ForDdsInPath( const std::wstring& path, std::wstring& substituted )
+bool TriTextureRes::SubstituteKtx2ForDdsInPath( const std::wstring& path, std::wstring& substituted )
 {
 	if( path.size() < 4 )
 	{
@@ -599,8 +599,6 @@ bool SubstituteKtx2ForDdsInPath( const std::wstring& path, std::wstring& substit
 	substituted += L".ktx2";
 	return true;
 }
-
-} // namespace
 
 void TriTextureRes::SetSubstituteKtx2ForDds( bool substitute )
 {

@@ -337,3 +337,31 @@ MAP_FUNCTION_AND_WRAP(
 	OpenSharedTexture,
 	"Creates a TriTextureRes object that has access to a previously created shared texture.\n"
 	":param handle: shared handle of the texture\n" );
+
+namespace
+{
+void SetSubstituteKtx2ForDds( bool substitute )
+{
+	TriTextureRes::SetSubstituteKtx2ForDds( substitute );
+}
+
+bool GetSubstituteKtx2ForDds()
+{
+	return TriTextureRes::GetSubstituteKtx2ForDds();
+}
+}
+
+MAP_FUNCTION_AND_WRAP(
+	"SetSubstituteKtx2ForDds",
+	SetSubstituteKtx2ForDds,
+	"Sets whether a .dds texture path opens its .ktx2 sibling first, and whether the space object\n"
+	"factory takes a texture variant that exists only as .ktx2.\n"
+	"Device creation sets it from the device's ASTC support and the textureContainer startup\n"
+	"argument, overwriting any earlier value. Loads already started and the factory's cached file\n"
+	"checks keep the value they saw. Meant for tests on a device without ASTC.\n"
+	":param substitute: True to prefer the .ktx2 sibling\n" );
+
+MAP_FUNCTION_AND_WRAP(
+	"GetSubstituteKtx2ForDds",
+	GetSubstituteKtx2ForDds,
+	"Returns whether a .dds texture path opens its .ktx2 sibling first (see SetSubstituteKtx2ForDds).\n" );
