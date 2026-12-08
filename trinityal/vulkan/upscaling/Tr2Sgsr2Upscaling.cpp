@@ -316,6 +316,21 @@ Tr2UpscalingAL::Result Tr2Sgsr2UpscalingContext::Dispatch( Tr2UpscalingAL::Dispa
 	auto& renderContext = m_params.renderContext;
 	GPU_REGION_AL( renderContext, m_compute ? "SGSR2 3-pass compute" : "SGSR2 2-pass fragment" );
 
+	if( renderContext.IsPrepareOnlyVulkan() )
+	{
+		// The passes only create their pipelines here. The history, the camera and the exposure
+		// stay as the last real frame left them, because the next real frame is compared with it.
+		if( m_compute )
+		{
+			DispatchCompute( dispatchParameters );
+		}
+		else
+		{
+			DispatchFragment( dispatchParameters );
+		}
+		return Tr2UpscalingAL::Result::OK;
+	}
+
 	const bool reset = dispatchParameters.reset || !m_hasHistory;
 	if( !m_hasHistory )
 	{

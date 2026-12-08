@@ -105,11 +105,25 @@ public:
 	static bool m_disableTextureLoad;
 	static bool m_disableEffectLoad;
 	static bool m_disableAsyncLoad;
+	static bool s_preparingPipelines;
 
 	static TriPoolAllocator* GetPoolAllocator();
 
 	// query if currently set shadermodel supports certain features
 	static bool IsLowQuality();
+
+	// True while a render driver draws in the render context's prepare-only mode, which creates
+	// pipelines and renders nothing (EveSpaceSceneRenderDriver.Prewarm). Objects that skip their
+	// draw while they have nothing to show (a particle system with no live particles) draw anyway
+	// then, so that their pipelines are created too, and emitters do not emit. Main thread.
+	static bool IsPreparingPipelines()
+	{
+		return s_preparingPipelines;
+	}
+	static void SetPreparingPipelines( bool preparing )
+	{
+		s_preparingPipelines = preparing;
+	}
 
 	// texture-resize directories
 	static bool IsTextureToResize( const char* filename );

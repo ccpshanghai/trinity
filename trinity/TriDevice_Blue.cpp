@@ -263,6 +263,42 @@ const Be::ClassInfo* TriDevice::ExposeToBlue()
 			":type key: str\n"
 			":rtype: int" )
 		MAP_METHOD_AND_WRAP(
+			"GetPipelineStats",
+			GetPipelineStats,
+			"The pipelines the Vulkan device created lazily, at their first draw or dispatch, since it was created or\n"
+			"ResetPipelineStats. graphics and compute count every pipeline created; preparedGraphics and preparedCompute\n"
+			"those created in prepare-only mode (EveSpaceSceneRenderDriver.Prewarm); graphicsCached is the graphics\n"
+			"pipelines the device holds now (not reset). Empty on other backends.\n"
+			":rtype: dict[str, int]" )
+		MAP_METHOD_AND_WRAP(
+			"GetPipelineStat",
+			GetPipelineStat,
+			"One count of GetPipelineStats by its key, for callers that cannot take a dict; 0 for an unknown key.\n"
+			":param key: graphics, compute, preparedGraphics, preparedCompute or graphicsCached\n"
+			":type key: str\n"
+			":rtype: int" )
+		MAP_METHOD_AND_WRAP(
+			"ResetPipelineStats",
+			ResetPipelineStats,
+			"Sets the created and prepared counts of GetPipelineStats to 0." )
+		MAP_METHOD_AND_WRAP(
+			"ReserveBufferRings",
+			ReserveBufferRings,
+			"Sizes the Vulkan buffer rings ahead of a load, so its first frames do not grow them. An argument of 0 leaves its\n"
+			"part alone. Holds until the device is destroyed. Does nothing with the setting renderWarmup off. Call while a\n"
+			"frame is recording (from Python).\n"
+			":param constantSlots: slots a lockable constant buffer created from then on starts with (default 4; at least 2,\n"
+			"    at most the setting vulkanRenameSlotCap)\n"
+			":type constantSlots: int\n"
+			":param vertexSlots: the same for a renaming (CPU-written) vertex or index buffer\n"
+			":type vertexSlots: int\n"
+			":param uploadBytes: each frame slot's upload memory grows to at least this many bytes now and stays at least\n"
+			"    that large\n"
+			":type uploadBytes: int\n"
+			":param descriptorPools: each frame slot gets at least this many constant descriptor pools now\n"
+			":type descriptorPools: int\n"
+			":rtype: bool -- false (logged) when the memory or pools could not be had, and on other backends" )
+		MAP_METHOD_AND_WRAP(
 			"CheckBufferRingProbe",
 			CheckBufferRingProbe,
 			"Waits for the copies ProbeBufferRing recorded (a GPU flush) and ends the probe.\n"

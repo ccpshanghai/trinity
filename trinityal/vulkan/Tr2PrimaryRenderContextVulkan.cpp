@@ -557,6 +557,11 @@ Tr2PrimaryRenderContextAL::Tr2PrimaryRenderContextAL()
 	m_flushedFrame( 0 ),
 	m_renderedFrameCache( 0 ),
 	m_bufferRingEvents(),
+	m_pipelinesCreated(),
+	m_pipelinesPrepared(),
+	m_initialConstantSlots( 4 ),
+	m_initialRenameSlots( 4 ),
+	m_uploadReserve( 0 ),
 	m_needsSwapChainRebuild( false ),
 	m_vkCmdBeginRendering( nullptr ),
 	m_vkCmdEndRendering( nullptr ),
@@ -2033,52 +2038,12 @@ ALResult Tr2PrimaryRenderContextAL::AllocateUploadChunkVulkan( VkDeviceSize size
 	VkDeviceSize start = startIn( chunk );
 	if( chunk.buffer == VK_NULL_HANDLE || start + size > chunk.size )
 	{
-		// The chunk retires with this frame, not now: copies recorded earlier this frame
-		// still read it, and DestroyLater frees it when this slot's fence has passed.
-		if( chunk.buffer != VK_NULL_HANDLE )
-		{
-			vkUnmapMemory( m_device, chunk.memory );
-			DestroyLaterVulkan( chunk.buffer, &vkDestroyBuffer );
-			DestroyLaterVulkan( chunk.memory, &vkFreeMemory );
-			chunk = UploadChunk();
-		}
 		// Doubling, from a megabyte: a frame's synchronized writes are a few screen quads and
 		// a light buffer, and a chunk that was too small once is replaced by one that will
 		// not be for that frame's shape again.
 		VkDeviceSize wanted = std::max<VkDeviceSize>( VkDeviceSize( 1 ) << 20, ( size + addressAlignment ) * 2 );
-		wanted = std::max( wanted, chunk.size * 2 );
-		// Ray tracing reads its per-frame data from here too (shader binding tables, TLAS
-		// instance descriptors), by device address; a device without acceleration structures
-		// keeps the transfer-source chunk it always had.
-		VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-		if( m_caps.SupportsAccelerationStructuresVulkan() )
-		{
-			usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-		}
-		if( m_caps.SupportsRaytracing() )
-		{
-			usage |= VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR;
-		}
-		FORWARD_HR( TrinityALImpl::CreateBuffer( chunk.buffer, chunk.memory, size_t( wanted ), usage,
-			VkMemoryPropertyFlagBits( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ), *this ) );
-		void* base = nullptr;
-		const ALResult mappedResult = Vk2Al( vkMapMemory( m_device, chunk.memory, 0, VK_WHOLE_SIZE, 0, &base ) );
-		if( FAILED( mappedResult ) )
-		{
-			DestroyLaterVulkan( chunk.buffer, &vkDestroyBuffer );
-			DestroyLaterVulkan( chunk.memory, &vkFreeMemory );
-			chunk = UploadChunk();
-			return mappedResult;
-		}
-		if( usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT )
-		{
-			VkBufferDeviceAddressInfo addressInfo = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
-			addressInfo.buffer = chunk.buffer;
-			chunk.address = m_raytracing.getBufferDeviceAddress( m_device, &addressInfo );
-		}
-		chunk.mapped = static_cast<uint8_t*>( base );
-		chunk.size = wanted;
-		chunk.used = 0;
+		wanted = std::max( wanted, m_uploadReserve );
+		FORWARD_HR( ReplaceUploadChunkVulkan( chunk, wanted ) );
 		start = startIn( chunk );
 	}
 	buffer = chunk.buffer;
@@ -2086,6 +2051,101 @@ ALResult Tr2PrimaryRenderContextAL::AllocateUploadChunkVulkan( VkDeviceSize size
 	mapped = chunk.mapped + start;
 	chunk.used = start + size;
 	return S_OK;
+}
+
+ALResult Tr2PrimaryRenderContextAL::ReplaceUploadChunkVulkan( UploadChunk& chunk, VkDeviceSize wanted )
+{
+	// The chunk retires with this frame, not now: copies recorded earlier this frame
+	// still read it, and DestroyLater frees it when this slot's fence has passed.
+	if( chunk.buffer != VK_NULL_HANDLE )
+	{
+		vkUnmapMemory( m_device, chunk.memory );
+		DestroyLaterVulkan( chunk.buffer, &vkDestroyBuffer );
+		DestroyLaterVulkan( chunk.memory, &vkFreeMemory );
+		chunk = UploadChunk();
+	}
+	// Ray tracing reads its per-frame data from here too (shader binding tables, TLAS
+	// instance descriptors), by device address; a device without acceleration structures
+	// keeps the transfer-source chunk it always had.
+	VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+	if( m_caps.SupportsAccelerationStructuresVulkan() )
+	{
+		usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+	}
+	if( m_caps.SupportsRaytracing() )
+	{
+		usage |= VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR;
+	}
+	FORWARD_HR( TrinityALImpl::CreateBuffer( chunk.buffer, chunk.memory, size_t( wanted ), usage,
+		VkMemoryPropertyFlagBits( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ), *this ) );
+	void* base = nullptr;
+	const ALResult mappedResult = Vk2Al( vkMapMemory( m_device, chunk.memory, 0, VK_WHOLE_SIZE, 0, &base ) );
+	if( FAILED( mappedResult ) )
+	{
+		DestroyLaterVulkan( chunk.buffer, &vkDestroyBuffer );
+		DestroyLaterVulkan( chunk.memory, &vkFreeMemory );
+		chunk = UploadChunk();
+		return mappedResult;
+	}
+	if( usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT )
+	{
+		VkBufferDeviceAddressInfo addressInfo = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+		addressInfo.buffer = chunk.buffer;
+		chunk.address = m_raytracing.getBufferDeviceAddress( m_device, &addressInfo );
+	}
+	chunk.mapped = static_cast<uint8_t*>( base );
+	chunk.size = wanted;
+	chunk.used = 0;
+	return S_OK;
+}
+
+ALResult Tr2PrimaryRenderContextAL::ReserveBufferRingsVulkan( uint32_t constantSlots, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools )
+{
+	// A ring needs two slots to rename at all; one slot is a buffer written in place.
+	const uint32_t cap = BufferRingSlotCapVulkan();
+	auto clampSlots = [cap]( uint32_t slots ) {
+		slots = std::max( slots, 2u );
+		return cap >= 2 ? std::min( slots, cap ) : slots;
+	};
+	if( constantSlots )
+	{
+		m_initialConstantSlots = clampSlots( constantSlots );
+	}
+	if( vertexSlots )
+	{
+		m_initialRenameSlots = clampSlots( vertexSlots );
+	}
+	if( !IsValid() )
+	{
+		return uploadBytes || descriptorPools ? E_INVALIDCALL : S_OK;
+	}
+	if( uploadBytes )
+	{
+		m_uploadReserve = std::max<VkDeviceSize>( m_uploadReserve, uploadBytes );
+		// Every slot's chunk, not only the recording one's: DestroyLaterVulkan frees a retired
+		// chunk after this frame, by which time the earlier frames that may read it are done too.
+		for( UploadChunk& chunk : m_upload )
+		{
+			if( chunk.size < m_uploadReserve )
+			{
+				FORWARD_HR( ReplaceUploadChunkVulkan( chunk, m_uploadReserve ) );
+			}
+		}
+	}
+	if( descriptorPools )
+	{
+		FORWARD_HR( ReserveConstantPoolsVulkan( descriptorPools ) );
+	}
+	return S_OK;
+}
+
+void Tr2PrimaryRenderContextAL::ResetPipelineCreationCountsVulkan()
+{
+	for( uint32_t kind = 0; kind < PIPELINE_KIND_COUNT; ++kind )
+	{
+		m_pipelinesCreated[kind] = 0;
+		m_pipelinesPrepared[kind] = 0;
+	}
 }
 
 ALResult Tr2PrimaryRenderContextAL::AllocateRtScratchVulkan( VkDeviceSize size, VkDeviceAddress& address )

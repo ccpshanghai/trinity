@@ -14,12 +14,14 @@
 #include "../Tr2TextureReference.h"
 #include "Resources/TriTextureRes.h"
 #include "Tr2ReflectionProbe.h"
+#include "EveEffectRoot2.h"
 
 
 CCP_STATS_DECLARE( updateDynamicLightLists, "Trinity/EveSpaceScene/updateDynamicLights", true, CST_TIME, "Time took to gather dynamic lights for EveSpaceScene" );
 
 extern bool g_eveSpaceSceneDynamicLighting;
 extern bool g_lensflaresInReflections;
+extern bool g_renderWarmup;
 
 namespace
 {
@@ -176,6 +178,7 @@ void EveSpaceSceneRenderDriver::ReleaseResources( TriStorage s )
 {
 	if( s == TriStorageFlags::TRISTORAGE_ALL )
 	{
+		m_lastFrame = LastFrame();
 		DeleteUpscalingContext( m_upscalingContextID );
 		m_upscalingContextID = Tr2UpscalingAL::INVALID_CONTEXT_ID;
 		m_upscalingInfo = Tr2UpscalingAL::UpscalingInfo();
@@ -528,6 +531,18 @@ void EveSpaceSceneRenderDriver::Execute( const Span<const Tr2TextureAL>& destina
 		return;
 	}
 
+	if( !Tr2Renderer::IsPreparingPipelines() )
+	{
+		m_lastFrame.destination = *destinations.data;
+		m_lastFrame.outputs.clear();
+		for( const auto& output : outputs )
+		{
+			m_lastFrame.outputs.push_back( output.name );
+		}
+		m_lastFrame.realTime = realTime;
+		m_lastFrame.simTime = simTime;
+	}
+
 	GlobalStore().RegisterVariable( "EveSpaceSceneReflectionCorrectionLookupTable", m_reflectionCorrectionEnabled ? m_reflectionCorrectionMap : m_blackReflectionCorrectionMap );
 
 	m_scene->m_viewLast = m_viewLast;
@@ -629,6 +644,113 @@ void EveSpaceSceneRenderDriver::Execute( const Span<const Tr2TextureAL>& destina
 	{
 		m_fpsRenderer->Execute( realTime, simTime, renderContext );
 	}
+}
+
+int32_t EveSpaceSceneRenderDriver::Prewarm( const std::vector<IRoot*>& objects )
+{
+	if( !g_renderWarmup )
+	{
+		return 0;
+	}
+#if TRINITY_PLATFORM == TRINITY_VULKAN
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+	const bool hasCamera = m_camera || ( m_view && m_projection );
+	if( !m_scene || !hasCamera || !m_enableRendering || !m_lastFrame.destination.IsValid() )
+	{
+		CCP_LOGERR( "EveSpaceSceneRenderDriver::Prewarm: the driver needs a scene, a camera and a rendered frame" );
+		return -1;
+	}
+	if( !renderContext.IsValid() || !renderContext.IsRecordingFrameVulkan() )
+	{
+		CCP_LOGERR( "EveSpaceSceneRenderDriver::Prewarm: no frame is recording" );
+		return -1;
+	}
+
+	// The objects join the scene for the one pass and leave it in reverse order. The scene's list
+	// registers and unregisters them as it does for any object the game adds and removes.
+	auto& sceneObjects = m_scene->Objects();
+	std::vector<IRoot*> added;
+	EveEffectRoot2Ptr childRoot;
+	for( const auto& object : objects )
+	{
+		if( !object )
+		{
+			continue;
+		}
+		const IEveSpaceObject2Ptr spaceObject = BlueCastPtr( object );
+		const EveSpaceObjectChildPtr child = BlueCastPtr( object );
+		if( spaceObject )
+		{
+			if( sceneObjects.FindKey( object ) < 0 && sceneObjects.Append( object ) )
+			{
+				added.push_back( object );
+			}
+		}
+		else if( child )
+		{
+			if( !childRoot )
+			{
+				childRoot.CreateInstance();
+			}
+			childRoot->GetChildren().Append( object );
+		}
+		else
+		{
+			CCP_LOGWARN( "EveSpaceSceneRenderDriver::Prewarm: skipped an object that is neither a space object nor a child" );
+		}
+	}
+	if( childRoot && sceneObjects.Append( childRoot->GetRawRoot() ) )
+	{
+		added.push_back( childRoot->GetRawRoot() );
+	}
+
+	const uint64_t before = renderContext.GetPipelineCreationCountVulkan( Tr2PrimaryRenderContextAL::PIPELINE_GRAPHICS, false ) +
+		renderContext.GetPipelineCreationCountVulkan( Tr2PrimaryRenderContextAL::PIPELINE_COMPUTE, false );
+	// The previous view and projection feed the next real frame's velocities and TAA; the prepared
+	// pass must not stand in for that frame.
+	const Matrix viewLast = m_viewLast;
+	const Matrix projectionLast = m_projectionLast;
+	std::vector<TempOutput> outputs( m_lastFrame.outputs.size() );
+	for( size_t i = 0; i < outputs.size(); ++i )
+	{
+		outputs[i].name = m_lastFrame.outputs[i];
+	}
+	const Tr2TextureAL destination = m_lastFrame.destination;
+	Tr2ProfileTimer noTimer;
+	// The scene updates once per frame and may have done so already; the added objects need an
+	// update of their own, and the frame's real update must still run or be skipped as it would.
+	const uint64_t lastUpdateFrame = m_scene->m_lastUpdateFrame;
+	m_scene->m_lastUpdateFrame = std::numeric_limits<uint64_t>::max();
+
+	renderContext.SetPrepareOnlyVulkan( true );
+	Tr2Renderer::SetPreparingPipelines( true );
+	Execute( { &destination, 1 }, { outputs.data(), outputs.size() }, m_lastFrame.realTime, m_lastFrame.simTime, noTimer, renderContext );
+	Tr2Renderer::SetPreparingPipelines( false );
+	renderContext.SetPrepareOnlyVulkan( false );
+
+	m_viewLast = viewLast;
+	m_projectionLast = projectionLast;
+	m_scene->m_lastUpdateFrame = lastUpdateFrame;
+	for( auto it = added.rbegin(); it != added.rend(); ++it )
+	{
+		const ssize_t key = sceneObjects.FindKey( *it );
+		if( key >= 0 )
+		{
+			sceneObjects.Remove( key );
+		}
+	}
+	if( childRoot )
+	{
+		childRoot->GetChildren().Clear();
+	}
+
+	const uint64_t after = renderContext.GetPipelineCreationCountVulkan( Tr2PrimaryRenderContextAL::PIPELINE_GRAPHICS, false ) +
+		renderContext.GetPipelineCreationCountVulkan( Tr2PrimaryRenderContextAL::PIPELINE_COMPUTE, false );
+	return int32_t( after - before );
+#else
+	CCP_LOGERR( "EveSpaceSceneRenderDriver::Prewarm: Vulkan only" );
+	return -1;
+#endif
 }
 
 Matrix EveSpaceSceneRenderDriver::GetJitterMatrix( uint32_t renderWidth, uint32_t renderHeight, Tr2RenderContext& renderContext ) const

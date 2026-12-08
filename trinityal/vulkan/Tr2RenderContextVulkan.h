@@ -439,6 +439,12 @@ private:
 
 	ALResult SetPipeline();
 	ALResult CreatePipeline( VkPipeline& pipeline );
+	// The device's pipeline for the current pipeline and attachment state, created and counted
+	// when the device has none yet.
+	ALResult FindOrCreatePipelineVulkan( VkPipeline& pipeline );
+	// SetPipeline in prepare-only mode: the pipeline is created if missing, and nothing is bound
+	// or recorded.
+	ALResult PreparePipelineVulkan();
 
 	// One bit per colour slot where sRGB write is on AND the bound texture can honour
 	// it. SetPass picks the attachment view by it, CreatePipeline declares the
@@ -571,6 +577,14 @@ private:
 	ConstantPoolSlotVulkan m_constantPools[CONSTANT_POOL_SLOTS_VULKAN];
 	// A set from the current slot's pools, against `layout`.
 	ALResult AllocateConstantSetVulkan( VkDescriptorSetLayout layout, VkDescriptorSet& set );
+	// One more constant descriptor pool, of CONSTANT_SETS_PER_FRAME sets, appended to `slot`.
+	ALResult AddConstantPoolVulkan( ConstantPoolSlotVulkan& slot );
+protected:
+	// Gives every frame slot at least `pools` constant descriptor pools, so a frame that needs
+	// that many does not create one while it records. Pools of a slot in flight are only added,
+	// never reset, so this is safe while a frame records.
+	ALResult ReserveConstantPoolsVulkan( uint32_t pools );
+private:
 	VkDescriptorSet m_constantSet;
 	VkDescriptorSetLayout m_boundConstantLayout;
 
@@ -602,6 +616,9 @@ protected:
 	// handle to test the way the old VkRenderPass member doubled as one, so the state is
 	// tracked explicitly.
 	bool m_renderingActive;
+
+	// SetPrepareOnlyVulkan.
+	bool m_prepareOnly = false;
 
 public:
 	// Recycle the current frame slot's constant descriptor sets, and drop the bound one (it came
@@ -670,6 +687,21 @@ public:
 	// would close. Tr2BufferAL asks, so the draw log can count the pass restarts its
 	// synchronized copies cause.
 	bool IsRenderingActiveVulkan() const { return m_renderingActive; }
+
+	// Prepare-only mode, for creating pipelines ahead of their first real draw
+	// (EveSpaceSceneRenderDriver.Prewarm). While it is on:
+	// - draws create their graphics pipelines and dispatches their compute pipelines, against the
+	//   formats and sample counts of the bound targets, exactly as a real draw keys them;
+	// - nothing that renders is recorded: no rendering scope, clear, copy, resolve, mip generation,
+	//   query, timer, draw, dispatch, ray trace or the barriers around them, and no external
+	//   library gets the command buffer (GetNativeCommandBuffer returns 0);
+	// - vertex and index buffer binds and resource uploads still record. Both are legal outside a
+	//   rendering scope, an upload's contents would be lost otherwise, and the effect state
+	//   manager above the AL skips a bind it believes done.
+	// Turning it on closes an open rendering scope. Turning it off marks the pass and the pipeline
+	// dirty, so the next real draw begins rendering and binds its state. Main thread.
+	void SetPrepareOnlyVulkan( bool prepareOnly );
+	bool IsPrepareOnlyVulkan() const { return m_prepareOnly; }
 
 	// TRINITY_DRAW_LOG=1 only: one draw's worth of the per-scene tally EndScene prints. A
 	// member rather than free, so it can see whether a colour target is bound -- a draw with

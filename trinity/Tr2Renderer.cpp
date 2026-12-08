@@ -19,6 +19,7 @@ bool Tr2Renderer::m_disableGeometryLoad = false;
 bool Tr2Renderer::m_disableTextureLoad = false;
 bool Tr2Renderer::m_disableEffectLoad = false;
 bool Tr2Renderer::m_disableAsyncLoad = false;
+bool Tr2Renderer::s_preparingPipelines = false;
 
 extern unsigned long long g_currentFrameCounter;
 

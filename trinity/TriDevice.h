@@ -320,6 +320,32 @@ private:
 	// unknown key.
 	uint64_t GetVulkanMemoryStat( const std::string& key );
 
+	// The pipelines the device created lazily, at their first draw or dispatch, since it was created
+	// or ResetPipelineStats, by key:
+	// - graphics, compute: every pipeline created;
+	// - preparedGraphics, preparedCompute: those created in prepare-only mode
+	//   (EveSpaceSceneRenderDriver.Prewarm);
+	// - graphicsCached: the graphics pipelines the device holds now, whoever created them (not reset).
+	// Empty on backends other than Vulkan.
+	std::map<std::string, uint64_t> GetPipelineStats();
+	// One entry of GetPipelineStats by key, for callers that cannot take a dictionary; 0 for an
+	// unknown key.
+	uint64_t GetPipelineStat( const std::string& key );
+	void ResetPipelineStats();
+
+	// Sizes the Vulkan buffer rings ahead of a load, so its first frames do not grow them. Each
+	// argument 0 leaves its part alone:
+	// - constantSlots, vertexSlots: the slots a lockable constant buffer and a renaming vertex or
+	//   index buffer start with, for buffers created from then on (default 4; at least 2, at most
+	//   the setting vulkanRenameSlotCap);
+	// - uploadBytes: each frame slot's upload memory grows to at least this many bytes now and
+	//   never shrinks below it;
+	// - descriptorPools: each frame slot gets at least this many constant descriptor pools now.
+	// Holds until the device is destroyed. Returns false (logged) when the device cannot grow the
+	// memory or pools, and on backends other than Vulkan; true and nothing done with the setting
+	// renderWarmup off. Main thread, from Python while a frame is recording.
+	bool ReserveBufferRings( uint32_t constantSlots, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools );
+
 	static void LogAllLiveResources( Tr2ALMemoryTypes flags = AL_MEMORY_VIDEO | AL_MEMORY_MANAGED );
 
 	bool ShouldSkipFrame() const;

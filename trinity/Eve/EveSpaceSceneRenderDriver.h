@@ -85,6 +85,23 @@ public:
 	EveSpaceScene* GetScene() const;
 	void SetScene( EveSpaceScene* scene );
 
+	// Creates the graphics and compute pipelines `objects` need before they are first drawn, so
+	// that their first real frame creates none. The driver's passes run once for the scene with
+	// `objects` added, in the render context's prepare-only mode: everything is set up as for the
+	// last real frame (its destination, outputs, times and the driver's render-size targets) and
+	// nothing is rendered.
+	// - An object is a scene object (IEveSpaceObject2) or a space object child, such as an
+	//   explosion's pooled instances (EveChildExplosion.Prime, GetPooledInstances) and its
+	//   localExplosionShared. Children are drawn under a root at the origin.
+	// - Objects are drawn where they are; one outside the view creates nothing. An object already
+	//   in the scene is drawn once. Particle systems are drawn even with no live particles.
+	// - The scene and the objects come out as they went in, apart from one more scene update at the
+	//   last frame's time. Emitters do not emit, and particle systems are not cleared.
+	// Returns the pipelines created, or -1 (logged) when the driver has not rendered a frame yet,
+	// no frame is recording, or the backend is not Vulkan; 0 with the setting renderWarmup off.
+	// Main thread, from Python while a frame is recording.
+	int32_t Prewarm( const std::vector<IRoot*>& objects );
+
 	EXPOSE_TO_BLUE();
 
 private:
@@ -237,6 +254,17 @@ private:
 		std::array<ViewTimers, 6> reflectionTimers;
 	};
 	FrameTimers m_timers;
+
+	// What the last Execute drew into, for Prewarm. Holds the destination until the next Execute or
+	// ReleaseResources.
+	struct LastFrame
+	{
+		Tr2TextureAL destination;
+		std::vector<BlueSharedString> outputs;
+		Be::Time realTime = 0;
+		Be::Time simTime = 0;
+	};
+	LastFrame m_lastFrame;
 };
 
 TYPEDEF_BLUECLASS( EveSpaceSceneRenderDriver );

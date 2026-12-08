@@ -24,15 +24,6 @@ namespace TrinityALImpl
 	{
 	}
 
-	namespace
-	{
-		// Slots to start with for a buffer that can be locked. Grown by doubling on demand, so
-		// the number only decides how many Locks the first frames take before the buffer has
-		// found its size. The ceiling is BufferRingSlotCapVulkan, which stops a runaway caller
-		// from taking the device.
-		const uint32_t INITIAL_SLOTS = 4;
-	}
-
 	Tr2ConstantBufferAL::~Tr2ConstantBufferAL()
 	{
 		Destroy();
@@ -59,8 +50,11 @@ namespace TrinityALImpl
 		m_stride = uint32_t( ( VkDeviceSize( size ) + alignment - 1 ) / alignment * alignment );
 
 		// One slot for a buffer that is never locked; a few to start with for one that is.
-		// The ring is what makes Lock behave like D3D11's MAP_WRITE_DISCARD -- see Lock.
-		const ALResult allocated = AllocateSlotsVulkan( usage == Tr2ConstantUsageAL::IMMUTABLE ? 1 : INITIAL_SLOTS );
+		// The ring is what makes Lock behave like D3D11's MAP_WRITE_DISCARD -- see Lock. It
+		// grows by doubling on demand, so the start only decides how many Locks the first frames
+		// take before the buffer has found its size; ReserveBufferRingsVulkan sets it. The
+		// ceiling is BufferRingSlotCapVulkan, which stops a runaway caller from taking the device.
+		const ALResult allocated = AllocateSlotsVulkan( usage == Tr2ConstantUsageAL::IMMUTABLE ? 1 : renderContext.GetInitialConstantSlotsVulkan() );
 		if( FAILED( allocated ) )
 		{
 			m_owner = nullptr;

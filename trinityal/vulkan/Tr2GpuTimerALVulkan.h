@@ -79,7 +79,7 @@ namespace TrinityALImpl
 
 		bool Begin( Tr2RenderContextAL& renderContext )
 		{
-			if( !m_queryPool || m_state != READY || !renderContext.m_commandBuffer )
+			if( !m_queryPool || m_state != READY || !renderContext.m_commandBuffer || renderContext.IsPrepareOnlyVulkan() )
 			{
 				return false;
 			}

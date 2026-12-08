@@ -276,6 +276,57 @@ public:
 	}
 	void ResetBufferRingEventCountsVulkan();
 
+	// Sizes the buffer rings ahead of a load, so their first frames do not grow them:
+	// - `constantSlots` and `vertexSlots`: the slots a lockable constant buffer and a renaming
+	//   vertex/index buffer start with, for buffers created from then on. Clamped to at least 2
+	//   and at most the slot cap (vulkanRenameSlotCap) when that is 2 or more. 0 keeps the current
+	//   count; the default is 4.
+	// - `uploadBytes`: each frame slot's upload chunk grows to at least this size now, and a chunk
+	//   that is replaced later is never made smaller. 0 changes nothing.
+	// - `descriptorPools`: each frame slot gets at least this many constant descriptor pools now.
+	//   0 changes nothing.
+	// Holds until the device is destroyed. Main thread, while a frame is recording: a chunk the
+	// recording frame or an earlier one may still read is retired through DestroyLaterVulkan.
+	ALResult ReserveBufferRingsVulkan( uint32_t constantSlots, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools );
+	// The slot counts ReserveBufferRingsVulkan set, for Tr2ConstantBufferAL and Tr2BufferAL.
+	uint32_t GetInitialConstantSlotsVulkan() const
+	{
+		return m_initialConstantSlots;
+	}
+	uint32_t GetInitialRenameSlotsVulkan() const
+	{
+		return m_initialRenameSlots;
+	}
+
+	// The pipelines the device creates lazily, on their first draw or dispatch.
+	enum PipelineKindVulkan
+	{
+		PIPELINE_GRAPHICS,
+		PIPELINE_COMPUTE,
+		PIPELINE_KIND_COUNT
+	};
+	// Counts one pipeline of `kind` created, apart for those created in prepare-only mode.
+	void CountPipelineCreationVulkan( PipelineKindVulkan kind, bool prepareOnly )
+	{
+		++m_pipelinesCreated[kind];
+		if( prepareOnly )
+		{
+			++m_pipelinesPrepared[kind];
+		}
+	}
+	// The pipelines of `kind` created since the device was created or the last reset; with
+	// `preparedOnly`, only those created in prepare-only mode.
+	uint64_t GetPipelineCreationCountVulkan( PipelineKindVulkan kind, bool preparedOnly ) const
+	{
+		return preparedOnly ? m_pipelinesPrepared[kind] : m_pipelinesCreated[kind];
+	}
+	void ResetPipelineCreationCountsVulkan();
+	// The graphics pipelines the device holds, whoever created them.
+	size_t GetGraphicsPipelineCountVulkan() const
+	{
+		return m_pipelines.size();
+	}
+
 	// The device's minUniformBufferOffsetAlignment, for a constant buffer that hands out
 	// slots of itself at offsets (Tr2ConstantBufferALVulkan). Never below 16.
 	VkDeviceSize GetUniformBufferOffsetAlignmentVulkan() const;
@@ -372,6 +423,9 @@ private:
 	UploadChunk m_upload[VIRTUAL_FRAMES];
 	// Both AllocateUploadVulkan: `addressAlignment` 0 aligns the offset to 16 and needs no address.
 	ALResult AllocateUploadChunkVulkan( VkDeviceSize size, VkDeviceSize addressAlignment, VkBuffer& buffer, VkDeviceSize& offset, void*& mapped );
+	// Retires `chunk` (if any) through DestroyLaterVulkan and gives it a fresh, mapped buffer of
+	// `size` bytes.
+	ALResult ReplaceUploadChunkVulkan( UploadChunk& chunk, VkDeviceSize size );
 	void DestroyUploadVulkan();
 
 	// AllocateRtScratchVulkan's arenas. `address` is the buffer's device address, unaligned;
@@ -420,6 +474,14 @@ private:
 	void RefreshRenderedFrameCacheVulkan();
 
 	uint64_t m_bufferRingEvents[BUFFER_RING_KIND_COUNT][BUFFER_RING_EVENT_COUNT];
+
+	uint64_t m_pipelinesCreated[PIPELINE_KIND_COUNT];
+	uint64_t m_pipelinesPrepared[PIPELINE_KIND_COUNT];
+
+	// ReserveBufferRingsVulkan's sizes.
+	uint32_t m_initialConstantSlots;
+	uint32_t m_initialRenameSlots;
+	VkDeviceSize m_uploadReserve;
 
 	ALResult BeginFrame();
 

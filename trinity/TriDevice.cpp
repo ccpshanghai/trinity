@@ -183,6 +183,10 @@ TRI_REGISTER_SETTING( "vulkanBufferRingNoOverwrite", g_bufferRingNoOverwriteVulk
 TRI_REGISTER_SETTING( "vulkanSubAllocation", g_subAllocationVulkan );
 #endif
 
+// False turns EveSpaceSceneRenderDriver.Prewarm and TriDevice.ReserveBufferRings into no-ops, for A/B runs.
+bool g_renderWarmup = true;
+TRI_REGISTER_SETTING( "renderWarmup", g_renderWarmup );
+
 // NOTE: This is a global pointer to a ROT object, initialized by it
 // We never want this rot object to die, so we hold a reference here.
 BlueBasicPtr<TriDevice> gTriDev;
@@ -1142,6 +1146,25 @@ std::map<std::string, uint64_t> TriDevice::GetVulkanMemoryStats()
 uint64_t TriDevice::GetVulkanMemoryStat( const std::string& )
 {
 	return 0;
+}
+
+std::map<std::string, uint64_t> TriDevice::GetPipelineStats()
+{
+	return {};
+}
+
+uint64_t TriDevice::GetPipelineStat( const std::string& )
+{
+	return 0;
+}
+
+void TriDevice::ResetPipelineStats()
+{
+}
+
+bool TriDevice::ReserveBufferRings( uint32_t, uint32_t, uint64_t, uint32_t )
+{
+	return false;
 }
 #endif
 

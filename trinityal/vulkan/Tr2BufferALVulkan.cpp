@@ -13,14 +13,6 @@
 
 namespace TrinityALImpl
 {
-	namespace
-	{
-		// Slots a renaming buffer starts with; doubled whenever the next slot is still in
-		// flight, up to BufferRingSlotCapVulkan so a runaway caller cannot take the device.
-		// Tr2Blitter's quad settles at 32 on the S23 (ten maps a frame, three frames in flight).
-		const uint32_t INITIAL_RENAME_SLOTS = 4;
-	}
-
 	Tr2BufferAL::Tr2BufferAL()
 		:m_buffer( VK_NULL_HANDLE ),
 		m_bufferView( VK_NULL_HANDLE ),
@@ -196,7 +188,11 @@ namespace TrinityALImpl
 			&& ( HasFlag( desc.gpuUsage, Tr2GpuUsage::VERTEX_BUFFER ) || HasFlag( desc.gpuUsage, Tr2GpuUsage::INDEX_BUFFER ) );
 		// 16-byte slots keep every slot start legal for an index buffer of either stride.
 		const VkDeviceSize slotStride = renames ? ( VkDeviceSize( size ) + 15 ) & ~VkDeviceSize( 15 ) : VkDeviceSize( size );
-		const uint32_t slotCount = renames ? INITIAL_RENAME_SLOTS : 1;
+		// A renaming buffer starts with the slots ReserveBufferRingsVulkan set and doubles
+		// whenever the next slot is still in flight, up to BufferRingSlotCapVulkan so a runaway
+		// caller cannot take the device. Tr2Blitter's quad settles at 32 on the S23 (ten maps a
+		// frame, three frames in flight).
+		const uint32_t slotCount = renames ? renderContext.GetInitialRenameSlotsVulkan() : 1;
 		// A ring slot can be copied out, so TriDevice.ProbeBufferRing can check on the GPU what
 		// each slot held when a command recorded after its map read it.
 		if( renames )

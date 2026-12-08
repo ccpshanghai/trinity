@@ -276,6 +276,22 @@ const Be::ClassInfo* EveSpaceSceneRenderDriver::ExposeToBlue()
 			Be::READWRITE )
 
 		MAP_METHOD_AND_WRAP(
+			"Prewarm",
+			Prewarm,
+			"Creates the graphics and compute pipelines `objects` need before they are first drawn (Vulkan). The driver's\n"
+			"passes run once for the scene with the objects added, in the render context's prepare-only mode: set up as for\n"
+			"the last rendered frame (its destination, outputs and times, the render-size targets) and rendering nothing.\n"
+			"Objects are scene objects or space object children, such as an explosion's pooled instances (Prime,\n"
+			"GetPooledInstances) and its localExplosionShared; children are drawn under a root at the origin. Objects are\n"
+			"drawn where they are, so one outside the view creates nothing. Particle systems are drawn without live\n"
+			"particles and emitters do not emit. The scene gets one more update at the last frame's time. Call while a frame\n"
+			"is recording (from Python), after the driver has rendered one.\n"
+			":param objects: the objects to prepare\n"
+			":type objects: list\n"
+			":rtype: int -- the pipelines created; -1 (logged) with no rendered frame, no recording frame or on other\n"
+			"        backends; 0 with the setting renderWarmup off" )
+
+		MAP_METHOD_AND_WRAP(
 			"GetAllTempTextures",
 			GetAllTempTextures,
 			"Returns all temp textures used by the gpu resource pool. For debugging purposes." )

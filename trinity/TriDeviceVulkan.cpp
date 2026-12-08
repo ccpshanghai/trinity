@@ -332,6 +332,54 @@ uint64_t TriDevice::GetVulkanMemoryStat( const std::string& key )
 	return found == stats.end() ? 0 : found->second;
 }
 
+std::map<std::string, uint64_t> TriDevice::GetPipelineStats()
+{
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+	typedef Tr2PrimaryRenderContextAL Context;
+	return {
+		{ "graphics", renderContext.GetPipelineCreationCountVulkan( Context::PIPELINE_GRAPHICS, false ) },
+		{ "compute", renderContext.GetPipelineCreationCountVulkan( Context::PIPELINE_COMPUTE, false ) },
+		{ "preparedGraphics", renderContext.GetPipelineCreationCountVulkan( Context::PIPELINE_GRAPHICS, true ) },
+		{ "preparedCompute", renderContext.GetPipelineCreationCountVulkan( Context::PIPELINE_COMPUTE, true ) },
+		{ "graphicsCached", uint64_t( renderContext.GetGraphicsPipelineCountVulkan() ) },
+	};
+}
+
+uint64_t TriDevice::GetPipelineStat( const std::string& key )
+{
+	const auto stats = GetPipelineStats();
+	const auto found = stats.find( key );
+	return found == stats.end() ? 0 : found->second;
+}
+
+void TriDevice::ResetPipelineStats()
+{
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+	renderContext.ResetPipelineCreationCountsVulkan();
+}
+
+extern bool g_renderWarmup;
+
+bool TriDevice::ReserveBufferRings( uint32_t constantSlots, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools )
+{
+	if( !g_renderWarmup )
+	{
+		return true;
+	}
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+	if( ( uploadBytes || descriptorPools ) && !renderContext.IsRecordingFrameVulkan() )
+	{
+		CCP_LOGERR( "ReserveBufferRings: upload memory and descriptor pools need a device and a frame being recorded" );
+		return false;
+	}
+	if( FAILED( renderContext.ReserveBufferRingsVulkan( constantSlots, vertexSlots, uploadBytes, descriptorPools ) ) )
+	{
+		CCP_LOGERR( "ReserveBufferRings: the device could not grow its upload memory or descriptor pools" );
+		return false;
+	}
+	return true;
+}
+
 int32_t TriDevice::CheckBufferRingProbe()
 {
 	USE_MAIN_THREAD_RENDER_CONTEXT();
