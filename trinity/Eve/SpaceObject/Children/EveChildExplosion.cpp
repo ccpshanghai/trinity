@@ -1113,6 +1113,12 @@ EveSpaceObjectChildPtr EveChildExplosion::AcquireInstance( TemplateSlot slot, Tr
 				++EveExplosionInstancePool::GetStats().discarded;
 				continue;
 			}
+			// After the adoption, so the walk skips this explosion's shared objects.
+			if( entry.modified && !ResetInstance( entry.instance, GetTemplate( slot ) ) )
+			{
+				++EveExplosionInstancePool::GetStats().discarded;
+				continue;
+			}
 			instance = entry.instance;
 			++EveExplosionInstancePool::GetStats().reused;
 			if( transform )

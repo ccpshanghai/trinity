@@ -695,9 +695,12 @@ public:
 	// - nothing that renders is recorded: no rendering scope, clear, copy, resolve, mip generation,
 	//   query, timer, draw, dispatch, ray trace or the barriers around them, and no external
 	//   library gets the command buffer (GetNativeCommandBuffer returns 0);
-	// - vertex and index buffer binds and resource uploads still record. Both are legal outside a
-	//   rendering scope, an upload's contents would be lost otherwise, and the effect state
-	//   manager above the AL skips a bind it believes done.
+	// - acceleration structure refits and top-level builds are not recorded and leave the
+	//   structures as the last real frame built them;
+	// - vertex and index buffer binds, resource uploads and the first build of a bottom-level
+	//   acceleration structure still record. They are legal outside a rendering scope, their
+	//   contents would be lost otherwise, and the effect state manager above the AL skips a bind it
+	//   believes done.
 	// Turning it on closes an open rendering scope. Turning it off marks the pass and the pipeline
 	// dirty, so the next real draw begins rendering and binds its state. Main thread.
 	void SetPrepareOnlyVulkan( bool prepareOnly );

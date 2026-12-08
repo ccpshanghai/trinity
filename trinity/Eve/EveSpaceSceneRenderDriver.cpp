@@ -16,6 +16,7 @@
 #include "Resources/TriTextureRes.h"
 #include "Tr2ReflectionProbe.h"
 #include "EveEffectRoot2.h"
+#include "SpaceObject/Children/EveExplosionInstancePool.h"
 
 // False keeps the temporal history across an upscaler switch, for A/B runs.
 bool g_upscalingHistoryReset = true;
@@ -759,6 +760,12 @@ int32_t EveSpaceSceneRenderDriver::Prewarm( const std::vector<IRoot*>& objects )
 	m_viewLast = viewLast;
 	m_projectionLast = projectionLast;
 	m_scene->m_lastUpdateFrame = lastUpdateFrame;
+	// The update advanced the objects' curve sets and emitters. An explosion's pooled instances
+	// must start their next playback from the beginning, so their pool resets them when taken.
+	for( IRoot* object : objects )
+	{
+		EveExplosionInstancePool::MarkModified( object );
+	}
 	for( auto it = added.rbegin(); it != added.rend(); ++it )
 	{
 		const ssize_t key = sceneObjects.FindKey( *it );

@@ -207,6 +207,12 @@ ALResult Tr2RtBottomLevelAccelerationStructureAL::Update( const Tr2RtGeometryAL&
 	{
 		return E_INVALIDARG;
 	}
+	// A refit or rebuild is the frame's work, not data, so prepare-only mode records none and
+	// leaves the structure as the last real frame built it.
+	if( renderContext.IsPrepareOnlyVulkan() )
+	{
+		return S_OK;
+	}
 
 	// No log here: a failed Update is the engine's signal to create a new structure.
 	VkAccelerationStructureGeometryKHR buildGeometry;

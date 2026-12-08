@@ -10,7 +10,8 @@
 // Description:
 //   Free effect instances of explosions that share a template key, kept for reuse instead
 //   of copying the template again. Every instance in a pool has been reset to its template's
-//   state. A slot names one template of the explosion (a local or a global explosion), since
+//   state, unless it is marked modified (MarkModified); the explosion that takes a modified
+//   instance resets it again. A slot names one template of the explosion (a local or a global explosion), since
 //   an explosion copies several.
 //   Pools are only used from the main thread.
 // --------------------------------------------------------------------------------------
@@ -23,7 +24,14 @@ public:
 		// The localExplosionShared of the explosion that made a local instance: the instance
 		// references objects under it. Null for global instances.
 		IRootPtr sharedRoot;
+		// Something changed the instance while it was pooled, so it must be reset again before use.
+		bool modified = false;
 	};
+
+	EveExplosionInstancePool();
+	~EveExplosionInstancePool();
+	EveExplosionInstancePool( const EveExplosionInstancePool& ) = delete;
+	EveExplosionInstancePool& operator=( const EveExplosionInstancePool& ) = delete;
 
 	// Counters over all pools since process start or ResetStats.
 	struct Stats
@@ -44,6 +52,11 @@ public:
 	static std::shared_ptr<EveExplosionInstancePool> ForKey( const std::string& key );
 	// Drops the free instances of every pool.
 	static void ClearAll();
+	// Marks `object` modified if it is a free instance of any pool, keyed or owned by an
+	// explosion. For callers that update pooled instances outside a playback, such as
+	// EveSpaceSceneRenderDriver.Prewarm, which advances their curve sets and emitters. Objects
+	// that are not pooled are ignored.
+	static void MarkModified( IRoot* object );
 
 	static Stats& GetStats();
 	static void ResetStats();

@@ -2,6 +2,7 @@
 
 #include "StdAfx.h"
 #include "EveExplosionInstancePool.h"
+#include <unordered_set>
 
 namespace
 {
@@ -16,6 +17,45 @@ PoolMap& Pools()
 }
 
 EveExplosionInstancePool::Stats s_stats;
+
+// Every live pool, keyed or owned by an explosion, for MarkModified. Never destroyed, as Pools().
+std::unordered_set<EveExplosionInstancePool*>& LivePools()
+{
+	static auto* pools = new std::unordered_set<EveExplosionInstancePool*>();
+	return *pools;
+}
+}
+
+EveExplosionInstancePool::EveExplosionInstancePool()
+{
+	LivePools().insert( this );
+}
+
+EveExplosionInstancePool::~EveExplosionInstancePool()
+{
+	LivePools().erase( this );
+}
+
+void EveExplosionInstancePool::MarkModified( IRoot* object )
+{
+	IRoot* root = object ? object->GetRootObject() : nullptr;
+	if( !root )
+	{
+		return;
+	}
+	for( auto* pool : LivePools() )
+	{
+		for( auto& slot : pool->m_slots )
+		{
+			for( auto& entry : slot.second )
+			{
+				if( entry.instance && entry.instance->GetRootObject() == root )
+				{
+					entry.modified = true;
+				}
+			}
+		}
+	}
 }
 
 std::shared_ptr<EveExplosionInstancePool> EveExplosionInstancePool::ForKey( const std::string& key )

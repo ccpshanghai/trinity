@@ -161,6 +161,12 @@ ALResult Tr2RtTopLevelAccelerationStructureAL::Update( const size_t count, const
 
 ALResult Tr2RtTopLevelAccelerationStructureAL::Build( size_t count, const Tr2RtInstanceAL* instances, Tr2RenderContextAL& renderContext )
 {
+	// Prepare-only mode records no build. The structure and its built count stay as the last real
+	// frame left them, so the next real build refits or rebuilds as it would have.
+	if( renderContext.IsPrepareOnlyVulkan() )
+	{
+		return S_OK;
+	}
 	// The instance descriptors in this frame's upload memory: read by the build recorded below,
 	// in this frame, and valid until this frame slot's fence. 16: the instance array's address
 	// alignment (VUID-vkCmdBuildAccelerationStructuresKHR-pInfos-03715). Host-coherent and written

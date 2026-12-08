@@ -95,8 +95,11 @@ public:
 	//   localExplosionShared. Children are drawn under a root at the origin.
 	// - Objects are drawn where they are; one outside the view creates nothing. An object already
 	//   in the scene is drawn once. Particle systems are drawn even with no live particles.
-	// - The scene and the objects come out as they went in, apart from one more scene update at the
-	//   last frame's time. Emitters do not emit, and particle systems are not cleared.
+	// - The scene and the objects get one more update, at the last frame's time, and the frame's
+	//   post process, frame counters and attachment stats count the prepared pass. Emitters do not
+	//   emit, and particle systems are not cleared.
+	// - A pooled explosion instance is marked modified and reset to its template when an explosion
+	//   takes it, so its playback starts from the beginning.
 	// Returns the pipelines created, or -1 (logged) when the driver has not rendered a frame yet,
 	// no frame is recording, or the backend is not Vulkan; 0 with the setting renderWarmup off.
 	// Main thread, from Python while a frame is recording.
