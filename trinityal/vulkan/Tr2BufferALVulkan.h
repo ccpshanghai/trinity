@@ -48,6 +48,8 @@ namespace TrinityALImpl
 		// took. Every bind of a vertex or index buffer adds it, and the render context
 		// re-binds before a draw when it has moved.
 		VkDeviceSize GetOffsetVulkan() const { return VkDeviceSize( m_slot ) * m_slotStride; }
+		// How many slots the ring has now: 1 for a buffer that does not rename.
+		uint32_t GetSlotCountVulkan() const { return m_slotCount; }
 
 		// The address of m_buffer's first byte, for acceleration structure builds; add
 		// GetOffsetVulkan() for where the current contents start. 0 for a buffer created

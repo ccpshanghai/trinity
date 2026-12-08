@@ -216,6 +216,42 @@ const Be::ClassInfo* TriDevice::ExposeToBlue()
 		MAP_ATTRIBUTE( "multiSampleType", mPresentParam.msaaType, "na", Be::READWRITE | Be::NOTIFY | Be::PERSIST )
 		MAP_ATTRIBUTE_WITH_CHOOSER( "presentationInterval", mPresentParam.presentInterval, "na", Be::READWRITE | Be::NOTIFY | Be::PERSIST | Be::ENUM, Tr2RenderContextEnum_PresentInterval_Chooser )
 		MAP_PROPERTY_READONLY( "presentMode", GetPresentMode, "The swapchain's present mode as chosen for presentationInterval among the surface's: IMMEDIATE, MAILBOX, FIFO or FIFO_RELAXED (Vulkan); empty with no swapchain and on other backends. A presentationInterval change applies at the next RefreshDeviceResources" )
+		MAP_METHOD_AND_WRAP(
+			"GetBufferRingOverflows",
+			GetBufferRingOverflows,
+			"What the Vulkan constant-buffer and vertex/index-buffer rings did at their slot cap (setting vulkanRenameSlotCap)\n"
+			"since the device was created or ResetBufferRingOverflows. A wait blocked on the frame that last took the slot; a\n"
+			"spill gave the ring a fresh allocation because the slot belongs to the frame being recorded; an overwrite reused a\n"
+			"slot the GPU may still read (only with setting vulkanBufferRingNoOverwrite off). Empty on other backends.\n"
+			":rtype: dict[str, int] -- constantWaits, constantSpills, constantOverwrites, vertexWaits, vertexSpills, vertexOverwrites" )
+		MAP_METHOD_AND_WRAP(
+			"GetBufferRingOverflowCount",
+			GetBufferRingOverflowCount,
+			"One count of GetBufferRingOverflows by its key, for callers that cannot take a dict; 0 for an unknown key.\n"
+			":param key: constantWaits, constantSpills, constantOverwrites, vertexWaits, vertexSpills or vertexOverwrites\n"
+			":type key: str\n"
+			":rtype: int" )
+		MAP_METHOD_AND_WRAP(
+			"ResetBufferRingOverflows",
+			ResetBufferRingOverflows,
+			"Sets every count of GetBufferRingOverflows to 0." )
+		MAP_METHOD_AND_WRAP(
+			"ProbeBufferRing",
+			ProbeBufferRing,
+			"Checks that no buffer-ring slot is overwritten while the GPU may read it (Vulkan). Takes `locks` slots of the probe's\n"
+			"ring of `kind`, writes a unique stamp into each and records a GPU copy of the slot right after the write. The rings\n"
+			"live until CheckBufferRingProbe, so calls in several frames share them. Call while a frame is recording (from Python).\n"
+			":param kind: 'constant' (a constant buffer's Lock) or 'vertex' (a renaming vertex buffer's MapForWriting)\n"
+			":type kind: str\n"
+			":param locks: how many slots to take, at least 1\n"
+			":type locks: int\n"
+			":rtype: int -- the ring's slot count after the call; -1 on failure (logged) and on other backends" )
+		MAP_METHOD_AND_WRAP(
+			"CheckBufferRingProbe",
+			CheckBufferRingProbe,
+			"Waits for the copies ProbeBufferRing recorded (a GPU flush) and ends the probe.\n"
+			":rtype: int -- how many copies read another stamp than their lock wrote (0: nothing was overwritten); -1 when nothing\n"
+			"        was probed or a readback failed (logged)" )
 
 		MAP_ATTRIBUTE( "adapterWidth", mDisplayMode.width, "na", Be::READ )
 		MAP_ATTRIBUTE( "adapterHeight", mDisplayMode.height, "na", Be::READ )

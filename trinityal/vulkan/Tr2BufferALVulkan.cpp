@@ -16,10 +16,9 @@ namespace TrinityALImpl
 	namespace
 	{
 		// Slots a renaming buffer starts with; doubled whenever the next slot is still in
-		// flight, capped so a runaway caller cannot take the device. Tr2Blitter's quad
-		// settles at 32 on the S23 (ten maps a frame, three frames in flight).
+		// flight, up to BufferRingSlotCapVulkan so a runaway caller cannot take the device.
+		// Tr2Blitter's quad settles at 32 on the S23 (ten maps a frame, three frames in flight).
 		const uint32_t INITIAL_RENAME_SLOTS = 4;
-		const uint32_t MAX_RENAME_SLOTS = 4096;
 	}
 
 	Tr2BufferAL::Tr2BufferAL()
@@ -199,6 +198,12 @@ namespace TrinityALImpl
 		// 16-byte slots keep every slot start legal for an index buffer of either stride.
 		const VkDeviceSize slotStride = renames ? ( VkDeviceSize( size ) + 15 ) & ~VkDeviceSize( 15 ) : VkDeviceSize( size );
 		const uint32_t slotCount = renames ? INITIAL_RENAME_SLOTS : 1;
+		// A ring slot can be copied out, so TriDevice.ProbeBufferRing can check on the GPU what
+		// each slot held when a command recorded after its map read it.
+		if( renames )
+		{
+			usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+		}
 
 		VkBuffer buffer = VK_NULL_HANDLE;
 		VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -618,24 +623,21 @@ namespace TrinityALImpl
 		if( m_renames )
 		{
 			// A fresh slot: the next one round the ring if the frame that took it has
-			// rendered, a bigger ring otherwise. Tr2ConstantBufferAL::Lock, exactly.
+			// rendered, a bigger ring otherwise, and at the cap a wait or a spill.
+			// Tr2ConstantBufferAL::Lock, exactly.
 			uint32_t next = ( m_slot + 1 ) % m_slotCount;
-			const uint64_t rendered = m_owner->GetRenderedFrameNumber();
-			if( m_slotFrame[next] != 0 && m_slotFrame[next] > rendered )
+			if( m_owner->IsRingSlotInUseVulkan( m_slotFrame[next] ) )
 			{
-				if( m_slotCount < MAX_RENAME_SLOTS )
+				const uint32_t cap = BufferRingSlotCapVulkan();
+				if( m_slotCount < cap )
 				{
-					FORWARD_HR( AllocateSlotsVulkan( std::min( m_slotCount * 2, MAX_RENAME_SLOTS ) ) );
+					FORWARD_HR( AllocateSlotsVulkan( std::min( m_slotCount * 2, cap ) ) );
 					next = 0;
 				}
-				else
+				else if( m_owner->ClaimRingSlotAtCapVulkan( Tr2PrimaryRenderContextAL::BUFFER_RING_VERTEX, m_slotFrame[next] ) == Tr2PrimaryRenderContextAL::RingSlotAtCapVulkan::SPILL )
 				{
-					static bool logged = false;
-					if( !logged )
-					{
-						logged = true;
-						CCP_AL_LOGERR( "Tr2BufferAL: %u rename slots of %u bytes are all in flight; reusing one, and a draw may read the wrong vertices", m_slotCount, ByteSize( m_desc ) );
-					}
+					FORWARD_HR( AllocateSlotsVulkan( m_slotCount ) );
+					next = 0;
 				}
 			}
 			m_slot = next;

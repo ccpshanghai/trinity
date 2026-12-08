@@ -42,6 +42,8 @@ namespace TrinityALImpl
 		// time and puts it in the descriptor, and a descriptor that still names the old
 		// slot is how it knows the buffer was locked again.
 		VkDeviceSize GetOffsetVulkan() const { return VkDeviceSize( m_slot ) * m_stride; }
+		// How many slots the ring has now: 1 for a buffer that does not rename.
+		uint32_t GetSlotCountVulkan() const { return m_slotCount; }
 
 		// Copies the current slot's first `size` bytes (at most GetSize()) to `data`. For a
 		// ray tracing shader record, which holds a local constant buffer's bytes inline

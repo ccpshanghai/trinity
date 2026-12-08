@@ -175,6 +175,12 @@ TRI_REGISTER_SETTING( "streamlineAppID", g_streamlineAppID );
 bool g_raytracingEnabled = true;
 TRI_REGISTER_SETTING( "raytracingEnabled", g_raytracingEnabled );
 
+#if TRINITY_PLATFORM == TRINITY_VULKAN
+// The Vulkan AL's buffer-ring switches (Tr2PrimaryRenderContextVulkan.h), read at every lock.
+TRI_REGISTER_SETTING( "vulkanRenameSlotCap", g_bufferRingSlotCapVulkan );
+TRI_REGISTER_SETTING( "vulkanBufferRingNoOverwrite", g_bufferRingNoOverwriteVulkan );
+#endif
+
 // NOTE: This is a global pointer to a ROT object, initialized by it
 // We never want this rot object to die, so we hold a reference here.
 BlueBasicPtr<TriDevice> gTriDev;
@@ -1096,6 +1102,36 @@ bool TriDevice::SetOutputWindow( Tr2WindowHandle window )
 	mHwnd = window;
 	return true;
 }
+
+#if TRINITY_PLATFORM != TRINITY_VULKAN
+// The buffer rings that wait and spill at their cap are the Vulkan AL's; ProbeBufferRing and the
+// overflow counts are in TriDeviceVulkan.cpp.
+std::map<std::string, uint64_t> TriDevice::GetBufferRingOverflows()
+{
+	return {};
+}
+
+uint64_t TriDevice::GetBufferRingOverflowCount( const std::string& )
+{
+	return 0;
+}
+
+void TriDevice::ResetBufferRingOverflows()
+{
+}
+
+int32_t TriDevice::ProbeBufferRing( const std::string&, uint32_t )
+{
+	CCP_LOGERR( "ProbeBufferRing: Vulkan only" );
+	return -1;
+}
+
+int32_t TriDevice::CheckBufferRingProbe()
+{
+	CCP_LOGERR( "CheckBufferRingProbe: Vulkan only" );
+	return -1;
+}
+#endif
 
 std::string TriDevice::GetPresentMode()
 {

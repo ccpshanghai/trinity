@@ -7,6 +7,8 @@
 #include "TriDevice.h"
 
 #include "RenderJob/Tr2RenderJobs.h"
+#include "../trinityal/vulkan/Tr2BufferALVulkan.h"
+#include "../trinityal/vulkan/Tr2ConstantBufferALVulkan.h"
 
 using namespace Tr2RenderContextEnum;
 
@@ -112,6 +114,208 @@ bool TriDevice::DeviceExists()
 // --------------------------------------------------------------------------------------
 void TriDevice::ApplicationActivated( ApplicationActivation )
 {
+}
+
+
+namespace
+{
+	typedef Tr2PrimaryRenderContextAL RingContext;
+
+	struct RingCounterKey
+	{
+		const char* name;
+		RingContext::BufferRingKindVulkan kind;
+		RingContext::BufferRingEventVulkan event;
+	};
+
+	const RingCounterKey RING_COUNTER_KEYS[] = {
+		{ "constantWaits", RingContext::BUFFER_RING_CONSTANT, RingContext::BUFFER_RING_WAIT },
+		{ "constantSpills", RingContext::BUFFER_RING_CONSTANT, RingContext::BUFFER_RING_SPILL },
+		{ "constantOverwrites", RingContext::BUFFER_RING_CONSTANT, RingContext::BUFFER_RING_OVERWRITE },
+		{ "vertexWaits", RingContext::BUFFER_RING_VERTEX, RingContext::BUFFER_RING_WAIT },
+		{ "vertexSpills", RingContext::BUFFER_RING_VERTEX, RingContext::BUFFER_RING_SPILL },
+		{ "vertexOverwrites", RingContext::BUFFER_RING_VERTEX, RingContext::BUFFER_RING_OVERWRITE },
+	};
+
+	// One lock's record: a stamp, its complement, the ring kind and the lock's index, so a copy
+	// that read another lock's slot or uninitialised memory cannot match by accident.
+	struct ProbeRecord
+	{
+		uint32_t stamp;
+		uint32_t check;
+		uint32_t kind;
+		uint32_t index;
+	};
+	static_assert( sizeof( ProbeRecord ) == 16, "one record per 16-byte vertex" );
+}
+
+struct TriDeviceBufferRingProbe
+{
+	Tr2ConstantBufferAL constant;
+	Tr2BufferAL vertex;
+
+	// One readback per ProbeBufferRing call: what each lock wrote, and the buffer its copies
+	// land in, record i at byte i * sizeof( ProbeRecord ).
+	struct Readback
+	{
+		Tr2BufferAL buffer;
+		std::vector<ProbeRecord> expected;
+	};
+	std::vector<Readback> readbacks;
+	uint32_t nextStamp = 1;
+};
+
+std::map<std::string, uint64_t> TriDevice::GetBufferRingOverflows()
+{
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+	std::map<std::string, uint64_t> counts;
+	for( const auto& key : RING_COUNTER_KEYS )
+	{
+		counts[key.name] = renderContext.GetBufferRingEventCountVulkan( key.kind, key.event );
+	}
+	return counts;
+}
+
+uint64_t TriDevice::GetBufferRingOverflowCount( const std::string& key )
+{
+	const auto counts = GetBufferRingOverflows();
+	const auto found = counts.find( key );
+	return found == counts.end() ? 0 : found->second;
+}
+
+void TriDevice::ResetBufferRingOverflows()
+{
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+	renderContext.ResetBufferRingEventCountsVulkan();
+}
+
+int32_t TriDevice::ProbeBufferRing( const std::string& kind, uint32_t locks )
+{
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+	const bool constant = kind == "constant";
+	if( !constant && kind != "vertex" )
+	{
+		CCP_LOGERR( "ProbeBufferRing: kind is 'constant' or 'vertex', not '%s'", kind.c_str() );
+		return -1;
+	}
+	if( locks == 0 || !renderContext.IsValid() || !renderContext.IsRecordingFrameVulkan() )
+	{
+		CCP_LOGERR( "ProbeBufferRing: needs at least one lock and a frame being recorded" );
+		return -1;
+	}
+	if( !m_bufferRingProbe )
+	{
+		m_bufferRingProbe = std::make_shared<TriDeviceBufferRingProbe>();
+	}
+	TriDeviceBufferRingProbe& probe = *m_bufferRingProbe;
+	if( constant && !probe.constant.IsValid() &&
+		FAILED( probe.constant.Create( sizeof( ProbeRecord ), Tr2ConstantUsageAL::REUSABLE, nullptr, renderContext ) ) )
+	{
+		CCP_LOGERR( "ProbeBufferRing: the constant buffer was not created" );
+		return -1;
+	}
+	if( !constant && !probe.vertex.IsValid() &&
+		FAILED( probe.vertex.Create( sizeof( ProbeRecord ), 1, Tr2GpuUsage::VERTEX_BUFFER, Tr2CpuUsage::WRITE, nullptr, renderContext ) ) )
+	{
+		CCP_LOGERR( "ProbeBufferRing: the vertex buffer was not created" );
+		return -1;
+	}
+
+	TriDeviceBufferRingProbe::Readback readback;
+	readback.expected.resize( locks );
+	// READ with initial data: host-visible, so CheckBufferRingProbe can map it. 0xff bytes never
+	// form a valid record.
+	std::vector<uint8_t> initial( locks * sizeof( ProbeRecord ), 0xff );
+	if( FAILED( readback.buffer.Create( sizeof( ProbeRecord ), locks, Tr2GpuUsage::SHADER_RESOURCE, Tr2CpuUsage::READ, initial.data(), renderContext ) ) )
+	{
+		CCP_LOGERR( "ProbeBufferRing: the readback buffer was not created" );
+		return -1;
+	}
+	const VkBuffer readbackBuffer = readback.buffer.TrinityALImpl_GetObject()->GetBufferVulkan();
+
+	for( uint32_t i = 0; i < locks; ++i )
+	{
+		const uint32_t stamp = probe.nextStamp++;
+		const ProbeRecord record = { stamp, ~stamp, constant ? 1u : 2u, i };
+		readback.expected[i] = record;
+		VkBuffer slotBuffer = VK_NULL_HANDLE;
+		VkDeviceSize slotOffset = 0;
+		void* data = nullptr;
+		if( constant )
+		{
+			if( FAILED( probe.constant.Lock( &data, renderContext ) ) )
+			{
+				CCP_LOGERR( "ProbeBufferRing: Lock failed at lock %u", i );
+				return -1;
+			}
+			memcpy( data, &record, sizeof( record ) );
+			probe.constant.Unlock( renderContext );
+			slotBuffer = probe.constant.TrinityALImpl_GetObject()->GetBufferVulkan();
+			slotOffset = probe.constant.TrinityALImpl_GetObject()->GetOffsetVulkan();
+		}
+		else
+		{
+			if( FAILED( probe.vertex.MapForWriting( data, renderContext ) ) )
+			{
+				CCP_LOGERR( "ProbeBufferRing: MapForWriting failed at lock %u", i );
+				return -1;
+			}
+			memcpy( data, &record, sizeof( record ) );
+			probe.vertex.UnmapForWriting( renderContext );
+			slotBuffer = probe.vertex.TrinityALImpl_GetObject()->GetBufferVulkan();
+			slotOffset = probe.vertex.TrinityALImpl_GetObject()->GetOffsetVulkan();
+		}
+		// Stands for a draw recorded after the lock: it reads the slot when the GPU runs it, so
+		// it reads another record if a later lock overwrote the slot before then. The host write
+		// above is visible to it through the queue submission. Copies are illegal inside a
+		// rendering instance.
+		renderContext.EndRenderPassVulkan();
+		const VkBufferCopy region = { slotOffset, VkDeviceSize( i ) * sizeof( ProbeRecord ), sizeof( ProbeRecord ) };
+		vkCmdCopyBuffer( renderContext.m_commandBuffer, slotBuffer, readbackBuffer, 1, &region );
+	}
+	probe.readbacks.push_back( std::move( readback ) );
+
+
+	const uint32_t slots = constant
+		? probe.constant.TrinityALImpl_GetObject()->GetSlotCountVulkan()
+		: probe.vertex.TrinityALImpl_GetObject()->GetSlotCountVulkan();
+	return int32_t( slots );
+}
+
+int32_t TriDevice::CheckBufferRingProbe()
+{
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+	auto probe = std::move( m_bufferRingProbe );
+	if( !probe || probe->readbacks.empty() || !renderContext.IsRecordingFrameVulkan() )
+	{
+		CCP_LOGERR( "CheckBufferRingProbe: nothing probed, or no frame being recorded" );
+		return -1;
+	}
+	int32_t mismatches = 0;
+	for( auto& readback : probe->readbacks )
+	{
+		const void* mapped = nullptr;
+		if( FAILED( readback.buffer.MapForReading( mapped, renderContext ) ) )
+		{
+			CCP_LOGERR( "CheckBufferRingProbe: the readback was not mapped" );
+			return -1;
+		}
+		const ProbeRecord* got = static_cast<const ProbeRecord*>( mapped );
+		for( size_t i = 0; i < readback.expected.size(); ++i )
+		{
+			const ProbeRecord& want = readback.expected[i];
+			if( memcmp( &got[i], &want, sizeof( ProbeRecord ) ) != 0 )
+			{
+				if( mismatches < 8 )
+				{
+					CCP_LOGNOTICE( "CheckBufferRingProbe: lock %u read stamp %u, wrote stamp %u", unsigned( i ), got[i].stamp, want.stamp );
+				}
+				++mismatches;
+			}
+		}
+		readback.buffer.UnmapForReading( renderContext );
+	}
+	return mismatches;
 }
 
 #endif

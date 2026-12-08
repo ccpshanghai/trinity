@@ -8,6 +8,8 @@
 #include "include/ITriDevice.h"
 #include "TriViewport.h"
 #include <upscaling/Tr2UpscalingAL.h>
+#include <map>
+#include <memory>
 
 // Invoke canonical names of AL enums in hooked signatures (trinityal cannot include Blue).
 BLUE_INVOKE_CANONICAL_NAME( Tr2UpscalingAL::Technique, "Tr2UpscalingAL::Technique" );
@@ -20,6 +22,7 @@ BLUE_DECLARE( TriCurveSet );
 BLUE_DECLARE_VECTOR( TriCurveSet );
 BLUE_DECLARE( Tr2RenderJobs );
 BLUE_DECLARE( Tr2RenderTargetGrabber );
+struct TriDeviceBufferRingProbe;
 
 struct Tr2UpscalingTechniqueInfo
 {
@@ -248,6 +251,9 @@ private:
 	Vector2 GetRenderResolution( uint32_t upscalingContextId );
 	PTr2UpscalingTechniqueInfoStructureList m_supportedUpscalingTechniques;
 
+	// ProbeBufferRing's rings and readbacks; null while no probe runs. Defined only on Vulkan.
+	std::shared_ptr<TriDeviceBufferRingProbe> m_bufferRingProbe;
+
 	bool SetPresentParameters( unsigned adapter, const Tr2PresentParametersAL& pp );
 
 	// Hand the device a new native window and rebuild presentation on it. Android hands the
@@ -273,6 +279,32 @@ private:
 	// got (a surface may offer FIFO only). A change of presentationInterval takes effect at the next
 	// rebuild of presentation (RefreshDeviceResources, SetBackBufferSize, SetOutputWindow).
 	std::string GetPresentMode();
+
+	// What the constant-buffer and vertex/index-buffer rings did at their slot cap (the setting
+	// vulkanRenameSlotCap) since the device was created or ResetBufferRingOverflows, by key:
+	// constantWaits, constantSpills, constantOverwrites, vertexWaits, vertexSpills and
+	// vertexOverwrites. A wait blocked on the frame that last took the slot; a spill gave the
+	// ring a fresh allocation because the slot belongs to the frame being recorded; an overwrite
+	// reused a busy slot, which happens only with the setting vulkanBufferRingNoOverwrite off.
+	// Empty on backends other than Vulkan.
+	std::map<std::string, uint64_t> GetBufferRingOverflows();
+	// One entry of GetBufferRingOverflows by key, for callers that cannot take a dictionary;
+	// 0 for an unknown key.
+	uint64_t GetBufferRingOverflowCount( const std::string& key );
+	void ResetBufferRingOverflows();
+
+	// A check that no ring slot is overwritten while the GPU may still read it. Each call takes
+	// `locks` slots of one probe ring of `kind` ("constant": a constant buffer's Lock; "vertex":
+	// a renaming vertex buffer's MapForWriting), writes a stamp no other lock wrote, and records
+	// a GPU copy of the slot right after the write. The probe's rings live until
+	// CheckBufferRingProbe, so calls in several frames share them. Returns the ring's slot count
+	// after the call, or -1 (logged) for an unknown kind, no recording frame, a failed lock or a
+	// backend other than Vulkan. Main thread, from Python between frames.
+	int32_t ProbeBufferRing( const std::string& kind, uint32_t locks );
+	// Waits for every copy ProbeBufferRing recorded (a FlushAndSyncVulkan) and returns how many
+	// copies read another stamp than their lock wrote; 0 means nothing was overwritten. Ends the
+	// probe. -1 (logged) when nothing was probed or a readback failed.
+	int32_t CheckBufferRingProbe();
 
 	static void LogAllLiveResources( Tr2ALMemoryTypes flags = AL_MEMORY_VIDEO | AL_MEMORY_MANAGED );
 

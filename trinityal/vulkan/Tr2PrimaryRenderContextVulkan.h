@@ -13,6 +13,23 @@
 #include "../include/upscaling/Tr2UpscalingAL.h"
 #include "../Tr2AdapterStructures.h"
 
+// The most slots a constant-buffer or renaming vertex/index-buffer ring grows to; at the cap a
+// busy slot is waited for or spilled (Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan).
+// Default 4096; values below 1 count as 1. Read at every Lock and MapForWriting, so a change
+// applies from the next one. trinity exposes it as the setting vulkanRenameSlotCap.
+extern uint32_t g_bufferRingSlotCapVulkan;
+
+// g_bufferRingSlotCapVulkan as the rings use it: at least 1.
+inline uint32_t BufferRingSlotCapVulkan()
+{
+	return g_bufferRingSlotCapVulkan > 0 ? g_bufferRingSlotCapVulkan : 1;
+}
+
+// True (default): a ring at its cap never hands out a slot the GPU may still read. False: the
+// slot is reused anyway and counted as an overwrite, the behaviour before waits and spills,
+// kept for A/B runs. trinity exposes it as the setting vulkanBufferRingNoOverwrite.
+extern bool g_bufferRingNoOverwriteVulkan;
+
 
 
 class Tr2PrimaryRenderContextAL : public Tr2RenderContextAL
@@ -178,6 +195,63 @@ public:
 	}
 	uint64_t GetRenderedFrameNumber() const;
 
+	// Whether a ring slot last taken in `slotFrame` (0: never taken) may still be read by the
+	// GPU. Answered from the rendered frame number cached at the frame start, at the last flush
+	// and at the last WaitForFrameVulkan, so it polls no fence. A slot of the frame being recorded
+	// is always in use, even after a FlushAndSyncVulkan, because draws recorded after the flush
+	// may still read it.
+	bool IsRingSlotInUseVulkan( uint64_t slotFrame ) const
+	{
+		return slotFrame != 0 && slotFrame > m_renderedFrameCache;
+	}
+
+	// What a buffer ring at its slot cap does with its next slot, which IsRingSlotInUseVulkan
+	// reported in use. REUSE: the slot is free to write (the GPU is done with it, or the
+	// no-overwrite switch is off). SPILL: the ring takes a fresh allocation of the same size and
+	// retires the old one through DestroyLaterVulkan.
+	enum class RingSlotAtCapVulkan
+	{
+		REUSE,
+		SPILL,
+	};
+
+	// The buffer rings whose cap events are counted apart.
+	enum BufferRingKindVulkan
+	{
+		BUFFER_RING_CONSTANT,  // Tr2ConstantBufferAL::Lock
+		BUFFER_RING_VERTEX,    // Tr2BufferAL::MapForWriting of a renaming vertex or index buffer
+		BUFFER_RING_KIND_COUNT
+	};
+
+	// What happened at a ring's cap.
+	enum BufferRingEventVulkan
+	{
+		BUFFER_RING_WAIT,      // waited for the frame that last took the slot
+		BUFFER_RING_SPILL,     // the slot belongs to the frame being recorded: a fresh allocation
+		BUFFER_RING_OVERWRITE, // the slot was reused while in use (only with g_bufferRingNoOverwriteVulkan off)
+		BUFFER_RING_EVENT_COUNT
+	};
+
+	// Decides, counts and carries out the cap case for a ring of `kind` whose next slot was last
+	// taken in `slotFrame`. With g_bufferRingNoOverwriteVulkan on, a slot of an earlier frame is
+	// waited for (WaitForFrameVulkan) and a slot the GPU cannot finish before this frame is
+	// submitted is spilled; nothing is overwritten and the queue is never drained. Main thread,
+	// while a frame is recording.
+	RingSlotAtCapVulkan ClaimRingSlotAtCapVulkan( BufferRingKindVulkan kind, uint64_t slotFrame );
+
+	// Blocks until the GPU has finished every read of frame `frame`, and returns true; false when
+	// that cannot happen before this frame is submitted: `frame` is the frame being recorded, or
+	// the fence wait failed. A frame that was never submitted, or whose frame slot has been
+	// reused since, counts as finished. Never drains the queue.
+	bool WaitForFrameVulkan( uint64_t frame );
+
+	// The cap events counted since the device was created or the last reset, by kind and event.
+	uint64_t GetBufferRingEventCountVulkan( BufferRingKindVulkan kind, BufferRingEventVulkan event ) const
+	{
+		return m_bufferRingEvents[kind][event];
+	}
+	void ResetBufferRingEventCountsVulkan();
+
 	// The device's minUniformBufferOffsetAlignment, for a constant buffer that hands out
 	// slots of itself at offsets (Tr2ConstantBufferALVulkan). Never below 16.
 	VkDeviceSize GetUniformBufferOffsetAlignmentVulkan() const;
@@ -310,6 +384,13 @@ private:
 	// up to and including that frame is complete, whether or not the frame has reached a
 	// fence yet. Without this a Tr2FenceAL::Wait would return with IsReached still false.
 	uint64_t m_flushedFrame;
+
+	// GetRenderedFrameNumber as of the last RefreshRenderedFrameCacheVulkan, held below the
+	// frame being recorded. What IsRingSlotInUseVulkan compares against.
+	uint64_t m_renderedFrameCache;
+	void RefreshRenderedFrameCacheVulkan();
+
+	uint64_t m_bufferRingEvents[BUFFER_RING_KIND_COUNT][BUFFER_RING_EVENT_COUNT];
 
 	ALResult BeginFrame();
 

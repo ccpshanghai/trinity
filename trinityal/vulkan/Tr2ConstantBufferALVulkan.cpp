@@ -29,9 +29,9 @@ namespace TrinityALImpl
 	{
 		// Slots to start with for a buffer that can be locked. Grown by doubling on demand, so
 		// the number only decides how many Locks the first frames take before the buffer has
-		// found its size; the ceiling is what stops a runaway caller from taking the device.
+		// found its size. The ceiling is BufferRingSlotCapVulkan, which stops a runaway caller
+		// from taking the device.
 		const uint32_t INITIAL_SLOTS = 4;
-		const uint32_t MAX_SLOTS = 4096;
 	}
 
 	Tr2ConstantBufferAL::~Tr2ConstantBufferAL()
@@ -89,7 +89,9 @@ namespace TrinityALImpl
 	{
 		VkBuffer buffer = VK_NULL_HANDLE;
 		VkDeviceMemory memory = VK_NULL_HANDLE;
-		FORWARD_HR( TrinityALImpl::CreateBuffer( buffer, memory, VkDeviceSize( m_stride ) * slotCount, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+		// TRANSFER_SRC: a slot can be copied out, so TriDevice.ProbeBufferRing can check on the
+		// GPU what each slot held when a command recorded after its Lock read it.
+		FORWARD_HR( TrinityALImpl::CreateBuffer( buffer, memory, VkDeviceSize( m_stride ) * slotCount, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
 			VkMemoryPropertyFlagBits( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ), *m_owner ) );
 
 		// The old allocation may still be read by a frame in flight; DestroyLater holds it
@@ -129,27 +131,24 @@ namespace TrinityALImpl
 		// somebody else's matrix (2026-09-11, ConstantBufferRename.cpp is the proof).
 		//
 		// A slot is free again once the frame that took it has rendered; if the next one
-		// has not, the ring doubles. An IMMUTABLE buffer has one slot and is written in
-		// place, which is what its usage promises.
+		// has not, the ring doubles up to the cap (BufferRingSlotCapVulkan), and at the cap
+		// the context waits for the slot or spills (ClaimRingSlotAtCapVulkan). An IMMUTABLE
+		// buffer has one slot and is written in place, which is what its usage promises.
 		if( m_slotCount > 1 )
 		{
 			uint32_t next = ( m_slot + 1 ) % m_slotCount;
-			const uint64_t rendered = m_owner->GetRenderedFrameNumber();
-			if( m_slotFrame[next] != 0 && m_slotFrame[next] > rendered )
+			if( m_owner->IsRingSlotInUseVulkan( m_slotFrame[next] ) )
 			{
-				if( m_slotCount < MAX_SLOTS )
+				const uint32_t cap = BufferRingSlotCapVulkan();
+				if( m_slotCount < cap )
 				{
-					FORWARD_HR( AllocateSlotsVulkan( std::min( m_slotCount * 2, MAX_SLOTS ) ) );
+					FORWARD_HR( AllocateSlotsVulkan( std::min( m_slotCount * 2, cap ) ) );
 					next = 0;
 				}
-				else
+				else if( m_owner->ClaimRingSlotAtCapVulkan( Tr2PrimaryRenderContextAL::BUFFER_RING_CONSTANT, m_slotFrame[next] ) == Tr2PrimaryRenderContextAL::RingSlotAtCapVulkan::SPILL )
 				{
-					static bool logged = false;
-					if( !logged )
-					{
-						logged = true;
-						CCP_AL_LOGERR( "Tr2ConstantBufferAL: %u slots of %u bytes are all in flight; reusing one, and a draw may read the wrong constants", m_slotCount, m_size );
-					}
+					FORWARD_HR( AllocateSlotsVulkan( m_slotCount ) );
+					next = 0;
 				}
 			}
 			m_slot = next;

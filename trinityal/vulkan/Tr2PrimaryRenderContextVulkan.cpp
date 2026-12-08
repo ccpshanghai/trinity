@@ -44,6 +44,9 @@ extern const char* g_pipelineCacheDirectory;
 // Written by CreateDevice below, read by the round-trip test. Also in ALResult.cpp.
 extern size_t g_pipelineCacheBytesLoaded;
 
+uint32_t g_bufferRingSlotCapVulkan = 4096;
+bool g_bufferRingNoOverwriteVulkan = true;
+
 namespace
 {
 	// Ten seconds. Long enough that no amount of validation-layer overhead reaches it --
@@ -552,6 +555,8 @@ Tr2PrimaryRenderContextAL::Tr2PrimaryRenderContextAL()
 	m_commandBufferRecording( false ),
 	m_recordingFrame( 0 ),
 	m_flushedFrame( 0 ),
+	m_renderedFrameCache( 0 ),
+	m_bufferRingEvents(),
 	m_needsSwapChainRebuild( false ),
 	m_vkCmdBeginRendering( nullptr ),
 	m_vkCmdEndRendering( nullptr ),
@@ -1322,6 +1327,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 
 	m_recordingFrame = 0;
 	m_flushedFrame = 0;
+	m_renderedFrameCache = 0;
 
 	m_samplerStateFactory.Clear();
 
@@ -1481,6 +1487,7 @@ void Tr2PrimaryRenderContextAL::QuiesceSwapChainStateVulkan()
 	{
 		m_frameData[i].submittedFrame = 0;
 	}
+	RefreshRenderedFrameCacheVulkan();
 
 	// The back buffer's image views are ours and have to go; its images belong to the
 	// swapchain and Tr2TextureAL::Destroy already knows not to touch those.
@@ -1969,6 +1976,7 @@ ALResult Tr2PrimaryRenderContextAL::FlushAndSyncVulkan()
 	// completed. Callers that flushed in order to read something back need this to be
 	// visible immediately -- Tr2FenceAL::Wait is exactly that caller.
 	m_flushedFrame = m_recordingFrame;
+	RefreshRenderedFrameCacheVulkan();
 
 	// Carry on recording into the same command buffer. vkBeginCommandBuffer implicitly
 	// resets it because the pool carries VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT.
@@ -2183,10 +2191,13 @@ uint64_t Tr2PrimaryRenderContextAL::GetRenderedFrameNumber() const
 	// Then pull it back below anything still in flight. The answer has to be "every frame
 	// up to N is done", not "some frame N is done", because that is what the callers
 	// compare against -- and with VIRTUAL_FRAMES in flight the newest fence can signal
-	// while an older one has not.
+	// while an older one has not. A slot whose fence is not pending is not in flight: BeginFrame
+	// waited on it and reset it, or its submit failed. Polling that reset fence would hold the
+	// answer three frames behind for the whole frame.
 	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
 	{
 		if( m_frameData[i].submittedFrame != 0 &&
+			m_frameData[i].fencePending &&
 			vkGetFenceStatus( m_device, m_frameData[i].fence ) != VK_SUCCESS &&
 			rendered > m_frameData[i].submittedFrame - 1 )
 		{
@@ -2195,6 +2206,72 @@ uint64_t Tr2PrimaryRenderContextAL::GetRenderedFrameNumber() const
 	}
 
 	return rendered > m_flushedFrame ? rendered : m_flushedFrame;
+}
+
+void Tr2PrimaryRenderContextAL::RefreshRenderedFrameCacheVulkan()
+{
+	const uint64_t rendered = GetRenderedFrameNumber();
+	const uint64_t beforeRecording = m_recordingFrame > 0 ? m_recordingFrame - 1 : 0;
+	m_renderedFrameCache = rendered < beforeRecording ? rendered : beforeRecording;
+}
+
+bool Tr2PrimaryRenderContextAL::WaitForFrameVulkan( uint64_t frame )
+{
+	if( frame <= m_renderedFrameCache )
+	{
+		return true;
+	}
+	if( frame >= m_recordingFrame )
+	{
+		return false;
+	}
+	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
+	{
+		if( m_frameData[i].submittedFrame != frame )
+		{
+			continue;
+		}
+		// A slot whose fence is not pending was either waited on and reset by BeginFrame, or
+		// its submit failed and the GPU never ran it. The fence is left signalled: BeginFrame
+		// waits on it again and resets it.
+		if( m_frameData[i].fencePending &&
+			vkWaitForFences( m_device, 1, &m_frameData[i].fence, VK_FALSE, FRAME_FENCE_TIMEOUT_NS ) != VK_SUCCESS )
+		{
+			return false;
+		}
+		RefreshRenderedFrameCacheVulkan();
+		return true;
+	}
+	// No frame slot holds it: the frame was begun and abandoned without a submit, or its slot
+	// has been reused, which BeginFrame does only after waiting on the slot's fence.
+	return true;
+}
+
+Tr2PrimaryRenderContextAL::RingSlotAtCapVulkan Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan( BufferRingKindVulkan kind, uint64_t slotFrame )
+{
+	if( !g_bufferRingNoOverwriteVulkan )
+	{
+		++m_bufferRingEvents[kind][BUFFER_RING_OVERWRITE];
+		return RingSlotAtCapVulkan::REUSE;
+	}
+	if( WaitForFrameVulkan( slotFrame ) )
+	{
+		++m_bufferRingEvents[kind][BUFFER_RING_WAIT];
+		return RingSlotAtCapVulkan::REUSE;
+	}
+	++m_bufferRingEvents[kind][BUFFER_RING_SPILL];
+	return RingSlotAtCapVulkan::SPILL;
+}
+
+void Tr2PrimaryRenderContextAL::ResetBufferRingEventCountsVulkan()
+{
+	for( auto& kind : m_bufferRingEvents )
+	{
+		for( auto& count : kind )
+		{
+			count = 0;
+		}
+	}
 }
 
 ALResult Tr2PrimaryRenderContextAL::BeginFrame()
@@ -2261,6 +2338,7 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 		vkResetFences( m_device, 1, &m_frameData[m_frameIndex].fence );
 		m_frameData[m_frameIndex].fencePending = false;
 	}
+	RefreshRenderedFrameCacheVulkan();
 
 	for( auto it = begin( m_frameData[m_frameIndex].pendingDestroys ); it != end( m_frameData[m_frameIndex].pendingDestroys ); ++it )
 	{
