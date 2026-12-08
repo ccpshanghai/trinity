@@ -1384,12 +1384,10 @@ void Tr2PrimaryRenderContextAL::Destroy()
 			m_frameData[i].imageAvailableSemaphore = VK_NULL_HANDLE;
 		}
 
-		for( auto it = begin( m_frameData[i].pendingDestroys ); it != end( m_frameData[i].pendingDestroys ); ++it )
-		{
-			( *it->destroyFunction )( m_device, it->object, nullptr );
-		}
-		m_frameData[i].pendingDestroys.clear();
+		RunPendingDestroysVulkan( m_frameData[i].pendingDestroys );
 	}
+	// After every pending range free, so the blocks go with nothing still pointing into them.
+	m_memoryBlocks.Destroy( m_device );
 
 	for( size_t i = 0; i < m_finishedRenderingSemaphores.size(); ++i )
 	{
@@ -2208,6 +2206,22 @@ uint64_t Tr2PrimaryRenderContextAL::GetRenderedFrameNumber() const
 	return rendered > m_flushedFrame ? rendered : m_flushedFrame;
 }
 
+void Tr2PrimaryRenderContextAL::RunPendingDestroysVulkan( std::vector<PendingDestroy>& pendingDestroys )
+{
+	for( const PendingDestroy& pending : pendingDestroys )
+	{
+		if( pending.destroyFunction )
+		{
+			( *pending.destroyFunction )( m_device, pending.object, nullptr );
+		}
+		else
+		{
+			m_memoryBlocks.Free( m_device, pending.range );
+		}
+	}
+	pendingDestroys.clear();
+}
+
 void Tr2PrimaryRenderContextAL::RefreshRenderedFrameCacheVulkan()
 {
 	const uint64_t rendered = GetRenderedFrameNumber();
@@ -2340,11 +2354,7 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 	}
 	RefreshRenderedFrameCacheVulkan();
 
-	for( auto it = begin( m_frameData[m_frameIndex].pendingDestroys ); it != end( m_frameData[m_frameIndex].pendingDestroys ); ++it )
-	{
-		( *it->destroyFunction )( m_device, it->object, nullptr );
-	}
-	m_frameData[m_frameIndex].pendingDestroys.clear();
+	RunPendingDestroysVulkan( m_frameData[m_frameIndex].pendingDestroys );
 
 
 	CR_RETURN_HR( Vk2Al( vkAcquireNextImageKHR( m_device, m_swapChain, UINT64_MAX, m_frameData[m_frameIndex].imageAvailableSemaphore, VK_NULL_HANDLE, &m_currentImage ) ) );

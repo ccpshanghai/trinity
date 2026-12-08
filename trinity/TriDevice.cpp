@@ -179,6 +179,8 @@ TRI_REGISTER_SETTING( "raytracingEnabled", g_raytracingEnabled );
 // The Vulkan AL's buffer-ring switches (Tr2PrimaryRenderContextVulkan.h), read at every lock.
 TRI_REGISTER_SETTING( "vulkanRenameSlotCap", g_bufferRingSlotCapVulkan );
 TRI_REGISTER_SETTING( "vulkanBufferRingNoOverwrite", g_bufferRingNoOverwriteVulkan );
+// The Vulkan AL's buffer memory switch (Tr2MemoryBlocksVulkan.h), read at every buffer creation.
+TRI_REGISTER_SETTING( "vulkanSubAllocation", g_subAllocationVulkan );
 #endif
 
 // NOTE: This is a global pointer to a ROT object, initialized by it
@@ -1130,6 +1132,16 @@ int32_t TriDevice::CheckBufferRingProbe()
 {
 	CCP_LOGERR( "CheckBufferRingProbe: Vulkan only" );
 	return -1;
+}
+
+std::map<std::string, uint64_t> TriDevice::GetVulkanMemoryStats()
+{
+	return {};
+}
+
+uint64_t TriDevice::GetVulkanMemoryStat( const std::string& )
+{
+	return 0;
 }
 #endif
 

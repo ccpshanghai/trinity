@@ -247,6 +247,22 @@ const Be::ClassInfo* TriDevice::ExposeToBlue()
 			":type locks: int\n"
 			":rtype: int -- the ring's slot count after the call; -1 on failure (logged) and on other backends" )
 		MAP_METHOD_AND_WRAP(
+			"GetVulkanMemoryStats",
+			GetVulkanMemoryStats,
+			"The Vulkan buffer memory the device holds now. blocks and blockBytes are the shared memory blocks;\n"
+			"subAllocations/subAllocatedBytes count buffers whose memory is a range of a block, dedicatedAllocations/\n"
+			"dedicatedBytes buffers with an allocation of their own (setting vulkanSubAllocation off when they were created).\n"
+			"The same four counts per usage are prefixed vertex, index, constant or other, e.g. vertexSubAllocations.\n"
+			"Buffers only: images and the device's upload memory are not counted. Empty on other backends.\n"
+			":rtype: dict[str, int]" )
+		MAP_METHOD_AND_WRAP(
+			"GetVulkanMemoryStat",
+			GetVulkanMemoryStat,
+			"One count of GetVulkanMemoryStats by its key, for callers that cannot take a dict; 0 for an unknown key.\n"
+			":param key: a key of GetVulkanMemoryStats, e.g. vertexSubAllocations\n"
+			":type key: str\n"
+			":rtype: int" )
+		MAP_METHOD_AND_WRAP(
 			"CheckBufferRingProbe",
 			CheckBufferRingProbe,
 			"Waits for the copies ProbeBufferRing recorded (a GPU flush) and ends the probe.\n"

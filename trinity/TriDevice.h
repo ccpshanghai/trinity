@@ -306,6 +306,20 @@ private:
 	// probe. -1 (logged) when nothing was probed or a readback failed.
 	int32_t CheckBufferRingProbe();
 
+	// The Vulkan buffer memory the device holds now (Tr2MemoryBlocksVulkan), by key:
+	// - blocks, blockBytes: the shared blocks and their size;
+	// - subAllocations, subAllocatedBytes: buffers whose memory is a range of a block;
+	// - dedicatedAllocations, dedicatedBytes: buffers with an allocation of their own (setting
+	//   vulkanSubAllocation off when they were created, or no block could be had);
+	// - the same four buffer counts per usage, prefixed vertex, index, constant or other, for
+	//   example vertexSubAllocations and constantDedicatedBytes.
+	// Buffers only: images and the device's own upload and scratch memory are not counted. Empty
+	// on backends other than Vulkan.
+	std::map<std::string, uint64_t> GetVulkanMemoryStats();
+	// One entry of GetVulkanMemoryStats by key, for callers that cannot take a dictionary; 0 for an
+	// unknown key.
+	uint64_t GetVulkanMemoryStat( const std::string& key );
+
 	static void LogAllLiveResources( Tr2ALMemoryTypes flags = AL_MEMORY_VIDEO | AL_MEMORY_MANAGED );
 
 	bool ShouldSkipFrame() const;

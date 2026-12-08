@@ -244,6 +244,39 @@ namespace TrinityALImpl
 		return hr;
 	}
 
+	ALResult CreatePooledBufferVulkan( VkBuffer& buffer, MemoryRangeVulkan& range, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags memoryProperty, MemoryUsageVulkan memoryUsage, Tr2PrimaryRenderContextAL& renderContext )
+	{
+		buffer = VK_NULL_HANDLE;
+		range = MemoryRangeVulkan();
+
+		VkBufferCreateInfo createInfo = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+		createInfo.size = size;
+		createInfo.usage = usage;
+		createInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		CR_RETURN_HR( Vk2Al( vkCreateBuffer( renderContext.m_device, &createInfo, nullptr, &buffer ) ) );
+
+		VkMemoryRequirements memoryRequirements;
+		vkGetBufferMemoryRequirements( renderContext.m_device, buffer, &memoryRequirements );
+
+		// The same DEVICE_ADDRESS rule as CreateBuffer; the pools keep such memory apart.
+		const VkMemoryAllocateFlags allocateFlags = ( usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT ) ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT : 0;
+		TrinityALImpl::Tr2MemoryBlocksVulkan& blocks = renderContext.GetMemoryBlocksVulkan();
+		ALResult hr = blocks.Allocate( renderContext, memoryRequirements, memoryProperty, allocateFlags, memoryUsage, range );
+		if( SUCCEEDED( hr ) )
+		{
+			hr = Vk2Al( vkBindBufferMemory( renderContext.m_device, buffer, range.memory, range.offset ) );
+		}
+		if( FAILED( hr ) )
+		{
+			// Never used by the GPU, so released at once.
+			vkDestroyBuffer( renderContext.m_device, buffer, nullptr );
+			blocks.Free( renderContext.m_device, range );
+			buffer = VK_NULL_HANDLE;
+			range = MemoryRangeVulkan();
+		}
+		return hr;
+	}
+
 	bool DrawLogEnabledVulkan()
 	{
 		static const bool enabled = []{

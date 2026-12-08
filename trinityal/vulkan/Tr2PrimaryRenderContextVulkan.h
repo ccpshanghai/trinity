@@ -12,6 +12,7 @@
 #include "../include/Tr2TextureAL.h"
 #include "../include/upscaling/Tr2UpscalingAL.h"
 #include "../Tr2AdapterStructures.h"
+#include "Tr2MemoryBlocksVulkan.h"
 
 // The most slots a constant-buffer or renaming vertex/index-buffer ring grows to; at the cap a
 // busy slot is waited for or spilled (Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan).
@@ -119,6 +120,29 @@ public:
 		{
 			this->DestroyLaterVulkan( *it, destroyFunction );
 		}
+	}
+
+	// Returns `range` to the block pools (or frees its dedicated memory) once this frame slot's
+	// fence has passed, in order with the DestroyLaterVulkan calls around it. An invalid range is
+	// ignored. Every buffer's range goes this way, so no range is reused while the GPU may read it.
+	void FreeMemoryRangeLaterVulkan( const TrinityALImpl::MemoryRangeVulkan& range )
+	{
+		if( !range.IsValid() )
+		{
+			return;
+		}
+		PendingDestroy pd = { VK_NULL_HANDLE, nullptr, range };
+		m_frameData[m_frameIndex].pendingDestroys.push_back( pd );
+	}
+
+	// The device's buffer memory pools (Tr2BufferALVulkan, Tr2ConstantBufferALVulkan).
+	TrinityALImpl::Tr2MemoryBlocksVulkan& GetMemoryBlocksVulkan()
+	{
+		return m_memoryBlocks;
+	}
+	const TrinityALImpl::Tr2MemoryBlocksVulkan& GetMemoryBlocksVulkan() const
+	{
+		return m_memoryBlocks;
 	}
 
 	VkBuffer GetZeroBufferVulkan() const;
@@ -280,11 +304,16 @@ private:
 
 	typedef void( VKAPI_CALL *DestroyFunction )( VkDevice, VkBuffer, const VkAllocationCallbacks* );
 
+	// A handle and its destroy function, or, with no destroy function, a memory range to free.
 	struct PendingDestroy
 	{
 		VkBuffer object;
 		DestroyFunction destroyFunction;
+		TrinityALImpl::MemoryRangeVulkan range;
 	};
+	void RunPendingDestroysVulkan( std::vector<PendingDestroy>& pendingDestroys );
+
+	TrinityALImpl::Tr2MemoryBlocksVulkan m_memoryBlocks;
 
 	struct FrameData 
 	{

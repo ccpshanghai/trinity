@@ -23,7 +23,6 @@ namespace TrinityALImpl
 
 	Tr2BufferAL::Tr2BufferAL()
 		:m_buffer( VK_NULL_HANDLE ),
-		m_memory( VK_NULL_HANDLE ),
 		m_bufferView( VK_NULL_HANDLE ),
 		m_owner( nullptr ),
 		m_mapped( nullptr ),
@@ -35,7 +34,8 @@ namespace TrinityALImpl
 		m_slot( 0 ),
 		m_slotStride( 0 ),
 		m_usage( 0 ),
-		m_memoryProperty( VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT )
+		m_memoryProperty( VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ),
+		m_memoryUsage( MemoryUsageVulkan::OTHER )
 	{
 
 	}
@@ -165,18 +165,17 @@ namespace TrinityALImpl
 			}
 		}
 
-		// CreateBuffer takes VkMemoryPropertyFlagBits, not VkMemoryPropertyFlags, so a
-		// combined mask needs the explicit conversion -- C++ will not convert an integer
-		// to an enumeration implicitly. Tr2ConstantBufferALVulkan.cpp does the same.
-		//
 		// HOST_COHERENT is requested alongside HOST_VISIBLE deliberately: it is what lets
 		// every write path below skip vkFlushMappedMemoryRanges, and flush ranges are the
 		// one thing here with a nonCoherentAtomSize alignment rule that a caller-supplied
 		// offset/size cannot be trusted to satisfy.
 		const bool isHostVisible = HasFlag( desc.cpuUsage, Tr2CpuUsage::READ ) || HasFlag( desc.cpuUsage, Tr2CpuUsage::WRITE );
-		const VkMemoryPropertyFlagBits memoryProperty = isHostVisible
-			? VkMemoryPropertyFlagBits( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT )
-			: VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+		const VkMemoryPropertyFlags memoryProperty = isHostVisible
+			? VkMemoryPropertyFlags( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT )
+			: VkMemoryPropertyFlags( VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT );
+		const MemoryUsageVulkan memoryUsage = HasFlag( desc.gpuUsage, Tr2GpuUsage::VERTEX_BUFFER ) ? MemoryUsageVulkan::VERTEX
+			: HasFlag( desc.gpuUsage, Tr2GpuUsage::INDEX_BUFFER ) ? MemoryUsageVulkan::INDEX
+			: MemoryUsageVulkan::OTHER;
 
 		// A synchronized, host-written buffer that is only ever a vertex or index buffer
 		// RENAMES on MapForWriting: the map takes a fresh slot of a small ring, the way
@@ -206,53 +205,30 @@ namespace TrinityALImpl
 		}
 
 		VkBuffer buffer = VK_NULL_HANDLE;
-		VkDeviceMemory memory = VK_NULL_HANDLE;
-		FORWARD_HR( CreateBuffer( buffer, memory, size_t( slotStride * slotCount ), usage, memoryProperty, renderContext ) );
+		MemoryRangeVulkan range;
+		FORWARD_HR( CreatePooledBufferVulkan( buffer, range, slotStride * slotCount, usage, memoryProperty, memoryUsage, renderContext ) );
 		ON_BLOCK_EXIT( [&] {
-			
 			if( buffer ) renderContext.DestroyLaterVulkan( buffer, &vkDestroyBuffer );
-			if( memory ) renderContext.DestroyLaterVulkan( memory, &vkFreeMemory );
+			renderContext.FreeMemoryRangeLaterVulkan( range );
 		} );
 
 		if( initialData )
 		{
 			if( isHostVisible )
 			{
-				// No flush: this allocation is HOST_COHERENT by construction above.
-				void* mapped = nullptr;
-				CR_RETURN_HR( Vk2Al( vkMapMemory( renderContext.m_device, memory, 0, size, 0, &mapped ) ) );
-				memcpy( mapped, initialData, size );
-				vkUnmapMemory( renderContext.m_device, memory );
+				// No flush: this memory is HOST_COHERENT by construction above.
+				memcpy( range.mapped, initialData, size );
 			}
 			else
 			{
+			// Staged through the frame's upload ring, which is HOST_COHERENT and stays mapped.
 			VkBuffer stagingBuffer = VK_NULL_HANDLE;
-			VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
-			FORWARD_HR( CreateBuffer( stagingBuffer, stagingMemory, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, renderContext ) );
-
-			ON_BLOCK_EXIT( [&] {
-				if( stagingBuffer ) renderContext.DestroyLaterVulkan( stagingBuffer, &vkDestroyBuffer );
-				if( stagingMemory ) renderContext.DestroyLaterVulkan( stagingMemory, &vkFreeMemory );
-			} );
-
-
-			void *mapped;
-			// VK_WHOLE_SIZE rather than size, so the mapping ends where the allocation ends.
-			// See the note on the identical flush in Update.
-			CR_RETURN_HR( Vk2Al( vkMapMemory( renderContext.m_device, stagingMemory, 0, VK_WHOLE_SIZE, 0, &mapped ) ) );
+			VkDeviceSize stagingOffset = 0;
+			void* mapped = nullptr;
+			FORWARD_HR( renderContext.AllocateUploadVulkan( size, stagingBuffer, stagingOffset, mapped ) );
 			memcpy( mapped, initialData, size );
 
-			VkMappedMemoryRange flushRange = {
-				VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
-				nullptr,
-				stagingMemory,
-				0,
-				VK_WHOLE_SIZE
-			};
-			vkFlushMappedMemoryRanges( renderContext.m_device, 1, &flushRange );
-			vkUnmapMemory( renderContext.m_device, stagingMemory );
-
-			VkBufferCopy copyInfo = { 0, 0, size };
+			VkBufferCopy copyInfo = { stagingOffset, 0, size };
 			// Transfer commands and pipeline barriers are illegal inside a render pass
 			// instance. Nothing had a render target bound before PushRenderTarget existed, so
 			// no pass was ever open here and this was unreachable; the moment it became
@@ -299,8 +275,8 @@ namespace TrinityALImpl
 
 		m_buffer = buffer;
 		buffer = VK_NULL_HANDLE;
-		m_memory = memory;
-		memory = VK_NULL_HANDLE;
+		m_range = range;
+		range = MemoryRangeVulkan();
 		m_bufferView = bufferView;
 		bufferView = VK_NULL_HANDLE;
 
@@ -308,6 +284,7 @@ namespace TrinityALImpl
 		m_desc = desc;
 		m_usage = usage;
 		m_memoryProperty = memoryProperty;
+		m_memoryUsage = memoryUsage;
 		m_renames = renames;
 		m_slotStride = slotStride;
 		m_slotCount = slotCount;
@@ -330,18 +307,12 @@ namespace TrinityALImpl
 	ALResult Tr2BufferAL::AllocateSlotsVulkan( uint32_t slotCount )
 	{
 		VkBuffer buffer = VK_NULL_HANDLE;
-		VkDeviceMemory memory = VK_NULL_HANDLE;
-		FORWARD_HR( CreateBuffer( buffer, memory, size_t( m_slotStride * slotCount ), m_usage, m_memoryProperty, *m_owner ) );
-		if( m_buffer )
-		{
-			m_owner->DestroyLaterVulkan( m_buffer, &vkDestroyBuffer );
-		}
-		if( m_memory )
-		{
-			m_owner->DestroyLaterVulkan( m_memory, &vkFreeMemory );
-		}
+		MemoryRangeVulkan range;
+		FORWARD_HR( CreatePooledBufferVulkan( buffer, range, m_slotStride * slotCount, m_usage, m_memoryProperty, m_memoryUsage, *m_owner ) );
+		m_owner->DestroyLaterVulkan( m_buffer, &vkDestroyBuffer );
+		m_owner->FreeMemoryRangeLaterVulkan( m_range );
 		m_buffer = buffer;
-		m_memory = memory;
+		m_range = range;
 		m_slotCount = slotCount;
 		m_slot = 0;
 		m_slotFrame.assign( slotCount, 0 );
@@ -352,14 +323,7 @@ namespace TrinityALImpl
 	{
 		if( m_buffer )
 		{
-			// Freeing implicitly unmaps, but m_mapped has to be cleared with it or a
-			// reused Tr2BufferAL would carry a stale "still mapped" into its next Create.
-			// A synchronized map that was never unmapped points into the frame's upload
-			// ring, which is not this buffer's to unmap; an in-place one is.
-			if( m_mapped && m_stagingBuffer == VK_NULL_HANDLE )
-			{
-				vkUnmapMemory( m_owner->m_device, m_memory );
-			}
+			// A reused Tr2BufferAL must not carry a stale "still mapped" into its next Create.
 			m_mapped = nullptr;
 			m_stagingBuffer = VK_NULL_HANDLE;
 			m_stagingOffset = 0;
@@ -381,8 +345,8 @@ namespace TrinityALImpl
 			m_owner->DestroyLaterVulkan( m_buffer, &vkDestroyBuffer );
 			m_buffer = VK_NULL_HANDLE;
 
-			m_owner->DestroyLaterVulkan( m_memory, &vkFreeMemory );
-			m_memory = VK_NULL_HANDLE;
+			m_owner->FreeMemoryRangeLaterVulkan( m_range );
+			m_range = MemoryRangeVulkan();
 
 			m_owner = nullptr;
 			m_desc = Tr2BufferDescriptionAL();
@@ -431,13 +395,10 @@ namespace TrinityALImpl
 	// all; only Tr2PrimaryRenderContextAL does. The memory belongs to the context that
 	// created the buffer regardless, which is why dx12 also routes through *m_owner.
 	//
-	// m_mapped, not IsValid(), is what guards the unmaps. The AL's own tests call
-	// UnmapForReading immediately after a MapForReading they expect to fail --
-	// Buffer.LockingNonReadableBufferForReadingFails and its writing twin -- and
-	// vkUnmapMemory on memory that is not currently mapped is undefined behaviour, not a
-	// tolerated no-op. Keying off IsValid() sent both of those straight into it, and in
-	// the reading case the allocation is DEVICE_LOCAL and was never mappable to begin
-	// with. m_mapped also rejects a second Map while one is outstanding.
+	// Host-visible memory stays mapped for the buffer's life (m_range.mapped), so a map
+	// hands out a pointer into it and an unmap only clears m_mapped. The AL's own tests call
+	// UnmapForReading right after a MapForReading they expect to fail, which is therefore a
+	// no-op. m_mapped also rejects a second Map while one is outstanding.
 	ALResult Tr2BufferAL::MapForReading( const void*& data, Tr2RenderContextAL& renderContext )
 	{
 		return MapForReading( data, 0, ByteSize( m_desc ), renderContext );
@@ -487,19 +448,17 @@ namespace TrinityALImpl
 		FORWARD_HR( m_owner->FlushAndSyncVulkan() );
 
 		// No vkInvalidateMappedMemoryRanges: the allocation is HOST_COHERENT.
-		void* mapped = nullptr;
-		CR_RETURN_HR( Vk2Al( vkMapMemory( m_owner->m_device, m_memory, offset, size, 0, &mapped ) ) );
-		m_mapped = mapped;
-		data = mapped;
+		if( !m_range.mapped )
+		{
+			return E_FAIL;
+		}
+		m_mapped = m_range.mapped + offset;
+		data = m_mapped;
 		return S_OK;
 	}
 	void Tr2BufferAL::UnmapForReading( Tr2RenderContextAL& renderContext )
 	{
-		if( m_mapped )
-		{
-			vkUnmapMemory( m_owner->m_device, m_memory );
-			m_mapped = nullptr;
-		}
+		m_mapped = nullptr;
 	}
 	// The engine's MapForWriting contract is D3D11's MAP_WRITE_DISCARD unless the buffer was
 	// created NON_SYNCRONIZED_WRITE: the caller writes the whole buffer and the GPU work
@@ -613,10 +572,12 @@ namespace TrinityALImpl
 		if( IsNonSynchronizedVulkan() )
 		{
 			// The caller promised to write only what nothing in flight is reading.
-			void* mapped = nullptr;
-			CR_RETURN_HR( Vk2Al( vkMapMemory( m_owner->m_device, m_memory, 0, VK_WHOLE_SIZE, 0, &mapped ) ) );
-			m_mapped = mapped;
-			data = mapped;
+			if( !m_range.mapped )
+			{
+				return E_FAIL;
+			}
+			m_mapped = m_range.mapped;
+			data = m_mapped;
 			return S_OK;
 		}
 
@@ -642,10 +603,12 @@ namespace TrinityALImpl
 			}
 			m_slot = next;
 			m_slotFrame[m_slot] = m_owner->GetRecordingFrameNumber();
-			void* mapped = nullptr;
-			CR_RETURN_HR( Vk2Al( vkMapMemory( m_owner->m_device, m_memory, GetOffsetVulkan(), ByteSize( m_desc ), 0, &mapped ) ) );
-			m_mapped = mapped;
-			data = mapped;
+			if( !m_range.mapped )
+			{
+				return E_FAIL;
+			}
+			m_mapped = m_range.mapped + GetOffsetVulkan();
+			data = m_mapped;
 			return S_OK;
 		}
 
@@ -674,7 +637,6 @@ namespace TrinityALImpl
 			// No vkFlushMappedMemoryRanges: the allocation is HOST_COHERENT. Flushing a
 			// caller-shaped range here would also have to satisfy nonCoherentAtomSize, which
 			// an arbitrary offset/size does not.
-			vkUnmapMemory( m_owner->m_device, m_memory );
 			m_mapped = nullptr;
 			return;
 		}
@@ -714,10 +676,11 @@ namespace TrinityALImpl
 		const bool hostVisible = HasFlag( m_desc.cpuUsage, Tr2CpuUsage::READ ) || HasFlag( m_desc.cpuUsage, Tr2CpuUsage::WRITE );
 		if( hostVisible && IsNonSynchronizedVulkan() )
 		{
-			void* mapped = nullptr;
-			CR_RETURN_HR( Vk2Al( vkMapMemory( m_owner->m_device, m_memory, offset, size, 0, &mapped ) ) );
-			memcpy( mapped, data, size );
-			vkUnmapMemory( m_owner->m_device, m_memory );
+			if( !m_range.mapped )
+			{
+				return E_FAIL;
+			}
+			memcpy( m_range.mapped + offset, data, size );
 			return S_OK;
 		}
 

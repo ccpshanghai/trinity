@@ -282,6 +282,56 @@ int32_t TriDevice::ProbeBufferRing( const std::string& kind, uint32_t locks )
 	return int32_t( slots );
 }
 
+std::map<std::string, uint64_t> TriDevice::GetVulkanMemoryStats()
+{
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+	using TrinityALImpl::MemoryStatsVulkan;
+	using TrinityALImpl::MemoryUsageVulkan;
+	const MemoryStatsVulkan stats = renderContext.GetMemoryBlocksVulkan().GetStats();
+	static const char* const USAGE_NAMES[] = { "vertex", "index", "constant", "other" };
+	static_assert( sizeof( USAGE_NAMES ) / sizeof( USAGE_NAMES[0] ) == size_t( MemoryUsageVulkan::COUNT ), "a name per usage" );
+
+	std::map<std::string, uint64_t> result;
+	result["blocks"] = stats.blocks;
+	result["blockBytes"] = stats.blockBytes;
+	const struct
+	{
+		MemoryStatsVulkan::Kind kind;
+		const char* allocations;
+		const char* bytes;
+	} kinds[] = {
+		{ MemoryStatsVulkan::SUB_ALLOCATED, "SubAllocations", "SubAllocatedBytes" },
+		{ MemoryStatsVulkan::DEDICATED, "DedicatedAllocations", "DedicatedBytes" },
+	};
+	for( const auto& kind : kinds )
+	{
+		uint64_t allocations = 0;
+		uint64_t bytes = 0;
+		for( size_t usage = 0; usage < size_t( MemoryUsageVulkan::COUNT ); ++usage )
+		{
+			result[std::string( USAGE_NAMES[usage] ) + kind.allocations] = stats.allocations[kind.kind][usage];
+			result[std::string( USAGE_NAMES[usage] ) + kind.bytes] = stats.bytes[kind.kind][usage];
+			allocations += stats.allocations[kind.kind][usage];
+			bytes += stats.bytes[kind.kind][usage];
+		}
+		// "SubAllocations" -> "subAllocations": the totals carry no usage prefix.
+		std::string allocationsKey = kind.allocations;
+		std::string bytesKey = kind.bytes;
+		allocationsKey[0] = char( tolower( allocationsKey[0] ) );
+		bytesKey[0] = char( tolower( bytesKey[0] ) );
+		result[allocationsKey] = allocations;
+		result[bytesKey] = bytes;
+	}
+	return result;
+}
+
+uint64_t TriDevice::GetVulkanMemoryStat( const std::string& key )
+{
+	const auto stats = GetVulkanMemoryStats();
+	const auto found = stats.find( key );
+	return found == stats.end() ? 0 : found->second;
+}
+
 int32_t TriDevice::CheckBufferRingProbe()
 {
 	USE_MAIN_THREAD_RENDER_CONTEXT();

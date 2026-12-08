@@ -15,7 +15,6 @@ namespace TrinityALImpl
 
 	Tr2ConstantBufferAL::Tr2ConstantBufferAL()
 		:m_buffer( VK_NULL_HANDLE ),
-		m_memory( VK_NULL_HANDLE ),
 		m_owner( nullptr ),
 		m_size( 0 ),
 		m_stride( 0 ),
@@ -72,13 +71,9 @@ namespace TrinityALImpl
 		if( initialData )
 		{
 			// No flush: the memory is HOST_VISIBLE | HOST_COHERENT, so the write is already
-			// visible to the device. The flush that used to be here was illegal as well --
-			// see the note in Unlock. Slot 0, and it is marked as this frame's so that a Lock
-			// in the same frame does not hand the slot straight back out.
-			void* mapped;
-			CR_RETURN_HR( Vk2Al( vkMapMemory( renderContext.m_device, m_memory, 0, size, 0, &mapped ) ) );
-			memcpy( mapped, initialData, size );
-			vkUnmapMemory( renderContext.m_device, m_memory );
+			// visible to the device (see the note in Unlock). Slot 0, and it is marked as this
+			// frame's so that a Lock in the same frame does not hand the slot straight back out.
+			memcpy( m_range.mapped, initialData, size );
 			m_slotFrame[0] = renderContext.GetRecordingFrameNumber();
 		}
 
@@ -88,25 +83,19 @@ namespace TrinityALImpl
 	ALResult Tr2ConstantBufferAL::AllocateSlotsVulkan( uint32_t slotCount )
 	{
 		VkBuffer buffer = VK_NULL_HANDLE;
-		VkDeviceMemory memory = VK_NULL_HANDLE;
+		MemoryRangeVulkan range;
 		// TRANSFER_SRC: a slot can be copied out, so TriDevice.ProbeBufferRing can check on the
 		// GPU what each slot held when a command recorded after its Lock read it.
-		FORWARD_HR( TrinityALImpl::CreateBuffer( buffer, memory, VkDeviceSize( m_stride ) * slotCount, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-			VkMemoryPropertyFlagBits( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ), *m_owner ) );
+		FORWARD_HR( CreatePooledBufferVulkan( buffer, range, VkDeviceSize( m_stride ) * slotCount, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, MemoryUsageVulkan::CONSTANT, *m_owner ) );
 
 		// The old allocation may still be read by a frame in flight; DestroyLater holds it
 		// until that frame's fence says otherwise. Any descriptor that named it keeps
 		// working for as long as the command buffer that bound it can run.
-		if( m_buffer )
-		{
-			m_owner->DestroyLaterVulkan( m_buffer, &vkDestroyBuffer );
-		}
-		if( m_memory )
-		{
-			m_owner->DestroyLaterVulkan( m_memory, &vkFreeMemory );
-		}
+		m_owner->DestroyLaterVulkan( m_buffer, &vkDestroyBuffer );
+		m_owner->FreeMemoryRangeLaterVulkan( m_range );
 		m_buffer = buffer;
-		m_memory = memory;
+		m_range = range;
 		m_slotCount = slotCount;
 		m_slot = 0;
 		m_slotFrame.assign( slotCount, 0 );
@@ -154,7 +143,8 @@ namespace TrinityALImpl
 			m_slot = next;
 		}
 		m_slotFrame[m_slot] = m_owner->GetRecordingFrameNumber();
-		return Vk2Al( vkMapMemory( m_owner->m_device, m_memory, GetOffsetVulkan(), m_size, 0, data ) );
+		*data = m_range.mapped + GetOffsetVulkan();
+		return S_OK;
 	}
 
 	ALResult Tr2ConstantBufferAL::Unlock( Tr2RenderContextAL& renderContext )
@@ -171,8 +161,8 @@ namespace TrinityALImpl
 		// VUID-VkMappedMemoryRange-size-01389 requires that end to be either a multiple of
 		// nonCoherentAtomSize or the end of the memory object. vkGetBufferMemoryRequirements
 		// rounds the allocation up -- a 16-byte uniform buffer gets 64 bytes here -- so a
-		// mapping of [0, size) ends inside the allocation and satisfies neither.
-		vkUnmapMemory( m_owner->m_device, m_memory );
+		// mapping of [0, size) ends inside the allocation and satisfies neither. The memory stays
+		// mapped for the buffer's life, so there is nothing to unmap either.
 		return S_OK;
 	}
 
@@ -183,10 +173,7 @@ namespace TrinityALImpl
 			return E_INVALIDCALL;
 		}
 		size = std::min( size, m_size );
-		void* mapped = nullptr;
-		CR_RETURN_HR( Vk2Al( vkMapMemory( m_owner->m_device, m_memory, GetOffsetVulkan(), size, 0, &mapped ) ) );
-		memcpy( data, mapped, size );
-		vkUnmapMemory( m_owner->m_device, m_memory );
+		memcpy( data, m_range.mapped + GetOffsetVulkan(), size );
 		return S_OK;
 	}
 
@@ -202,8 +189,8 @@ namespace TrinityALImpl
 			m_owner->DestroyLaterVulkan( m_buffer, &vkDestroyBuffer );
 			m_buffer = VK_NULL_HANDLE;
 
-			m_owner->DestroyLaterVulkan( m_memory, &vkFreeMemory );
-			m_memory = VK_NULL_HANDLE;
+			m_owner->FreeMemoryRangeLaterVulkan( m_range );
+			m_range = MemoryRangeVulkan();
 
 			m_owner = nullptr;
 			m_size = 0;

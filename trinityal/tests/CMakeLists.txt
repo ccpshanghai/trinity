@@ -157,6 +157,14 @@ set(_SHADERS_VULKAN
 
 set(GENERATED_SOURCES_DIR ${CMAKE_CURRENT_BINARY_DIR}/GeneratedSources)
 
+# The interpreter that runs bin2h.cmd. Linux distributions ship python3 and often no python.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(TRINITYAL_TEST_PYTHON ${Python3_EXECUTABLE})
+else()
+    set(TRINITYAL_TEST_PYTHON python)
+endif()
+
 find_package(GTest CONFIG REQUIRED)
 
 function(set_shared_trinityaltest_properties target)
@@ -253,7 +261,7 @@ function(ccp_add_vulkan_test_shaders target)
                     -fvk-s-shift ${_VK_S_SHIFT} 1
                     -fvk-u-shift ${_VK_U_SHIFT} 1
                     -Fo ${GENERATED_SOURCES_DIR}/${shaderSource}.bin ${CMAKE_CURRENT_SOURCE_DIR}/${shaderSource}
-            COMMAND python ${CMAKE_CURRENT_SOURCE_DIR}/bin2h.cmd ${GENERATED_SOURCES_DIR}/${shaderSource}.bin ${GENERATED_SOURCES_DIR}/${shaderOutput}
+            COMMAND ${TRINITYAL_TEST_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/bin2h.cmd ${GENERATED_SOURCES_DIR}/${shaderSource}.bin ${GENERATED_SOURCES_DIR}/${shaderOutput}
             MAIN_DEPENDENCY ${shaderSource}
         )
     endforeach()
@@ -295,7 +303,7 @@ if(WIN32)
                 OUTPUT ${GENERATED_SOURCES_DIR}/${shaderOutput}
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED_SOURCES_DIR}/Shaders.metal
                 COMMAND ${FXC_TOOL} /nologo ${SHADER_TARGET} /Fo ${GENERATED_SOURCES_DIR}/${shaderSource}.bin ${CMAKE_CURRENT_SOURCE_DIR}/${shaderSource} 
-                COMMAND python ${CMAKE_CURRENT_SOURCE_DIR}/bin2h.cmd ${GENERATED_SOURCES_DIR}/${shaderSource}.bin ${GENERATED_SOURCES_DIR}/${shaderOutput}
+                COMMAND ${TRINITYAL_TEST_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/bin2h.cmd ${GENERATED_SOURCES_DIR}/${shaderSource}.bin ${GENERATED_SOURCES_DIR}/${shaderOutput}
                 MAIN_DEPENDENCY ${shaderSource}
             )
         endforeach()
@@ -345,7 +353,7 @@ if(WIN32)
                 OUTPUT ${GENERATED_SOURCES_DIR}/${shaderOutput}
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED_SOURCES_DIR}/Shaders.metal
                 COMMAND ${FXC} /nologo ${SHADER_TARGET} /Fo ${GENERATED_SOURCES_DIR}/${shaderSource}.bin ${CMAKE_CURRENT_SOURCE_DIR}/${shaderSource} 
-                COMMAND python ${CMAKE_CURRENT_SOURCE_DIR}/bin2h.cmd ${GENERATED_SOURCES_DIR}/${shaderSource}.bin ${GENERATED_SOURCES_DIR}/${shaderOutput}
+                COMMAND ${TRINITYAL_TEST_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/bin2h.cmd ${GENERATED_SOURCES_DIR}/${shaderSource}.bin ${GENERATED_SOURCES_DIR}/${shaderOutput}
                 MAIN_DEPENDENCY ${shaderSource}
             )
         endforeach()
@@ -435,6 +443,25 @@ elseif(ANDROID)
             NO_DEFAULT_PATH REQUIRED)
         ccp_add_vulkan_test_shaders(TrinityALTest_vulkan)
     endif()
+
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(BUILD_VULKAN)
+        # Desktop Wayland. Built, not run: the window files give it the stub window
+        # (RenderWindow_Stub.cpp), which has no surface a device could present to. Building it
+        # proves that a program linking only TrinityAL_vulkan resolves everything the backend
+        # uses, VMA included.
+        list(FILTER _SOURCES EXCLUDE REGEX "_Win32\\.cpp$|\\.mm$")
+        ccp_add_executable(TrinityALTest_vulkan ${_SOURCES})
+        target_link_libraries(TrinityALTest_vulkan PRIVATE TrinityAL_vulkan)
+        target_compile_definitions(TrinityALTest_vulkan PRIVATE TRINITY_PLATFORM=TRINITY_VULKAN)
+        set_shared_trinityaltest_properties(TrinityALTest_vulkan)
+
+        # dxc is a host tool, as on Android.
+        find_program(DIRECTX_DXC_TOOL dxc
+            PATHS "${VCPKG_INSTALLED_DIR}/${VCPKG_HOST_TRIPLET}/tools/directx-dxc"
+            NO_DEFAULT_PATH REQUIRED)
+        ccp_add_vulkan_test_shaders(TrinityALTest_vulkan)
+    endif()
 endif()
 
 if(APPLE)
@@ -492,7 +519,7 @@ if(APPLE)
                         -I ${CMAKE_CURRENT_SOURCE_DIR}/Shaders.metal
                         ${CMAKE_CURRENT_SOURCE_DIR}/${shaderSource}
                         -o ${GENERATED_SOURCES_DIR}/${shaderSource}.bin
-                COMMAND python ${CMAKE_CURRENT_SOURCE_DIR}/bin2h.cmd ${GENERATED_SOURCES_DIR}/${shaderSource}.bin ${GENERATED_SOURCES_DIR}/${shaderOutput}
+                COMMAND ${TRINITYAL_TEST_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/bin2h.cmd ${GENERATED_SOURCES_DIR}/${shaderSource}.bin ${GENERATED_SOURCES_DIR}/${shaderOutput}
                 MAIN_DEPENDENCY ${shaderSource}
             )
         endforeach()
