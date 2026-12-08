@@ -109,7 +109,8 @@ public:
 
 	static TriPoolAllocator* GetPoolAllocator();
 
-	// query if currently set shadermodel supports certain features
+	// True when rendering at low quality: with the low shader model, or with the setting
+	// forceLowQuality on.
 	static bool IsLowQuality();
 
 	// True while a render driver draws in the render context's prepare-only mode, which creates

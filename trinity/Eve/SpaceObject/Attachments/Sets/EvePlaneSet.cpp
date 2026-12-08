@@ -227,6 +227,7 @@ void EvePlaneSet::AddToQuadRenderer( Tr2QuadRenderer& quadRenderer, const Matrix
 	}
 
 	quadRenderer.AddQuads( m_effectHash, m_items.data(), m_items.size() );
+	EveAttachmentStats::AddQuads( EveAttachmentKind::PLANE, m_items.size() );
 }
 
 // --------------------------------------------------------------------------------------
@@ -543,6 +544,12 @@ void EvePlaneSet::RegisterComponents()
 
 void EvePlaneSet::GetLights( Tr2LightManager& lightManager ) const
 {
+	if( m_sizeCulled )
+	{
+		return;
+	}
+	EveAttachmentStats::AddLights( EveAttachmentKind::PLANE, m_lights.size() );
+
 	LightFeatures features = LightFeatures();
 
 	features.parentBrightness = m_activationStrength;

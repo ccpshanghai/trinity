@@ -83,6 +83,14 @@ public:
 	virtual void GetBatches( ITriRenderBatchAccumulator * accumulator, TriBatchType batchType, const Tr2PerObjectData* perObjectData, Tr2RenderReason reason = Tr2RenderReason::TR2RENDERREASON_NORMAL );
 	virtual void GetDebugOptions( Tr2DebugRendererOptions & options );
 	virtual void RenderDebugInfo( ITr2DebugRenderer2 & renderer, const Matrix& parentTransform, const Float4x3* bones, size_t boneCount );
+	EveAttachmentKind GetAttachmentKind() const override
+	{
+		return EveAttachmentKind::PLANE;
+	}
+	void SetSizeCulled( bool culled ) override
+	{
+		m_sizeCulled = culled;
+	}
 
 	void AddLightFromSOF( const EvePlaneLight& light );
 
@@ -171,6 +179,9 @@ private:
 	// this shader renders or picks them all
 	Tr2EffectPtr m_effect;
 	std::vector<EvePlaneLight> m_lights;
+
+	// Set by the owner's visibility update; read by GetLights, which runs later in the frame.
+	bool m_sizeCulled = false;
 
 	TriTextureParameterPtr m_imageMapParameter;
 	TriTextureParameterPtr m_layerMap1Parameter;

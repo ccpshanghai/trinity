@@ -1647,15 +1647,18 @@ void EveSpaceObject2::UpdateVisibility( const EveUpdateContext& updateContext, c
 			p->UpdateVisibility( updateContext, m_worldTransform );
 		}
 	}
+	float attachmentOwnerDiameter = -1.f;
 	if( GetBoundingSphere( bounds, EVE_BOUNDS_WITH_CHILDREN ) )
 	{
 		m_isInFrustum = frustum.IsSphereVisible( &bounds );
 		m_estimatedPixelDiameterWithChildren = frustum.GetPixelSizeAccrossEst( &bounds );
+		attachmentOwnerDiameter = m_estimatedPixelDiameterWithChildren;
 		if( m_isInFrustum && m_estimatedPixelDiameterWithChildren >= updateContext.GetVisibilityThreshold() )
 		{
 			m_isVisible = true;
 		}
 	}
+	m_sizeCulledAttachmentKinds = UpdateAttachmentSizeCulling( m_attachments, updateContext, attachmentOwnerDiameter );
 
 	if( m_isVisible )
 	{
@@ -2259,6 +2262,10 @@ void EveSpaceObject2::AddQuadsToQuadRenderer( const TriFrustum& frustum, Tr2Quad
 
 	for( auto it = begin( m_attachments ); it != end( m_attachments ); ++it )
 	{
+		if( m_sizeCulledAttachmentKinds & EveAttachmentKindBit( ( *it )->GetAttachmentKind() ) )
+		{
+			continue;
+		}
 		( *it )->AddToQuadRenderer( quadRenderer, m_worldTransform, m_spaceObjectShipData.y, m_spaceObjectShipData.x, bones, boneCount );
 	}
 	auto displayChildren = DisplayChildren();

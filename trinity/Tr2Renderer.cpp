@@ -1272,10 +1272,15 @@ bool Tr2Renderer::IsTextureToResize( const char* filename )
 	return true;
 }
 
+// Low-quality rendering without the low shader model: objects marked hideOnLowQuality hide, scene
+// static particles and damage debris stay off, and the shaders stay as they are. Quality presets
+// (trinity.ApplyQualityPreset) set it for small screens.
+bool g_forceLowQuality = false;
+TRI_REGISTER_SETTING( "forceLowQuality", g_forceLowQuality );
+
 bool Tr2Renderer::IsLowQuality( void )
 {
-	// is this low quality rendering? Decide here
-	return ( GetShaderModel() <= TR2SM_3_0_LO );
+	return g_forceLowQuality || GetShaderModel() <= TR2SM_3_0_LO;
 }
 
 unsigned int Tr2Renderer::GetPerFrameVSStartRegister()
