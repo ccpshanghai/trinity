@@ -538,6 +538,8 @@ set(_SOURCES
     Eve/SpaceObject/Children/EveChildExplosion.cpp
     Eve/SpaceObject/Children/EveChildExplosion.h
     Eve/SpaceObject/Children/EveChildExplosion_Blue.cpp
+    Eve/SpaceObject/Children/EveExplosionInstancePool.cpp
+    Eve/SpaceObject/Children/EveExplosionInstancePool.h
     Eve/SpaceObject/Children/EveChildInheritProperties.cpp
     Eve/SpaceObject/Children/EveChildInheritProperties.h
     Eve/SpaceObject/Children/EveChildInheritProperties_Blue.cpp

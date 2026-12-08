@@ -100,6 +100,9 @@ public:
 
 	EXPOSE_TO_BLUE();
 
+	// Puts the value and the key search position back to where a fresh copy starts.
+	void ResetForReuse();
+
 	virtual void UpdateValue( double time );
 	virtual float Update( Be::Time time );
 	virtual float Update( double time );

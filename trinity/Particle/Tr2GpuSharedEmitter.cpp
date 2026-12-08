@@ -54,6 +54,12 @@ void Tr2GpuSharedEmitter::Enable( bool enable )
 	}
 }
 
+void Tr2GpuSharedEmitter::ResetForReuse()
+{
+	m_previousTime = Be::Time( -1 );
+	m_carryOver = 0;
+}
+
 uintptr_t Tr2GpuSharedEmitter::GetHash( const Tr2GpuParticleSystem::EmitterParams& params ) const
 {
 	return CcpHashFNV1( &params, sizeof( params ) );

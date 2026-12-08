@@ -32,6 +32,8 @@ public:
 	virtual bool OnModified( Be::Var * value );
 
 	void Enable( bool enable );
+	// Puts the emission timing and the spawn remainder back to where a fresh copy starts.
+	void ResetForReuse();
 
 	virtual void Update( const UpdateArguments& arguments );
 	virtual void SpawnParticles( const UpdateArguments& arguments,

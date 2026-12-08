@@ -128,7 +128,7 @@ const Be::ClassInfo* EveChildExplosion::ExposeToBlue()
 		MAP_METHOD_AND_WRAP(
 			"Stop",
 			Stop,
-			"Stops effect playback.\n"
+			"Stops effect playback; the playing instances go back to the pool of templateKey.\n"
 			":jessica-favorite:\n"
 			":jessica-icon: timeline/stop.png" )
 		MAP_METHOD_AND_WRAP(
@@ -150,6 +150,48 @@ const Be::ClassInfo* EveChildExplosion::ExposeToBlue()
 			SetGlobalExplosionOffset,
 			"Sets the global explosion offset.\n"
 			":param offset: Vector3 that to be used as the global explosion offset should be in local coordinates" )
+
+		MAP_ATTRIBUTE(
+			"templateKey",
+			m_templateKey,
+			"Key of the process-wide pool of finished instances this explosion reuses and fills, usually its resource path.\n"
+			"Explosions with the same key must be copies of one template. Empty (the default) gives the explosion a pool of its own.",
+			Be::READWRITE )
+		MAP_METHOD_AND_WRAP(
+			"Prime",
+			Prime,
+			"Fills the pool of templateKey with fresh copies until each local and global template has min(count, setting\n"
+			"explosionPoolSize) free instances. Does nothing with explosionPoolSize 0.\n"
+			":param count: free instances wanted per template\n"
+			":type count: int\n"
+			":rtype: int -- the free instances of templateKey afterwards" )
+		MAP_METHOD_AND_WRAP(
+			"GetPooledInstances",
+			GetPooledInstances,
+			"The free instances in the pool of templateKey, each in its template's state.\n"
+			":rtype: list" )
+		MAP_METHOD_AND_WRAP( "ClearPool", ClearPool, "Drops the free instances of templateKey." )
+		MAP_METHOD_AND_WRAP( "ClearAllPools", ClearAllPools, "Drops the free instances of every templateKey." )
+		MAP_METHOD_AND_WRAP(
+			"GetPoolStats",
+			GetPoolStats,
+			"Instance counts over all explosions since process start or ResetPoolStats: copied (copies of a template), reused\n"
+			"(taken from a pool), returned (finished and pooled) and discarded (finished or pooled and dropped).\n"
+			":rtype: dict[str, int]" )
+		MAP_METHOD_AND_WRAP(
+			"GetPoolStat",
+			GetPoolStat,
+			"One count of GetPoolStats by name, for callers that cannot take a dict; 0 for an unknown name.\n"
+			":param name: copied, reused, returned or discarded\n"
+			":type name: str\n"
+			":rtype: int" )
+		MAP_METHOD_AND_WRAP( "ResetPoolStats", ResetPoolStats, "Sets every count of GetPoolStats to 0." )
+		MAP_METHOD_AND_WRAP(
+			"GetSharedEffects",
+			GetSharedEffects,
+			"The template effects that instances share instead of copying (with setting explosionShareEffects): those\n"
+			"with only plain value and texture parameters, held only by mesh areas and quads, in a template without controllers.\n"
+			":rtype: list" )
 
 		MAP_PROPERTY_READONLY( "partTag", GetPartTag, "Part tag for multi-part space objects" )
 		MAP_METHOD_AND_WRAP( "GetParent", GetParent, "Returns the parent space object child in the hierarchy" )

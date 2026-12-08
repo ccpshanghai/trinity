@@ -56,6 +56,8 @@ public:
 	void Rebind();
 
 	void ResetEmittedParticleCount();
+	// Puts the emission timing, the rate remainder and the emitted count back to where a fresh copy starts.
+	void ResetForReuse();
 	uint32_t GetEmittedParticleCount() const;
 
 private:

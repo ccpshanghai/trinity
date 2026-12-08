@@ -8,6 +8,8 @@
 
 #include <ITriFunction.h>
 #include <ITriCurveLength.h>
+#include "Tr2CurveScalar.h"
+#include "Tr2CurveQuaternion.h"
 
 Tr2CurveSetRange::Tr2CurveSetRange( IRoot* ) :
 	m_startTime( 0 ),
@@ -226,6 +228,39 @@ void TriCurveSet::PlayFrom( double time )
 	}
 
 	m_callback.Destroy();
+}
+
+void TriCurveSet::ResetForReuse()
+{
+	ResetTimeRange();
+	m_stopOnNextFrame = false;
+	m_callback.Destroy();
+	for( auto it = m_curves.begin(); it != m_curves.end(); ++it )
+	{
+		if( Tr2CurveScalarPtr scalar = BlueCastPtr( *it ) )
+		{
+			scalar->ResetForReuse();
+		}
+		else if( Tr2CurveQuaternionPtr quaternion = BlueCastPtr( *it ) )
+		{
+			quaternion->ResetForReuse();
+		}
+	}
+	if( m_playOnLoad )
+	{
+		PlayFrom( 0.0 );
+		return;
+	}
+	// A copy that does not play on load keeps the constructor's times until it is played.
+	m_isPlaying = false;
+	m_startTime = 0.0;
+	m_lastTime = 0.0;
+	m_endTime = 0.0;
+	m_scaledTime = 0.0;
+	for( auto it = m_curves.begin(); it != m_curves.end(); ++it )
+	{
+		( *it )->Reset();
+	}
 }
 
 void TriCurveSet::Stop()
