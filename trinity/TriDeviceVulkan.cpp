@@ -14,6 +14,8 @@ using namespace Tr2RenderContextEnum;
 
 CCP_STATS_DECLARED_ELSEWHERE( presentTime );
 
+extern bool g_upscalingRequestChecks;
+
 
 // This is the frame pump, and despite living in a per-platform translation unit there is
 // nothing Vulkan-specific in it -- every call below is declared unconditionally in
@@ -36,9 +38,16 @@ void TriDevice::HandleRenderTick( Be::Time realTime, Be::Time simTime )
 		return;
 	}
 
+	// A request the render context already runs needs no build; rebuilding it would only replace
+	// the technique and drop every context's history.
+	if( m_upscalingChanged && g_upscalingRequestChecks && m_upscalingRequest == GetAppliedUpscaling() )
+	{
+		m_upscalingChanged = false;
+	}
+
 	if( m_upscalingChanged )
 	{
-		CCP_LOGNOTICE( "Resetting device - Upscaler changed" );
+		const UpscalingState applied = GetAppliedUpscaling();
 		// The frame being recorded may still bind the old technique's images and the
 		// render targets the reset destroys, inside an open render pass. Ending that
 		// command buffer after the reset is VUID-vkEndCommandBuffer-commandBuffer-00059 and
@@ -49,6 +58,14 @@ void TriDevice::HandleRenderTick( Be::Time realTime, Be::Time simTime )
 			CR_RETURN( renderContext.FlushAndSyncVulkan() );
 		}
 		CreateUpscalingTechnique( mAdapter );
+		// A refused build leaves what ran before, and resetting for it would repeat at every
+		// request of the same technique.
+		if( g_upscalingRequestChecks && GetAppliedUpscaling() == applied )
+		{
+			CCP_LOGNOTICE( "Upscaler unchanged (%s); no device reset", Tr2UpscalingAL::GetTechniqueName( applied.technique ) );
+			return;
+		}
+		CCP_LOGNOTICE( "Resetting device - Upscaler changed" );
 		ResetDevice();
 		return;
 	}

@@ -236,11 +236,47 @@ private:
 
 	void HandleRenderTick( Be::Time realTime, Be::Time simTime );
 
+	// The technique, setting and frame generation flag of an upscaling request or of what the
+	// render context applied.
+	struct UpscalingState
+	{
+		Tr2UpscalingAL::Technique technique = Tr2UpscalingAL::Technique::NONE;
+		Tr2UpscalingAL::Setting setting = Tr2UpscalingAL::Setting::NATIVE;
+		bool frameGeneration = false;
+
+		bool operator==( const UpscalingState& other ) const
+		{
+			return technique == other.technique && setting == other.setting && frameGeneration == other.frameGeneration;
+		}
+		bool operator!=( const UpscalingState& other ) const
+		{
+			return !( *this == other );
+		}
+	};
+
 	void UpdateAvailableUpscalingTechniques();
+	// Hands the requested state to the render context, which builds it at once on a live device and
+	// at device creation otherwise, and reads back what it applied.
 	void CreateUpscalingTechnique( uint32_t adapter );
 	// Copies the technique, setting and frame generation flag the render context applied.
 	void ReadUpscalingSetup();
+	UpscalingState GetAppliedUpscaling() const;
+	// Requests an upscaler; the render tick applies it. With the setting upscalingRequestChecks on
+	// (the default):
+	// - once the supported techniques are known, a technique they do not list (other than NONE)
+	//   is refused and logged, and the current upscaler keeps running;
+	// - the setting and frame generation are sanitised for the technique as the render context would;
+	// - a request equal to the last one does nothing.
+	// Off, every request differing from the applied state is passed on, as the render context's
+	// refusals read back as NONE.
 	void SetUpscaling( Tr2UpscalingAL::Technique technique, Tr2UpscalingAL::Setting setting, bool frameGeneration );
+	// The request sanitised for the supported techniques; false when they are known and do not list
+	// the technique. Before they are known the request comes back as it is.
+	bool SanitiseUpscalingRequest( UpscalingState& request ) const;
+	// At device creation, after the supported techniques are listed: a kept request the device
+	// cannot run is dropped (logged), otherwise it is sanitised, and the next tick applies a
+	// difference.
+	void ValidateUpscalingRequest();
 
 	uint32_t CreateUpscalingContext( uint32_t displayWidth, uint32_t displayHeight, Tr2RenderContextEnum::PixelFormat sourceFormat, Tr2RenderContextEnum::DepthStencilFormat depthFormat, bool allowFramegen, Be::Optional<uint32_t> existingContext );
 	void DeleteUpscalingContext( uint32_t contextID );
@@ -381,10 +417,20 @@ private:
 
 	bool mDeviceLost;
 
+	// A request is waiting for the render tick.
 	bool m_upscalingChanged;
+	// What the render context applied (the Blue attributes upscalingTechnique, upscalingSetting
+	// and frameGeneration).
 	Tr2UpscalingAL::Technique m_upscalingTechnique;
 	Tr2UpscalingAL::Setting m_upscalingSetting;
 	bool m_upscalingWithFrameGeneration;
+	// The last request SetUpscaling accepted, sanitised; what the next build asks for.
+	UpscalingState m_upscalingRequest;
+	// m_supportedUpscalingTechniques was listed for a live device (or for the FSR1-only setting),
+	// so an empty list means that nothing is supported.
+	bool m_supportedUpscalingTechniquesKnown = false;
+	// ResetDevice calls that ran, since the process started (Blue attribute deviceResetCount).
+	uint32_t m_deviceResetCount = 0;
 
 	int m_minimumModelLOD;
 

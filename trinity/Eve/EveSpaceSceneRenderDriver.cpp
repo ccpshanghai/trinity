@@ -4,6 +4,7 @@
 #include "EveSpaceSceneRenderDriver.h"
 #include "EveSpaceScene.h"
 #include "../Tr2Renderer.h"
+#include "../TriSettingsRegistrar.h"
 #include "../TriProjection.h"
 #include "../TriView.h"
 #include "../Shader/Tr2Effect.h"
@@ -15,6 +16,10 @@
 #include "Resources/TriTextureRes.h"
 #include "Tr2ReflectionProbe.h"
 #include "EveEffectRoot2.h"
+
+// False keeps the temporal history across an upscaler switch, for A/B runs.
+bool g_upscalingHistoryReset = true;
+TRI_REGISTER_SETTING( "upscalingHistoryReset", g_upscalingHistoryReset );
 
 
 CCP_STATS_DECLARE( updateDynamicLightLists, "Trinity/EveSpaceScene/updateDynamicLights", true, CST_TIME, "Time took to gather dynamic lights for EveSpaceScene" );
@@ -182,6 +187,7 @@ void EveSpaceSceneRenderDriver::ReleaseResources( TriStorage s )
 		DeleteUpscalingContext( m_upscalingContextID );
 		m_upscalingContextID = Tr2UpscalingAL::INVALID_CONTEXT_ID;
 		m_upscalingInfo = Tr2UpscalingAL::UpscalingInfo();
+		m_hasUpscalingInfo = false;
 	}
 }
 
@@ -193,6 +199,8 @@ bool EveSpaceSceneRenderDriver::OnPrepareResources()
 void EveSpaceSceneRenderDriver::SetupUpscaling( const TextureSize2D& displaySize )
 {
 	USE_MAIN_THREAD_RENDER_CONTEXT();
+
+	const Tr2UpscalingAL::UpscalingInfo before = m_upscalingInfo;
 
 	if( m_settings.enableUpscaling )
 	{
@@ -222,6 +230,16 @@ void EveSpaceSceneRenderDriver::SetupUpscaling( const TextureSize2D& displaySize
 		m_upscalingContextID = Tr2UpscalingAL::INVALID_CONTEXT_ID;
 		m_upscalingInfo = Tr2UpscalingAL::UpscalingInfo();
 	}
+
+	// A switch of the device's upscaler drops this driver's context, so the info changes here. A
+	// new display size keeps the technique and is not a switch.
+	const bool switched = before.technique != m_upscalingInfo.technique || before.setting != m_upscalingInfo.setting || before.frameGeneration != m_upscalingInfo.frameGeneration;
+	if( switched && m_hasUpscalingInfo && g_upscalingHistoryReset )
+	{
+		m_historyResetPending = true;
+		++m_upscalingHistoryResets;
+	}
+	m_hasUpscalingInfo = true;
 }
 
 Tr2UpscalingContextAL* EveSpaceSceneRenderDriver::GetUpscalingContext() const
@@ -551,6 +569,16 @@ void EveSpaceSceneRenderDriver::Execute( const Span<const Tr2TextureAL>& destina
 	if( m_camera )
 	{
 		m_camera->Update( simTime );
+	}
+
+	if( m_historyResetPending && !Tr2Renderer::IsPreparingPipelines() )
+	{
+		// The previous camera becomes this frame's, so the velocity map holds no motion from the
+		// frames the old upscaler drew.
+		m_scene->m_viewLast = ( m_camera ? m_camera->GetViewMatrix() : m_view )->GetTransform();
+		m_scene->m_projectionLast = ( m_camera ? m_camera->GetProjection() : m_projection )->GetTransform();
+		m_postProcess->RequestHistoryReset();
+		m_historyResetPending = false;
 	}
 
 	const TextureSize2D displaySize = destinations.data->GetDesc();

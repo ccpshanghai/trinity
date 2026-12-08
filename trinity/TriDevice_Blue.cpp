@@ -371,7 +371,16 @@ const Be::ClassInfo* TriDevice::ExposeToBlue()
 		MAP_ATTRIBUTE(
 			"supportedUpscalingTechniques",
 			m_supportedUpscalingTechniques,
-			"List of the supported upscaling techniques.\n",
+			"List of the supported upscaling techniques. Once the device exists, SetUpscaling refuses a technique it does not\n"
+			"list (with the setting upscalingRequestChecks on).\n",
+			Be::READ )
+
+		MAP_ATTRIBUTE(
+			"deviceResetCount",
+			m_deviceResetCount,
+			"Device resets since the process started, whatever caused them. An upscaling request resets the device only\n"
+			"when it changes the applied technique, setting or frame generation.\n"
+			":jessica-group: Upscaling\n",
 			Be::READ )
 
 		MAP_PROPERTY(
@@ -550,7 +559,11 @@ const Be::ClassInfo* TriDevice::ExposeToBlue()
 		MAP_METHOD_AND_WRAP(
 			"SetUpscaling",
 			SetUpscaling,
-			"Sets an upscaling technique on the device with the requested setting and framegeneration\n"
+			"Requests an upscaling technique with a setting and frame generation; the next render tick applies it and resets\n"
+			"the device when the applied state changes (upscalingTechnique, upscalingSetting and frameGeneration read what\n"
+			"is applied). With the setting upscalingRequestChecks on (the default): a technique supportedUpscalingTechniques\n"
+			"does not list is refused and logged once the device exists, and the current upscaler keeps running; the setting\n"
+			"and frame generation are sanitised for the technique; a request equal to the last one does nothing.\n"
 			":param technique: the technique to use (type Tr2UpscalingAL::Technique)\n"
 			":param setting: the setting to use (type Tr2UpscalingAL::Setting)\n"
 			":param frameGeneration: framegeneration on/off (type bool)" )

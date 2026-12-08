@@ -213,6 +213,13 @@ private:
 	// changes, and an id that no longer resolves makes SetupUpscaling create a new one.
 	uint32_t m_upscalingContextID = Tr2UpscalingAL::INVALID_CONTEXT_ID;
 	Tr2UpscalingAL::UpscalingInfo m_upscalingInfo;
+	// m_upscalingInfo describes a frame this driver set up, so a different technique, setting or
+	// frame generation in the next one is a switch.
+	bool m_hasUpscalingInfo = false;
+	// A switch was seen; the next real Execute starts the temporal history over.
+	bool m_historyResetPending = false;
+	// Switches that reset the history (Blue attribute upscalingHistoryResets).
+	uint32_t m_upscalingHistoryResets = 0;
 
 	Settings m_settings;
 

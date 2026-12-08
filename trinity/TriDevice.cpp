@@ -169,6 +169,11 @@ CCP_STATS_DECLARE( smoothedGeneratedFrames, "Trinity/smoothedGeneratedFrames", f
 bool g_newUpscalersEnabled = true;
 TRI_REGISTER_SETTING( "newUpscalersEnabled", g_newUpscalersEnabled );
 
+// False restores the unchecked TriDevice.SetUpscaling (no refusal, sanitising or change-only
+// filter) and a device reset on every applied request, for A/B runs.
+bool g_upscalingRequestChecks = true;
+TRI_REGISTER_SETTING( "upscalingRequestChecks", g_upscalingRequestChecks );
+
 extern uint32_t g_streamlineAppID;
 TRI_REGISTER_SETTING( "streamlineAppID", g_streamlineAppID );
 
@@ -353,10 +358,11 @@ bool TriDevice::CreateSimpleDevice(
 		return false;
 	}
 
-	if( adapterChanged || m_supportedUpscalingTechniques.empty() )
+	if( adapterChanged || !m_supportedUpscalingTechniquesKnown )
 	{
 		UpdateAvailableUpscalingTechniques();
 	}
+	ValidateUpscalingRequest();
 	PrepareDeviceResources();
 
 	BeOS->RegisterForTicks( this, (void*)TRINITY );
@@ -451,10 +457,11 @@ bool TriDevice::ChangeDevice(
 	}
 
 	InitD3DDevice();
-	if( adaptersChanged || m_supportedUpscalingTechniques.empty() )
+	if( adaptersChanged || !m_supportedUpscalingTechniquesKnown )
 	{
 		UpdateAvailableUpscalingTechniques();
 	}
+	ValidateUpscalingRequest();
 	PrepareDeviceResources(); //call python to recreate its stuff.
 
 	return true;
@@ -935,6 +942,7 @@ bool TriDevice::ResetDevice( unsigned adapter, const Tr2PresentParametersAL* pp 
 	}
 	inReset = true;
 	ON_BLOCK_EXIT( [&] { inReset = false; } );
+	++m_deviceResetCount;
 
 	Tr2Renderer::SetResourceCreationAllowed( false );
 
@@ -1522,6 +1530,7 @@ void TriDevice::UpdateAvailableUpscalingTechniques()
 	g_force_fsr1_availability = !g_newUpscalersEnabled;
 	if( !g_newUpscalersEnabled )
 	{
+#if TRINITY_PLATFORM != TRINITY_VULKAN
 		// only allow FSR1
 		Tr2UpscalingTechniqueInfo technique = {
 			Tr2UpscalingAL::FSR1,
@@ -1529,6 +1538,9 @@ void TriDevice::UpdateAvailableUpscalingTechniques()
 			false
 		};
 		m_supportedUpscalingTechniques.Append( &technique );
+#endif
+		// The Vulkan backend has no FSR1, so with only FSR1 allowed it lists nothing.
+		m_supportedUpscalingTechniquesKnown = true;
 		return;
 	}
 
@@ -1541,16 +1553,18 @@ void TriDevice::UpdateAvailableUpscalingTechniques()
 		std::tie( technique.technique, technique.supportedSettings, technique.framegen ) = techInfo;
 		m_supportedUpscalingTechniques.Append( &technique );
 	}
+	// Before the device exists the render context lists nothing, which says nothing about support.
+	m_supportedUpscalingTechniquesKnown = DeviceExists();
 }
 
 void TriDevice::CreateUpscalingTechnique( uint32_t adapter )
 {
 	USE_MAIN_THREAD_RENDER_CONTEXT();
 
-	auto upscalingResult = renderContext.EnableUpscaling( m_upscalingTechnique, m_upscalingSetting, m_upscalingWithFrameGeneration, adapter );
+	auto upscalingResult = renderContext.EnableUpscaling( m_upscalingRequest.technique, m_upscalingRequest.setting, m_upscalingRequest.frameGeneration, adapter );
 	if( upscalingResult != Tr2UpscalingAL::Result::OK )
 	{
-		CCP_LOGWARN( "Could not enable upscaling technique %s", Tr2UpscalingAL::GetTechniqueName( m_upscalingTechnique ) );
+		CCP_LOGWARN( "Could not enable upscaling technique %s", Tr2UpscalingAL::GetTechniqueName( m_upscalingRequest.technique ) );
 		Tr2UpscalingAL::LogResult( upscalingResult );
 	}
 	ReadUpscalingSetup();
@@ -1568,12 +1582,109 @@ void TriDevice::ReadUpscalingSetup()
 	renderContext.GetUpscalingSetup( m_upscalingTechnique, m_upscalingSetting, m_upscalingWithFrameGeneration, temporal );
 }
 
+TriDevice::UpscalingState TriDevice::GetAppliedUpscaling() const
+{
+	return { m_upscalingTechnique, m_upscalingSetting, m_upscalingWithFrameGeneration };
+}
+
+bool TriDevice::SanitiseUpscalingRequest( UpscalingState& request ) const
+{
+	if( request.technique == Tr2UpscalingAL::Technique::NONE )
+	{
+		request = UpscalingState();
+		return true;
+	}
+	if( !m_supportedUpscalingTechniquesKnown )
+	{
+		return true;
+	}
+	const Tr2UpscalingTechniqueInfo* info = nullptr;
+	for( const auto& candidate : m_supportedUpscalingTechniques )
+	{
+		if( candidate.technique == uint32_t( request.technique ) )
+		{
+			info = &candidate;
+			break;
+		}
+	}
+	if( info == nullptr )
+	{
+		return false;
+	}
+	request.frameGeneration = request.frameGeneration && info->framegen;
+	if( info->supportedSettings != 0 && ( info->supportedSettings & uint32_t( request.setting ) ) == 0 )
+	{
+		// The nearest offered value, as Tr2UpscalingTechniqueAL::SanitizeState picks it, so the
+		// request compares equal to what the technique will report.
+		const int64_t asked = int64_t( request.setting );
+		uint32_t bestDistance = std::numeric_limits<uint32_t>::max();
+		for( uint32_t bit = 1; bit != 0 && bit <= info->supportedSettings; bit <<= 1 )
+		{
+			if( info->supportedSettings & bit )
+			{
+				const uint32_t distance = uint32_t( std::abs( asked - int64_t( bit ) ) );
+				if( distance < bestDistance )
+				{
+					bestDistance = distance;
+					request.setting = Tr2UpscalingAL::Setting( bit );
+				}
+			}
+		}
+	}
+	return true;
+}
+
+static void LogRefusedUpscalingRequest( Tr2UpscalingAL::Technique refused, Tr2UpscalingAL::Technique kept )
+{
+	CCP_LOGWARN( "Could not enable upscaling technique %s: supportedUpscalingTechniques does not list it; %s stays", Tr2UpscalingAL::GetTechniqueName( refused ), Tr2UpscalingAL::GetTechniqueName( kept ) );
+	// The supported list is what this device can run, so the refusal is the render context's
+	// HARDWARE_NOT_SUPPORTED, logged in its words for log readers that look for it.
+	Tr2UpscalingAL::LogResult( Tr2UpscalingAL::Result::HARDWARE_NOT_SUPPORTED );
+}
+
+void TriDevice::ValidateUpscalingRequest()
+{
+	if( !g_upscalingRequestChecks )
+	{
+		return;
+	}
+	UpscalingState request = m_upscalingRequest;
+	if( !SanitiseUpscalingRequest( request ) )
+	{
+		LogRefusedUpscalingRequest( request.technique, m_upscalingTechnique );
+		m_upscalingRequest = GetAppliedUpscaling();
+		return;
+	}
+	m_upscalingRequest = request;
+	if( m_upscalingRequest != GetAppliedUpscaling() )
+	{
+		m_upscalingChanged = true;
+	}
+}
+
 void TriDevice::SetUpscaling( Tr2UpscalingAL::Technique technique, Tr2UpscalingAL::Setting setting, bool frameGeneration )
 {
-	m_upscalingChanged = technique != m_upscalingTechnique || setting != m_upscalingSetting || frameGeneration != m_upscalingWithFrameGeneration;
-	m_upscalingTechnique = technique;
-	m_upscalingSetting = setting;
-	m_upscalingWithFrameGeneration = frameGeneration;
+	UpscalingState request = { technique, setting, frameGeneration };
+	if( !g_upscalingRequestChecks )
+	{
+		m_upscalingChanged = request != GetAppliedUpscaling();
+		m_upscalingRequest = request;
+		m_upscalingTechnique = technique;
+		m_upscalingSetting = setting;
+		m_upscalingWithFrameGeneration = frameGeneration;
+		return;
+	}
+	if( !SanitiseUpscalingRequest( request ) )
+	{
+		LogRefusedUpscalingRequest( technique, m_upscalingTechnique );
+		return;
+	}
+	if( request == m_upscalingRequest )
+	{
+		return;
+	}
+	m_upscalingRequest = request;
+	m_upscalingChanged = true;
 }
 
 uint32_t TriDevice::CreateUpscalingContext( uint32_t displayWidth, uint32_t displayHeight, Tr2RenderContextEnum::PixelFormat sourceFormat, Tr2RenderContextEnum::DepthStencilFormat depthFormat, bool allowFramegen, Be::Optional<uint32_t> existingContext )

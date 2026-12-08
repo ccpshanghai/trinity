@@ -291,6 +291,14 @@ const Be::ClassInfo* EveSpaceSceneRenderDriver::ExposeToBlue()
 			":rtype: int -- the pipelines created; -1 (logged) with no rendered frame, no recording frame or on other\n"
 			"        backends; 0 with the setting renderWarmup off" )
 
+		MAP_ATTRIBUTE(
+			"upscalingHistoryResets",
+			m_upscalingHistoryResets,
+			"How often this driver started its temporal history over because the device's upscaler changed technique,\n"
+			"setting or frame generation: the TAA accumulation, the upscaler's history and the previous camera. Not counted\n"
+			"with the setting upscalingHistoryReset off, which keeps the history.",
+			Be::READ )
+
 		MAP_METHOD_AND_WRAP(
 			"GetAllTempTextures",
 			GetAllTempTextures,
