@@ -193,12 +193,13 @@ typedef struct tr2c_api_v2 {
                               float sr, float sg, float sb, float sa, float sdx, float sdy);
     /* Wraps an engine object as a texture without copying: native is the Blue native pointer of a
      * Tr2RenderTarget (an IRoot*, same rules as hook_create's scene). The texture holds its own reference
-     * and samples the target's current contents on every draw. flags: TR2C_TEXTURE_WRAP_FLIP_V samples the
-     * target upside down; carbon-ui-core passes 0 and flips the UVs it draws instead.
-     * Not a render target: TR2C_E_INVALID_ARG. Released with texture_release. */
+     * and samples the target's current contents on every draw. flags must be 0: the engine cannot flip a
+     * wrapped target, so TR2C_TEXTURE_WRAP_FLIP_V (and any other bit) returns TR2C_E_INVALID_ARG; flip the
+     * UVs drawn with the texture instead. Not a render target: TR2C_E_INVALID_ARG. Released with texture_release. */
     tr2c_status (*texture_wrap_native)(void* native, uint32_t flags, tr2c_texture** out);
 } tr2c_api_v2;
 
+/* Reserved texture_wrap_native flag; the engine rejects it (see texture_wrap_native). */
 enum { TR2C_TEXTURE_WRAP_FLIP_V = 1 };
 
 /* The single exported entry point. Returns NULL if version is unsupported. */
