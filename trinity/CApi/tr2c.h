@@ -148,7 +148,9 @@ typedef struct tr2c_api {
     tr2c_status (*text_measure)(tr2c_text* t, const char* utf8, uint32_t len, float* out_adv, uint32_t cap, uint32_t* out_count);
     tr2c_status (*text_reset)(tr2c_text* t);                             /* Reset */
     /* One laid-out line: SetCursorX(0), AddCodepoints, CommitText(x, y). y is the BASELINE (line top + ascender).
-     * Codepoints, not wchar_t, so non-BMP works on Windows. */
+     * Codepoints, not wchar_t, so non-BMP works on Windows. On a version 2 table the line also takes the current
+     * colour and letter space set through text_set_color and text_set_letter_space (white and 0 until set;
+     * text_reset keeps them). */
     tr2c_status (*text_add_line)(tr2c_text* t, const char* utf8, uint32_t len, int32_t x, int32_t y);
     /* PrepareSprites only when the text or colour changed since the last draw, then SubmitSprites. Position via push_translation. */
     tr2c_status (*text_draw)(tr2c_frame* f, tr2c_text* t, float r, float g, float b, float a);
