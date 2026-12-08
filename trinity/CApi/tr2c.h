@@ -1,4 +1,4 @@
-/* tr2c.h - engine C interface over trinity's 2D UI rendering (API version 1).
+/* tr2c.h - engine C interface over trinity's 2D UI rendering (API versions 1 and 2).
  *
  * Lives in trinity at trinity/CApi/tr2c.h (new directory, additive only).
  * trinity exports exactly one symbol, tr2c_get_api(); everything else is reached
@@ -14,6 +14,9 @@
  *   - functions taking a tr2c_frame* are only valid inside the gather callback;
  *   - no C++ exception crosses this interface: an entry that hits one returns
  *     TR2C_E_OUT_OF_MEMORY (std::bad_alloc) or TR2C_E_ENGINE (anything else).
+ *
+ * Version 2 only appends entries: tr2c_api_v2 starts with the unchanged version 1 table, so a caller
+ * written for version 1 works with either. tr2c_get_api(1) keeps returning the version 1 table.
  */
 #ifndef TR2C_H
 #define TR2C_H
@@ -35,6 +38,8 @@ extern "C" {
 #endif
 
 #define TR2C_API_VERSION 1u
+/* Version of tr2c_api_v2; tr2c_get_api(TR2C_API_VERSION_2) returns a tr2c_api_v2 cast to tr2c_api. */
+#define TR2C_API_VERSION_2 2u
 
 typedef int32_t tr2c_status;
 enum {
@@ -149,6 +154,52 @@ typedef struct tr2c_api {
     tr2c_status (*text_draw)(tr2c_frame* f, tr2c_text* t, float r, float g, float b, float a);
     tr2c_status (*text_release)(tr2c_text* t);
 } tr2c_api;
+
+/* Font metrics with the underline of the face (version 2). */
+typedef struct tr2c_font_metrics2 {
+    float ascender;            /* px, positive up */
+    float descender;           /* px, negative */
+    float line_height;         /* ascender - descender */
+    float underline_position;  /* px from the baseline to the underline's centre, positive up (FreeType sign: usually negative) */
+    float underline_thickness; /* px, may be 0 for a face without underline data */
+} tr2c_font_metrics2;
+
+/* Version 2 table: v1 with api_version = TR2C_API_VERSION_2 and struct_size = sizeof(tr2c_api_v2),
+ * followed by the multi-style text, glyph coverage, shadow and native texture entries.
+ *
+ * Multi-style lines: a line is drawn as several segments, one text_add_line2 call each. The text object
+ * keeps a current font (text_set_font), colour and letter space; each segment takes the values current
+ * when it is added. text_reset clears the segments, not the current values. */
+typedef struct tr2c_api_v2 {
+    tr2c_api v1;
+
+    /* Colour of the segments added after this call, straight (not premultiplied) 0..1. Default white.
+     * text_draw2 multiplies it by its own colour. */
+    tr2c_status (*text_set_color)(tr2c_text* t, float r, float g, float b, float a);
+    /* px added after every glyph advance of the segments added after this call (SetLetterSpace). Default 0. */
+    tr2c_status (*text_set_letter_space)(tr2c_text* t, float px);
+    /* One segment: SetCursorX(0), AddCodepoints, CommitText(x, y) with the current font, size, colour and
+     * letter space. y is the BASELINE. *out_start_x (may be NULL) gets the x the segment was drawn at,
+     * after the engine's snapping to whole pixels. */
+    tr2c_status (*text_add_line2)(tr2c_text* t, const char* utf8, uint32_t len, float x, float y, float* out_start_x);
+    /* Metrics of the current font and size, with the underline. Valid right after text_set_font. */
+    tr2c_status (*text_metrics2)(tr2c_text* t, tr2c_font_metrics2* out);
+    /* Glyph coverage of the current font only (no fallback face): out_mask[k] = 1 when the face has a glyph
+     * for cps[k], else 0. count may be 0. Does not touch committed segments. */
+    tr2c_status (*text_has_glyphs)(tr2c_text* t, const uint32_t* cps, uint32_t count, uint8_t* out_mask);
+    /* text_draw with every segment's colour multiplied by (r, g, b, a), and a drop shadow drawn first:
+     * the same glyphs in (sr, sg, sb, sa) moved by (sdx, sdy) px, y down. sa = 0 draws no shadow. */
+    tr2c_status (*text_draw2)(tr2c_frame* f, tr2c_text* t, float r, float g, float b, float a,
+                              float sr, float sg, float sb, float sa, float sdx, float sdy);
+    /* Wraps an engine object as a texture without copying: native is the Blue native pointer of a
+     * Tr2RenderTarget (an IRoot*, same rules as hook_create's scene). The texture holds its own reference
+     * and samples the target's current contents on every draw. flags: TR2C_TEXTURE_WRAP_FLIP_V samples the
+     * target upside down; carbon-ui-core passes 0 and flips the UVs it draws instead.
+     * Not a render target: TR2C_E_INVALID_ARG. Released with texture_release. */
+    tr2c_status (*texture_wrap_native)(void* native, uint32_t flags, tr2c_texture** out);
+} tr2c_api_v2;
+
+enum { TR2C_TEXTURE_WRAP_FLIP_V = 1 };
 
 /* The single exported entry point. Returns NULL if version is unsupported. */
 TR2C_API const tr2c_api* tr2c_get_api(uint32_t version);
