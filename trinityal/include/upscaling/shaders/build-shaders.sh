@@ -31,10 +31,12 @@ spirv Bilinear BilinearVulkan.h
 spirv Sgsr1 Sgsr1Vulkan.h
 
 metallib() {
-    xcrun -sdk "$1" metal -c -std="$2" "$here/Sgsr1.metal" -o "$tmp/Sgsr1-$1.air"
+    # $4: the app's minimum OS (iOS 17.0); without it the library targets the SDK's own OS and
+    # older devices refuse the function.
+    xcrun -sdk "$1" metal -c -std="$2" "$4" "$here/Sgsr1.metal" -o "$tmp/Sgsr1-$1.air"
     xcrun -sdk "$1" metallib "$tmp/Sgsr1-$1.air" -o "$tmp/Sgsr1-$1.metallib"
     python3 "$here/bin2h.py" "$tmp/Sgsr1-$1.metallib" "$out/$3"
 }
-metallib iphoneos ios-metal2.4 Sgsr1Metal.h
-metallib iphonesimulator ios-metal2.4 Sgsr1MetalSimulator.h
+metallib iphoneos ios-metal2.4 Sgsr1Metal.h -mios-version-min=17.0
+metallib iphonesimulator ios-metal2.4 Sgsr1MetalSimulator.h -mios-simulator-version-min=17.0
 echo "build-shaders: done"
