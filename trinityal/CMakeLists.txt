@@ -208,6 +208,7 @@ set(_SOURCES
     include/TrinityALForward.h
     include/upscaling/Tr2Fsr1Upscaling.h
     include/upscaling/Tr2UpscalingAL.h
+    include/Tr2FramePacingAL.h
     include/upscaling/Fsr1DX.h
     include/upscaling/Fsr1Metal.h
     metal/MetalContext.h
@@ -287,6 +288,7 @@ set(_SOURCES
     src/Tr2VertexLayoutAL.cpp
     src/upscaling/Tr2Fsr1Upscaling.cpp
     src/upscaling/Tr2UpscalingAL.cpp
+    src/Tr2FramePacingAL.cpp
     stub/Tr2BufferALStub.cpp
     stub/Tr2BufferALStub.h
     stub/Tr2CapsALStub.cpp
@@ -332,6 +334,8 @@ set(_SOURCES
     vulkan/Tr2PipelineStatsQueryALVulkan.h
     vulkan/Tr2PrimaryRenderContextVulkan.cpp
     vulkan/Tr2PrimaryRenderContextVulkan.h
+    vulkan/Tr2FramePacerVulkan.cpp
+    vulkan/Tr2FramePacerVulkan.h
     vulkan/Tr2RenderContextVulkan.cpp
     vulkan/Tr2RenderContextVulkan.h
     vulkan/Tr2ResourceBindingsVulkan.cpp
@@ -574,6 +578,12 @@ elseif(ANDROID)
                                                     GPUOpen::VulkanMemoryAllocator
                                                     vulkan
                                                     android)
+        # Android Frame Pacing (Swappy), static: SwappyVk_queuePresent replaces
+        # vkQueuePresentKHR in this target and nowhere else, so the one copy of Swappy is the
+        # one that both initialises and presents (Tr2FramePacerVulkan.cpp,
+        # prototype-frame-pacing).
+        find_package(games-frame-pacing CONFIG REQUIRED)
+        target_link_libraries(TrinityAL_vulkan PUBLIC games-frame-pacing::swappy_static)
         set_shared_trinityal_properties(vulkan)
     endif()
 

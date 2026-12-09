@@ -16,6 +16,7 @@
 #include "include/TriMath.h"
 #include "Tr2SyncToGpu.h"
 #include "TriSettingsRegistrar.h"
+#include <Tr2FramePacingAL.h>
 #include "Tr2GpuResourcePool.h"
 #include <IBlueCallbackMan.h>
 #include "ContinueOnMainThread.h"
@@ -156,6 +157,19 @@ CCP_STATS_DECLARE( smoothedGeneratedFrames, "Trinity/smoothedGeneratedFrames", f
 
 bool g_newUpscalersEnabled = true;
 TRI_REGISTER_SETTING( "newUpscalersEnabled", g_newUpscalersEnabled );
+
+// Frame pacing (prototype-frame-pacing; Tr2FramePacingAL.h says who reads them). The macro pastes
+// the variable name into an identifier, so the names are brought in bare.
+using Tr2FramePacingAL::g_androidJavaVM;
+using Tr2FramePacingAL::g_androidActivity;
+using Tr2FramePacingAL::g_swappy;
+using Tr2FramePacingAL::g_intervalNs;
+using Tr2FramePacingAL::g_logPresented;
+TRI_REGISTER_SETTING( "androidJavaVM", g_androidJavaVM );
+TRI_REGISTER_SETTING( "androidActivity", g_androidActivity );
+TRI_REGISTER_SETTING( "framePacingSwappy", g_swappy );
+TRI_REGISTER_SETTING( "framePacingIntervalNs", g_intervalNs );
+TRI_REGISTER_SETTING( "framePacingLogPresented", g_logPresented );
 
 extern uint32_t g_streamlineAppID;
 TRI_REGISTER_SETTING( "streamlineAppID", g_streamlineAppID );

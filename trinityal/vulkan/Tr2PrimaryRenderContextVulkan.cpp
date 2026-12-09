@@ -12,6 +12,7 @@
 #include "Tr2AdapterStructures.h"
 #include "UtilitiesVulkan.h"
 #include "Tr2TextureALVulkan.h"
+#include "Tr2FramePacerVulkan.h"
 
 #include <cstdio>
 #include <algorithm>
@@ -741,6 +742,8 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	{
 		extensions.push_back( VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME );
 	}
+	// Swappy's (VK_GOOGLE_display_timing where the device has it); Android only.
+	TrinityALImpl::FramePacer::AddDeviceExtensions( physicalDevice.device, extensions );
 
 	// Enabled when reported, like ASTC LDR below; chained only where it was queried.
 	VkPhysicalDeviceTextureCompressionASTCHDRFeatures enabledAstcHdr = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXTURE_COMPRESSION_ASTC_HDR_FEATURES };
@@ -915,6 +918,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 
 	vkGetDeviceQueue( device, graphicsQueue, 0, &m_graphicsQueue );
 	vkGetDeviceQueue( device, presentQueue, 0, &m_presentQueue );
+	TrinityALImpl::FramePacer::OnDevice( device, m_presentQueue, presentQueue );
 	// Beside the queue it describes, because that is the only place both are in scope.
 	m_graphicsQueueFamilyIndex = graphicsQueue;
 
@@ -1007,6 +1011,10 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	m_swapChain = swapChain;
 	m_swapChainExtent = swapChainExtent;
 	m_swapChainTransform = swapChainTransform;
+	if( m_swapChain != VK_NULL_HANDLE )
+	{
+		TrinityALImpl::FramePacer::OnSwapchain( m_physicalDevice, m_device, m_swapChain, m_presentParameters.outputWindow );
+	}
 	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
 	{
 		m_frameData[i] = frameData[i];
@@ -1176,6 +1184,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 
 	if( m_swapChain != VK_NULL_HANDLE )
 	{
+		TrinityALImpl::FramePacer::OnSwapchainDestroy( m_device, m_swapChain );
 		vkDestroySwapchainKHR( m_device, m_swapChain, nullptr );
 		m_swapChain = VK_NULL_HANDLE;
 	}
@@ -1218,6 +1227,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 
 	if( m_device != VK_NULL_HANDLE )
 	{
+		TrinityALImpl::FramePacer::OnDeviceDestroy( m_device );
 		vkDestroyDevice( m_device, nullptr );
 		m_device = VK_NULL_HANDLE;
 	}
@@ -1310,8 +1320,11 @@ ALResult Tr2PrimaryRenderContextAL::RebuildSwapChainVulkan( bool alreadyQuiesced
 	// retired.
 	if( oldSwapChain != VK_NULL_HANDLE )
 	{
+		TrinityALImpl::FramePacer::OnSwapchainDestroy( m_device, oldSwapChain );
 		vkDestroySwapchainKHR( m_device, oldSwapChain, nullptr );
 	}
+	// Swappy follows the new swapchain (it keys everything on the swapchain handle).
+	TrinityALImpl::FramePacer::OnSwapchain( m_physicalDevice, m_device, m_swapChain, m_presentParameters.outputWindow );
 
 	for( size_t i = 0; i < m_finishedRenderingSemaphores.size(); ++i )
 	{
@@ -1380,6 +1393,7 @@ ALResult Tr2PrimaryRenderContextAL::RecreateSurfaceVulkan()
 	// present-waited semaphores safe to destroy afterwards (RebuildSwapChainVulkan).
 	if( m_swapChain != VK_NULL_HANDLE )
 	{
+		TrinityALImpl::FramePacer::OnSwapchainDestroy( m_device, m_swapChain );
 		vkDestroySwapchainKHR( m_device, m_swapChain, nullptr );
 		m_swapChain = VK_NULL_HANDLE;
 	}
@@ -1876,7 +1890,7 @@ ALResult Tr2PrimaryRenderContextAL::Present()
 	VkResult presentResult = VK_SUCCESS;
 	if( submitResult == VK_SUCCESS )
 	{
-		presentResult = vkQueuePresentKHR( m_presentQueue, &presentInfo );
+		presentResult = TrinityALImpl::FramePacer::QueuePresent( m_presentQueue, &presentInfo );
 		if( presentResult == VK_ERROR_DEVICE_LOST )
 		{
 			return E_FAIL;
