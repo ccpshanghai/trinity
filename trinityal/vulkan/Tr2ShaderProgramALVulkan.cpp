@@ -391,6 +391,37 @@ namespace TrinityALImpl
 		m_registerMap = Tr2RegisterMapAL();
 	}
 
+	ALResult Tr2ShaderProgramAL::GetComputePipelineVulkan( VkPipeline& pipeline, bool* created )
+	{
+		if( created )
+		{
+			*created = false;
+		}
+		if( !m_computePipeline )
+		{
+			if( !m_owner || !m_pipelineLayout || m_shaderInfo.size() != 1 || m_shaderInfo[0].stage != VK_SHADER_STAGE_COMPUTE_BIT )
+			{
+				return E_INVALIDCALL;
+			}
+			VkComputePipelineCreateInfo pipelineInfo = {
+				VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+				nullptr,
+				0,
+				m_shaderInfo[0],
+				m_pipelineLayout,
+				VK_NULL_HANDLE,
+				0
+			};
+			CR_RETURN_HR( Vk2Al( vkCreateComputePipelines( m_owner->m_device, m_owner->m_pipelineCache, 1, &pipelineInfo, nullptr, &m_computePipeline ) ) );
+			if( created )
+			{
+				*created = true;
+			}
+		}
+		pipeline = m_computePipeline;
+		return S_OK;
+	}
+
 	bool Tr2ShaderProgramAL::IsValid() const
 	{
 		return !m_shaderInfo.empty();

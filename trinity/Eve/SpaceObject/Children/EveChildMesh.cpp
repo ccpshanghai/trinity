@@ -380,6 +380,7 @@ void EveChildMesh::UpdateVisibility( const EveUpdateContext& updateContext, cons
 	}
 	auto& frustum = updateContext.GetFrustum();
 	auto invLodFactor = updateContext.GetInvLodFactor();
+	float pixelDiameter = -1.f;
 
 	if( m_mesh )
 	{
@@ -397,6 +398,7 @@ void EveChildMesh::UpdateVisibility( const EveUpdateContext& updateContext, cons
 
 		bounds.Transform( m_worldTransform );
 		m_currentScreenSize = frustum.GetPixelSizeAccross( m_worldBoundingSphere );
+		pixelDiameter = m_currentScreenSize;
 
 		if( m_instancedMesh )
 		{
@@ -437,6 +439,7 @@ void EveChildMesh::UpdateVisibility( const EveUpdateContext& updateContext, cons
 			( *it )->UpdateVisibility( updateContext, m_worldTransform, bones, boneCount );
 		}
 	}
+	m_sizeCulledAttachmentKinds = UpdateAttachmentSizeCulling( m_attachments, updateContext, pixelDiameter );
 
 	if( m_isVisible )
 	{
@@ -1885,6 +1888,10 @@ void EveChildMesh::AddQuadsToQuadRenderer( const TriFrustum& frustum, Tr2QuadRen
 	auto [bones, boneCount] = GetBoneTransforms();
 	for( auto it = begin( m_attachments ); it != end( m_attachments ); ++it )
 	{
+		if( m_sizeCulledAttachmentKinds & EveAttachmentKindBit( ( *it )->GetAttachmentKind() ) )
+		{
+			continue;
+		}
 		// If we need boostergain then we will need to get it from the parent (the 0.0 in the param list)
 		( *it )->AddToQuadRenderer( quadRenderer, m_worldTransform, m_activationStrength, 0.0, bones, boneCount );
 	}

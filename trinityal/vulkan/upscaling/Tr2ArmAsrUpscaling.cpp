@@ -287,6 +287,12 @@ Tr2UpscalingAL::Result Tr2ArmAsrUpscalingContext::Dispatch( Tr2UpscalingAL::Disp
 	}
 
 	auto& renderContext = m_params.renderContext;
+	if( renderContext.IsPrepareOnlyVulkan() )
+	{
+		// Not run at all: the library records into the command buffer itself and keeps a history
+		// of its own, and neither may see a frame that is not rendered.
+		return Tr2UpscalingAL::Result::OK;
+	}
 	GPU_REGION_AL( renderContext, "Arm ASR" );
 	renderContext.EndRenderPassVulkan();
 

@@ -216,6 +216,7 @@ void EveSpriteSet::AddToQuadRenderer( Tr2QuadRenderer& quadRenderer, const Matri
 		m_buffer[i].activation = activation16;
 	}
 	quadRenderer.AddQuads( m_effectHash, &m_buffer[0], m_sprites.GetSize() );
+	EveAttachmentStats::AddQuads( EveAttachmentKind::SPRITE, m_sprites.GetSize() );
 }
 
 void EveSpriteSet::Clear()
@@ -453,6 +454,12 @@ void EveSpriteSet::RegisterComponents()
 
 void EveSpriteSet::GetLights( Tr2LightManager& lightManager ) const
 {
+	if( m_sizeCulled )
+	{
+		return;
+	}
+	EveAttachmentStats::AddLights( EveAttachmentKind::SPRITE, m_lights.size() );
+
 	LightFeatures features = LightFeatures();
 	features.parentBrightness = m_activationStrength;
 

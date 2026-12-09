@@ -338,6 +338,8 @@ set(_SOURCES
     vulkan/Tr2DescriptorPoolGroupsVulkan.cpp
     vulkan/Tr2DescriptorPoolGroupsVulkan.h
     vulkan/Tr2FenceALVulkan.h
+    vulkan/Tr2MemoryBlocksVulkan.cpp
+    vulkan/Tr2MemoryBlocksVulkan.h
     vulkan/Tr2GpuTimerALVulkan.h
     vulkan/Tr2OcclusionQueryALVulkan.h
     vulkan/Tr2PipelineStatsQueryALVulkan.cpp
@@ -388,6 +390,7 @@ set(_SOURCES
     vulkan/UtilitiesVulkan.cpp
     vulkan/UtilitiesVulkan.h
     vulkan/VkResult.h
+    vulkan/VmaImpl.cpp
 )
 
 # Ensure that we have a sane file grouping for XCode and VS project files

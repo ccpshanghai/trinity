@@ -159,6 +159,24 @@ public:
 	void SetCamera( const EveSceneView::Camera& camera );
 	Tr2ReflectionProbe* GetReflectionProbe() const;
 
+	// The quads and lights that sprite, spotlight and plane sets added in the last frame this scene
+	// rendered (from one BeginFrame to the next), by key: spriteQuads, spotlightQuads, planeQuads,
+	// spriteLights, spotlightLights, planeLights. The counts are process-wide: with more than one
+	// scene rendering, each reports the attachments of all of them. Main thread.
+	std::map<std::string, uint64_t> GetAttachmentStats() const;
+	// One entry of GetAttachmentStats by key, for callers that cannot take a dictionary; 0 for an
+	// unknown key.
+	uint64_t GetAttachmentStat( const std::string& key ) const;
+	// Sets the last frame's counts to 0; the next frame is counted from now.
+	void ResetAttachmentStats();
+
+	// Writes one row of quality settings: the detail thresholds, the LOD factor, the minimum pixel
+	// diameters of sprite, spotlight and plane sets, and forceLowQuality. name is Phone, Low,
+	// Medium or High (the settings' defaults). Returns false (logged) and changes nothing for any
+	// other name. Takes effect from the next view's camera. Never changes the shader model or the
+	// device's minimum model LOD.
+	static bool ApplyQualityPreset( const std::string& name );
+
 	//////////////////////////////////////////////////////////////////////////////////////
 	// IInitialize
 	bool Initialize();
@@ -649,6 +667,17 @@ protected:
 
 	float m_upscalingAmount;
 	float m_mipLodBias;
+
+	struct AttachmentCounts
+	{
+		uint64_t quads[size_t( EveAttachmentKind::COUNT )] = {};
+		uint64_t lights[size_t( EveAttachmentKind::COUNT )] = {};
+	};
+	static AttachmentCounts ReadAttachmentTotals();
+	// Closes the frame for GetAttachmentStats; called once per frame from BeginFrame.
+	void TakeAttachmentStats();
+	AttachmentCounts m_attachmentStats;
+	AttachmentCounts m_attachmentTotalsAtFrame;
 
 	Tr2ImpostorManagerPtr m_impostorManager;
 

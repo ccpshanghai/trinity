@@ -4,6 +4,7 @@
 
 #include "VkResult.h"
 #include "../Tr2RenderContextEnum.h"
+#include "Tr2MemoryBlocksVulkan.h"
 
 class Tr2PrimaryRenderContextAL;
 struct Tr2MsaaDesc;
@@ -106,6 +107,11 @@ namespace TrinityALImpl
 	// DEVICE_ADDRESS for a buffer with SHADER_DEVICE_ADDRESS usage and 0 otherwise.
 	ALResult AllocateMemory( VkDeviceMemory& memory, const VkMemoryRequirements& memoryRequirements, VkMemoryPropertyFlagBits memoryProperty, Tr2PrimaryRenderContextAL& renderContext, VkMemoryAllocateFlags allocateFlags = 0 );
 	ALResult CreateBuffer( VkBuffer& buffer, VkDeviceMemory& memory, size_t size, VkBufferUsageFlags usage, VkMemoryPropertyFlagBits memoryProperty, Tr2PrimaryRenderContextAL& renderContext );
+	// A buffer whose memory comes from the render context's block pools (Tr2MemoryBlocksVulkan),
+	// bound at the range's offset. `memoryUsage` only decides where the memory statistics count it.
+	// On failure both handles come back empty. Release with DestroyLaterVulkan( buffer ) and then
+	// FreeMemoryRangeLaterVulkan( range ).
+	ALResult CreatePooledBufferVulkan( VkBuffer& buffer, MemoryRangeVulkan& range, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags memoryProperty, MemoryUsageVulkan memoryUsage, Tr2PrimaryRenderContextAL& renderContext );
 	ALResult CreateImage( VkImage& image, VkDeviceMemory& memory, const Tr2BitmapDimensions& desc, const Tr2MsaaDesc& msaa, VkImageUsageFlags usage, VkImageCreateFlags flags, VkMemoryPropertyFlagBits memoryProperty, Tr2PrimaryRenderContextAL& renderContext );
 
 	// The pipeline stage and access mask that go with an image layout. Every barrier in

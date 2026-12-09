@@ -32,6 +32,10 @@ public:
 
 	virtual void Start();
 	virtual void Stop();
+	// Returns the controller to the state a fresh copy starts in, for an effect instance that is reused
+	// instead of copied: every variable takes its default value, and a running controller restarts its
+	// state machines. A stopped controller stays stopped. Main thread only.
+	void ResetForReuse();
 	virtual void Update( float normalizedUpdateFrequency ) override;
 
 	virtual void SetVariable( const char* name, float value );

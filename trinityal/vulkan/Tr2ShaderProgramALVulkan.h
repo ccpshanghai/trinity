@@ -52,6 +52,11 @@ namespace TrinityALImpl
 		bool IsValid() const;
 		const Tr2RegisterMapAL& GetRegisterMap() const;
 
+		// The compute pipeline of a compute-shader program, created on the first call and kept
+		// until Destroy. E_INVALIDCALL for a program without a compute shader. `created`, when
+		// given, is set to whether this call created the pipeline.
+		ALResult GetComputePipelineVulkan( VkPipeline& pipeline, bool* created = nullptr );
+
 		Tr2ALMemoryType GetMemoryClass() const;
 		void Describe( Tr2DeviceResourceDescriptionAL& description ) const;
 		ALResult SetName( const char* name );
