@@ -219,8 +219,75 @@ void OnSwapchainDestroy( VkDevice device, VkSwapchainKHR swapchain )
 #endif
 }
 
+namespace
+{
+const uint32_t TIMER_SLOTS = 8;
+VkDevice s_timerDevice = VK_NULL_HANDLE;
+VkQueryPool s_timerPool = VK_NULL_HANDLE;
+double s_tickNs = 0.0;
+bool s_timerPending[TIMER_SLOTS] = {};
+bool s_timerUnavailable = false;
+}
+
+void FrameTimerBegin( VkPhysicalDevice physicalDevice, VkDevice device, VkCommandBuffer commandBuffer, uint32_t slot )
+{
+	if( s_timerUnavailable || slot >= TIMER_SLOTS || commandBuffer == VK_NULL_HANDLE )
+	{
+		return;
+	}
+	if( s_timerPool == VK_NULL_HANDLE )
+	{
+		VkPhysicalDeviceProperties properties;
+		vkGetPhysicalDeviceProperties( physicalDevice, &properties );
+		VkQueryPoolCreateInfo info = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+		info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+		info.queryCount = 2 * TIMER_SLOTS;
+		if( properties.limits.timestampPeriod == 0.0f || vkCreateQueryPool( device, &info, nullptr, &s_timerPool ) != VK_SUCCESS )
+		{
+			s_timerUnavailable = true;
+			CCP_AL_LOG( "frame pacing: no timestamp queries; the frame's GPU time is not recorded" );
+			return;
+		}
+		s_timerDevice = device;
+		s_tickNs = properties.limits.timestampPeriod;
+		for( bool& pending : s_timerPending )
+		{
+			pending = false;
+		}
+		CCP_AL_LOG( "frame pacing: frame GPU timer on (%.3f ns a tick)", s_tickNs );
+	}
+	if( s_timerPending[slot] )
+	{
+		uint64_t stamps[2] = {};
+		if( vkGetQueryPoolResults( device, s_timerPool, 2 * slot, 2, sizeof( stamps ), stamps, sizeof( uint64_t ), VK_QUERY_RESULT_64_BIT ) == VK_SUCCESS && stamps[1] >= stamps[0] )
+		{
+			Tr2FramePacingAL::g_gpuFrameMs = float( double( stamps[1] - stamps[0] ) * s_tickNs / 1.0e6 );
+			++Tr2FramePacingAL::g_gpuFrameSerial;
+		}
+		s_timerPending[slot] = false;
+	}
+	vkCmdResetQueryPool( commandBuffer, s_timerPool, 2 * slot, 2 );
+	vkCmdWriteTimestamp( commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, s_timerPool, 2 * slot );
+}
+
+void FrameTimerEnd( VkCommandBuffer commandBuffer, uint32_t slot )
+{
+	if( s_timerPool == VK_NULL_HANDLE || slot >= TIMER_SLOTS || commandBuffer == VK_NULL_HANDLE )
+	{
+		return;
+	}
+	vkCmdWriteTimestamp( commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, s_timerPool, 2 * slot + 1 );
+	s_timerPending[slot] = true;
+}
+
 void OnDeviceDestroy( VkDevice device )
 {
+	if( s_timerPool != VK_NULL_HANDLE && s_timerDevice == device )
+	{
+		vkDestroyQueryPool( device, s_timerPool, nullptr );
+		s_timerPool = VK_NULL_HANDLE;
+		s_timerDevice = VK_NULL_HANDLE;
+	}
 #if defined( __ANDROID__ )
 	if( s_queueSet )
 	{

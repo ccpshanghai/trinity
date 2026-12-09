@@ -665,6 +665,9 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 #if CCP_STATS_ENABLED
 			g_ccpStatistics_gpuFrameTime.Set( s_gpuFrameTime );
 #endif
+			// prototype-frame-pacing: the frame's GPU time (seconds) for the workload record.
+			Tr2FramePacingAL::g_gpuFrameMs = float( s_gpuFrameTime * 1000.0 );
+			++Tr2FramePacingAL::g_gpuFrameSerial;
 			s_gpuFrameTime = 0;
 		}
 		++*renderedFrameNumber;
@@ -675,6 +678,8 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 	// 60 or 120 Hz display holds each frame for an even number of refreshes rather than
 	// whenever it happens to be done. framePacingLogPresented logs when each one actually
 	// reached the screen (presentedTime, CACurrentMediaTime's clock; 0 when it was dropped).
+	// The simulator's SDK has neither call, so there every drawable is presented at once.
+#if !TARGET_OS_SIMULATOR
 	if( Tr2FramePacingAL::g_logPresented )
 	{
 		[drawable addPresentedHandler:^( id<MTLDrawable> presented ) {
@@ -689,6 +694,9 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 	{
 		[m_commandBuffer presentDrawable:drawable];
 	}
+#else
+	[m_commandBuffer presentDrawable:drawable];
+#endif
 	CommitCommandBuffer( MTLCBCOMMIT_NOFLAGS );
 #endif
 

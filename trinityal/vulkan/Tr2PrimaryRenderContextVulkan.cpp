@@ -1818,6 +1818,7 @@ ALResult Tr2PrimaryRenderContextAL::Present()
 	// TRANSFER_DST_OPTIMAL as the source unconditionally, which was a lie in every frame
 	// that ended with a draw.
 	m_defaultBackBuffer.m_texture->TransitionVulkan( m_commandBuffer, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR );
+	TrinityALImpl::FramePacer::FrameTimerEnd( m_commandBuffer, m_frameIndex );
 
 	CR_RETURN_HR( Vk2Al( vkEndCommandBuffer( m_commandBuffer ) ) );
 	m_commandBufferRecording = false;
@@ -2213,6 +2214,7 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 
 	CR_RETURN_HR( Vk2Al( vkBeginCommandBuffer( m_commandBuffer, &cmd_buffer_begin_info ) ) );
 	m_commandBufferRecording = true;
+	TrinityALImpl::FramePacer::FrameTimerBegin( m_physicalDevice, m_device, m_commandBuffer, m_frameIndex );
 
 	// Straight to COLOR_ATTACHMENT_OPTIMAL, which is where SetPass wants it and where the
 	// render pass now declares both its initial and final layout. It used to land in

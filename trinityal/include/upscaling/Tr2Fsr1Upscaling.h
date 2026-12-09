@@ -9,6 +9,7 @@
 #include "Tr2ShaderAL.h"
 #include "Tr2SamplerStateAL.h"
 #include "Tr2ShaderProgramAL.h"
+#include "Tr2GpuTimerAL.h"
 
 #if TRINITY_PLATFORM == TRINITY_DIRECTX12
 #include "dx12/upscaling/Tr2UpscalingALDx12.h"
@@ -51,6 +52,9 @@ private:
 	Tr2ShaderProgramAL m_easuProgram;
 
 	Tr2ConstantBufferAL m_constantBuffer;
+	// prototype-frame-pacing: the pass's GPU time (UpscaleGpuTiming in Tr2SimpleUpscaling.h).
+	Tr2GpuTimerAL m_gpuTimer;
+	bool m_gpuTimerIssued = false;
 };
 
 #endif

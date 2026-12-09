@@ -171,6 +171,7 @@ Tr2UpscalingAL::Result Tr2SimpleUpscalingContext::Dispatch( Tr2UpscalingAL::Disp
 	auto& renderContext = m_params.renderContext;
 	GPU_REGION_AL( renderContext, m_technique == Tr2UpscalingAL::Technique::BILINEAR ? "Bilinear Upscaling" : "GSR1 Upscaling" );
 
+	UpscaleGpuTiming timing( m_gpuTimer, m_gpuTimerIssued, renderContext );
 	renderContext.SetShaderProgram( m_program );
 	renderContext.SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, SRV_REGISTER_INDEX, *dispatchParameters.input );
 	renderContext.SetUav( Tr2RenderContextEnum::COMPUTE_SHADER, UAV_REGISTER_INDEX, *dispatchParameters.output );

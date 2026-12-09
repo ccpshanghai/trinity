@@ -49,6 +49,12 @@ void OnDeviceDestroy( VkDevice device );
 
 // In place of vkQueuePresentKHR.
 VkResult QueuePresent( VkQueue queue, const VkPresentInfoKHR* presentInfo );
+
+// The frame's GPU time (Tr2FramePacingAL::g_gpuFrameMs): BeginFrame calls FrameTimerBegin right
+// after vkBeginCommandBuffer, once the slot's fence has been waited on, so the slot's previous
+// pair is complete and is read then; Present calls FrameTimerEnd before vkEndCommandBuffer.
+void FrameTimerBegin( VkPhysicalDevice physicalDevice, VkDevice device, VkCommandBuffer commandBuffer, uint32_t slot );
+void FrameTimerEnd( VkCommandBuffer commandBuffer, uint32_t slot );
 }
 }
 

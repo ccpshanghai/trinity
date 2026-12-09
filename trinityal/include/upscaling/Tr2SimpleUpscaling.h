@@ -14,6 +14,40 @@
 #include "Tr2ShaderAL.h"
 #include "Tr2SamplerStateAL.h"
 #include "Tr2ShaderProgramAL.h"
+#include "Tr2GpuTimerAL.h"
+#include "Tr2FramePacingAL.h"
+
+// prototype-frame-pacing: the upscale pass's GPU time (Tr2FramePacingAL::g_upscaleGpuMs). The AL
+// timer holds one query pair, so it samples: a new pair starts only once the last has been read.
+struct UpscaleGpuTiming
+{
+	explicit UpscaleGpuTiming( Tr2GpuTimerAL& timer, bool& issued, Tr2RenderContextAL& renderContext ) :
+		m_timer( timer ), m_renderContext( renderContext )
+	{
+		if( !m_timer.IsValid() )
+		{
+			m_timer.Create( renderContext.GetPrimaryRenderContext() );
+		}
+		const float seconds = m_timer.GetTime( renderContext );
+		m_began = m_timer.Begin( renderContext );
+		if( m_began && issued && seconds >= 0.0f )
+		{
+			Tr2FramePacingAL::g_upscaleGpuMs = seconds * 1000.0f;
+			++Tr2FramePacingAL::g_upscaleGpuSerial;
+		}
+		issued = issued || m_began;
+	}
+	~UpscaleGpuTiming()
+	{
+		if( m_began )
+		{
+			m_timer.End( m_renderContext );
+		}
+	}
+	Tr2GpuTimerAL& m_timer;
+	Tr2RenderContextAL& m_renderContext;
+	bool m_began = false;
+};
 
 class Tr2SimpleUpscalingTechnique : public Tr2UpscalingTechniqueAL
 {
@@ -41,5 +75,7 @@ private:
 	Tr2SamplerStateAL m_sampler;
 	Tr2ShaderProgramAL m_program;
 	Tr2ConstantBufferAL m_constantBuffer;
+	Tr2GpuTimerAL m_gpuTimer;
+	bool m_gpuTimerIssued = false;
 };
 #endif

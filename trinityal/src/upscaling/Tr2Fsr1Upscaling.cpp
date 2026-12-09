@@ -4,6 +4,9 @@
 
 #include "StdAfx.h"
 #include "include/upscaling/Tr2Fsr1Upscaling.h"
+#if TRINITY_PLATFORM == TRINITY_VULKAN || TRINITY_PLATFORM == TRINITY_METAL
+#include "include/upscaling/Tr2SimpleUpscaling.h"
+#endif
 #include "Tr2TextureAL.h"
 
 #define A_CPU
@@ -186,6 +189,9 @@ Tr2UpscalingAL::Result Tr2Fsr1UpscalingContext::Dispatch( Tr2UpscalingAL::Dispat
 
 	GPU_REGION_AL( renderContext, "FSR1 Upscaling" );
 
+#if TRINITY_PLATFORM == TRINITY_VULKAN || TRINITY_PLATFORM == TRINITY_METAL
+	UpscaleGpuTiming timing( m_gpuTimer, m_gpuTimerIssued, renderContext );
+#endif
 	renderContext.SetShaderProgram( m_easuProgram );
 
 	renderContext.SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, FSR1::SRV_REGISTER_INDEX, *dispatchParameters.input );
