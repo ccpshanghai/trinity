@@ -1028,6 +1028,10 @@ namespace TrinityALImpl
 		{
 			return E_INVALIDCALL;
 		}
+		if( renderContext.IsPrepareOnlyVulkan() )
+		{
+			return S_OK;
+		}
 
 		VkOffset3D srcOffset, dstOffset;
 		VkExtent3D srcExtent, dstExtent;
@@ -1138,6 +1142,10 @@ namespace TrinityALImpl
 			return destination.CopySubresourceRegion( Tr2TextureSubresource(), *this, Tr2TextureSubresource(), renderContext );
 		}
 
+		if( renderContext.IsPrepareOnlyVulkan() )
+		{
+			return S_OK;
+		}
 		if( !IsValid() || !destination.IsValid() || !m_owner )
 		{
 			return E_INVALIDCALL;
@@ -1180,6 +1188,10 @@ namespace TrinityALImpl
 		if( !IsValid() || !m_owner || m_currentIndex >= m_images.size() )
 		{
 			return E_INVALIDCALL;
+		}
+		if( renderContext.IsPrepareOnlyVulkan() )
+		{
+			return S_OK;
 		}
 		const uint32_t mipCount = m_desc.GetTrueMipCount();
 		if( mipCount <= 1 )

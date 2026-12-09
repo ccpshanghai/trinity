@@ -47,6 +47,11 @@ public:
 	ALResult Allocate( Tr2PrimaryRenderContextAL& owner, VkDescriptorSetLayout layout, const PoolShape& standard,
 		const PoolShape* single, VkDescriptorSet& set ) throw();
 
+	// Makes sure there are at least `groups` groups of at least `pools` pools of shape `standard`,
+	// so frames that need no more create none while they record. Only adds pools, never resets
+	// one, so it is safe while a frame records.
+	ALResult Reserve( Tr2PrimaryRenderContextAL& owner, const PoolShape& standard, size_t groups, size_t pools ) throw();
+
 	// Hand every pool to the owner's deferred destruction. Only for teardown.
 	void Release( Tr2PrimaryRenderContextAL& owner ) throw();
 
@@ -58,8 +63,10 @@ private:
 	{
 		std::vector<VkDescriptorPool> pools;
 		size_t current = 0;
+		// The recording frame that last allocated from it; 0 for a group no frame has used.
 		uint64_t frame = 0;
 	};
+	static ALResult AddPool( Tr2PrimaryRenderContextAL& owner, const PoolShape& shape, PoolGroup& group ) throw();
 
 	std::vector<PoolGroup> m_groups;
 	size_t m_activeGroup;

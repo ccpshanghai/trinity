@@ -295,6 +295,9 @@ protected:
 
 	PEveSpaceObjectDecalVector m_decals;
 	PIEveSpaceObjectAttachmentVector m_attachments;
+	// The attachment kinds (EveAttachmentKindBit) the last visibility update culled by the child's
+	// own pixel diameter; their quads are left out.
+	uint32_t m_sizeCulledAttachmentKinds = 0;
 	PTr2LightVector m_lights;
 
 	bool m_allowAudioGeometry;

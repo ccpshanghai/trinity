@@ -40,7 +40,7 @@ ALResult Tr2DescriptorPoolGroups::Allocate( Tr2PrimaryRenderContextAL& owner, Vk
 		for( size_t i = 0; i < m_groups.size(); ++i )
 		{
 			PoolGroup& group = m_groups[i];
-			if( group.pools.empty() || ( rendered > 0 && group.frame <= rendered ) )
+			if( group.pools.empty() || group.frame == 0 || ( rendered > 0 && group.frame <= rendered ) )
 			{
 				for( VkDescriptorPool pool : group.pools )
 				{
@@ -66,14 +66,7 @@ ALResult Tr2DescriptorPoolGroups::Allocate( Tr2PrimaryRenderContextAL& owner, Vk
 		bool fresh = false;
 		if( group.current == group.pools.size() )
 		{
-			const PoolShape& shape = freshPoolFailed ? *single : standard;
-			VkDescriptorPoolCreateInfo poolInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-			poolInfo.maxSets = shape.maxSets;
-			poolInfo.poolSizeCount = shape.sizeCount;
-			poolInfo.pPoolSizes = shape.sizes;
-			VkDescriptorPool pool = VK_NULL_HANDLE;
-			CR_RETURN_HR( Vk2Al( vkCreateDescriptorPool( owner.m_device, &poolInfo, nullptr, &pool ) ) );
-			group.pools.push_back( pool );
+			FORWARD_HR( AddPool( owner, freshPoolFailed ? *single : standard, group ) );
 			fresh = true;
 		}
 
@@ -99,6 +92,36 @@ ALResult Tr2DescriptorPoolGroups::Allocate( Tr2PrimaryRenderContextAL& owner, Vk
 		freshPoolFailed = fresh;
 		++group.current;
 	}
+}
+
+// --------------------------------------------------------------------------------------
+ALResult Tr2DescriptorPoolGroups::AddPool( Tr2PrimaryRenderContextAL& owner, const PoolShape& shape, PoolGroup& group ) throw()
+{
+	VkDescriptorPoolCreateInfo poolInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+	poolInfo.maxSets = shape.maxSets;
+	poolInfo.poolSizeCount = shape.sizeCount;
+	poolInfo.pPoolSizes = shape.sizes;
+	VkDescriptorPool pool = VK_NULL_HANDLE;
+	CR_RETURN_HR( Vk2Al( vkCreateDescriptorPool( owner.m_device, &poolInfo, nullptr, &pool ) ) );
+	group.pools.push_back( pool );
+	return S_OK;
+}
+
+// --------------------------------------------------------------------------------------
+ALResult Tr2DescriptorPoolGroups::Reserve( Tr2PrimaryRenderContextAL& owner, const PoolShape& standard, size_t groups, size_t pools ) throw()
+{
+	if( m_groups.size() < groups )
+	{
+		m_groups.resize( groups );
+	}
+	for( PoolGroup& group : m_groups )
+	{
+		while( group.pools.size() < pools )
+		{
+			FORWARD_HR( AddPool( owner, standard, group ) );
+		}
+	}
+	return S_OK;
 }
 
 // --------------------------------------------------------------------------------------

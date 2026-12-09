@@ -43,6 +43,11 @@ float Tr2ControllerFloatVariable::GetValue() const
 	return m_value;
 }
 
+float Tr2ControllerFloatVariable::GetDefaultValue() const
+{
+	return m_defaultValue;
+}
+
 void Tr2ControllerFloatVariable::SetValue( float value )
 {
 	m_value = value;
