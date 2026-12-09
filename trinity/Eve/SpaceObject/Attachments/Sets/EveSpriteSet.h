@@ -91,6 +91,14 @@ public:
 	virtual void GetDebugOptions( Tr2DebugRendererOptions & options ) override;
 	virtual void RenderDebugInfo( ITr2DebugRenderer2 & renderer, const Matrix& parentTransform, const Float4x3* bones, size_t boneCount ) override;
 	void SetShaderOption( const BlueSharedString& name, const BlueSharedString& value ) override;
+	EveAttachmentKind GetAttachmentKind() const override
+	{
+		return EveAttachmentKind::SPRITE;
+	}
+	void SetSizeCulled( bool culled ) override
+	{
+		m_sizeCulled = culled;
+	}
 
 	void AddLightFromSOF( const EveSpriteLight& light );
 
@@ -143,6 +151,9 @@ private:
 
 	std::vector<EveSpriteLight> m_lights;
 	float m_activationStrength;
+
+	// Set by the owner's visibility update; read by GetLights, which runs later in the frame.
+	bool m_sizeCulled = false;
 };
 
 TYPEDEF_BLUECLASS( EveSpriteSet );

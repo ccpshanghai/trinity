@@ -44,6 +44,9 @@ extern const char* g_pipelineCacheDirectory;
 // Written by CreateDevice below, read by the round-trip test. Also in ALResult.cpp.
 extern size_t g_pipelineCacheBytesLoaded;
 
+uint32_t g_bufferRingSlotCapVulkan = 4096;
+bool g_bufferRingNoOverwriteVulkan = true;
+
 namespace
 {
 	// Ten seconds. Long enough that no amount of validation-layer overhead reaches it --
@@ -552,6 +555,13 @@ Tr2PrimaryRenderContextAL::Tr2PrimaryRenderContextAL()
 	m_commandBufferRecording( false ),
 	m_recordingFrame( 0 ),
 	m_flushedFrame( 0 ),
+	m_renderedFrameCache( 0 ),
+	m_bufferRingEvents(),
+	m_pipelinesCreated(),
+	m_pipelinesPrepared(),
+	m_initialConstantSlots( 4 ),
+	m_initialRenameSlots( 4 ),
+	m_uploadReserve( 0 ),
 	m_needsSwapChainRebuild( false ),
 	m_vkCmdBeginRendering( nullptr ),
 	m_vkCmdEndRendering( nullptr ),
@@ -1322,6 +1332,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 
 	m_recordingFrame = 0;
 	m_flushedFrame = 0;
+	m_renderedFrameCache = 0;
 
 	m_samplerStateFactory.Clear();
 
@@ -1378,12 +1389,10 @@ void Tr2PrimaryRenderContextAL::Destroy()
 			m_frameData[i].imageAvailableSemaphore = VK_NULL_HANDLE;
 		}
 
-		for( auto it = begin( m_frameData[i].pendingDestroys ); it != end( m_frameData[i].pendingDestroys ); ++it )
-		{
-			( *it->destroyFunction )( m_device, it->object, nullptr );
-		}
-		m_frameData[i].pendingDestroys.clear();
+		RunPendingDestroysVulkan( m_frameData[i].pendingDestroys );
 	}
+	// After every pending range free, so the blocks go with nothing still pointing into them.
+	m_memoryBlocks.Destroy( m_device );
 
 	for( size_t i = 0; i < m_finishedRenderingSemaphores.size(); ++i )
 	{
@@ -1481,6 +1490,7 @@ void Tr2PrimaryRenderContextAL::QuiesceSwapChainStateVulkan()
 	{
 		m_frameData[i].submittedFrame = 0;
 	}
+	RefreshRenderedFrameCacheVulkan();
 
 	// The back buffer's image views are ours and have to go; its images belong to the
 	// swapchain and Tr2TextureAL::Destroy already knows not to touch those.
@@ -1969,6 +1979,7 @@ ALResult Tr2PrimaryRenderContextAL::FlushAndSyncVulkan()
 	// completed. Callers that flushed in order to read something back need this to be
 	// visible immediately -- Tr2FenceAL::Wait is exactly that caller.
 	m_flushedFrame = m_recordingFrame;
+	RefreshRenderedFrameCacheVulkan();
 
 	// Carry on recording into the same command buffer. vkBeginCommandBuffer implicitly
 	// resets it because the pool carries VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT.
@@ -2027,52 +2038,12 @@ ALResult Tr2PrimaryRenderContextAL::AllocateUploadChunkVulkan( VkDeviceSize size
 	VkDeviceSize start = startIn( chunk );
 	if( chunk.buffer == VK_NULL_HANDLE || start + size > chunk.size )
 	{
-		// The chunk retires with this frame, not now: copies recorded earlier this frame
-		// still read it, and DestroyLater frees it when this slot's fence has passed.
-		if( chunk.buffer != VK_NULL_HANDLE )
-		{
-			vkUnmapMemory( m_device, chunk.memory );
-			DestroyLaterVulkan( chunk.buffer, &vkDestroyBuffer );
-			DestroyLaterVulkan( chunk.memory, &vkFreeMemory );
-			chunk = UploadChunk();
-		}
 		// Doubling, from a megabyte: a frame's synchronized writes are a few screen quads and
 		// a light buffer, and a chunk that was too small once is replaced by one that will
 		// not be for that frame's shape again.
 		VkDeviceSize wanted = std::max<VkDeviceSize>( VkDeviceSize( 1 ) << 20, ( size + addressAlignment ) * 2 );
-		wanted = std::max( wanted, chunk.size * 2 );
-		// Ray tracing reads its per-frame data from here too (shader binding tables, TLAS
-		// instance descriptors), by device address; a device without acceleration structures
-		// keeps the transfer-source chunk it always had.
-		VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-		if( m_caps.SupportsAccelerationStructuresVulkan() )
-		{
-			usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
-		}
-		if( m_caps.SupportsRaytracing() )
-		{
-			usage |= VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR;
-		}
-		FORWARD_HR( TrinityALImpl::CreateBuffer( chunk.buffer, chunk.memory, size_t( wanted ), usage,
-			VkMemoryPropertyFlagBits( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ), *this ) );
-		void* base = nullptr;
-		const ALResult mappedResult = Vk2Al( vkMapMemory( m_device, chunk.memory, 0, VK_WHOLE_SIZE, 0, &base ) );
-		if( FAILED( mappedResult ) )
-		{
-			DestroyLaterVulkan( chunk.buffer, &vkDestroyBuffer );
-			DestroyLaterVulkan( chunk.memory, &vkFreeMemory );
-			chunk = UploadChunk();
-			return mappedResult;
-		}
-		if( usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT )
-		{
-			VkBufferDeviceAddressInfo addressInfo = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
-			addressInfo.buffer = chunk.buffer;
-			chunk.address = m_raytracing.getBufferDeviceAddress( m_device, &addressInfo );
-		}
-		chunk.mapped = static_cast<uint8_t*>( base );
-		chunk.size = wanted;
-		chunk.used = 0;
+		wanted = std::max( wanted, m_uploadReserve );
+		FORWARD_HR( ReplaceUploadChunkVulkan( chunk, wanted ) );
 		start = startIn( chunk );
 	}
 	buffer = chunk.buffer;
@@ -2080,6 +2051,101 @@ ALResult Tr2PrimaryRenderContextAL::AllocateUploadChunkVulkan( VkDeviceSize size
 	mapped = chunk.mapped + start;
 	chunk.used = start + size;
 	return S_OK;
+}
+
+ALResult Tr2PrimaryRenderContextAL::ReplaceUploadChunkVulkan( UploadChunk& chunk, VkDeviceSize wanted )
+{
+	// The chunk retires with this frame, not now: copies recorded earlier this frame
+	// still read it, and DestroyLater frees it when this slot's fence has passed.
+	if( chunk.buffer != VK_NULL_HANDLE )
+	{
+		vkUnmapMemory( m_device, chunk.memory );
+		DestroyLaterVulkan( chunk.buffer, &vkDestroyBuffer );
+		DestroyLaterVulkan( chunk.memory, &vkFreeMemory );
+		chunk = UploadChunk();
+	}
+	// Ray tracing reads its per-frame data from here too (shader binding tables, TLAS
+	// instance descriptors), by device address; a device without acceleration structures
+	// keeps the transfer-source chunk it always had.
+	VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+	if( m_caps.SupportsAccelerationStructuresVulkan() )
+	{
+		usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+	}
+	if( m_caps.SupportsRaytracing() )
+	{
+		usage |= VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR;
+	}
+	FORWARD_HR( TrinityALImpl::CreateBuffer( chunk.buffer, chunk.memory, size_t( wanted ), usage,
+		VkMemoryPropertyFlagBits( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ), *this ) );
+	void* base = nullptr;
+	const ALResult mappedResult = Vk2Al( vkMapMemory( m_device, chunk.memory, 0, VK_WHOLE_SIZE, 0, &base ) );
+	if( FAILED( mappedResult ) )
+	{
+		DestroyLaterVulkan( chunk.buffer, &vkDestroyBuffer );
+		DestroyLaterVulkan( chunk.memory, &vkFreeMemory );
+		chunk = UploadChunk();
+		return mappedResult;
+	}
+	if( usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT )
+	{
+		VkBufferDeviceAddressInfo addressInfo = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+		addressInfo.buffer = chunk.buffer;
+		chunk.address = m_raytracing.getBufferDeviceAddress( m_device, &addressInfo );
+	}
+	chunk.mapped = static_cast<uint8_t*>( base );
+	chunk.size = wanted;
+	chunk.used = 0;
+	return S_OK;
+}
+
+ALResult Tr2PrimaryRenderContextAL::ReserveBufferRingsVulkan( uint32_t constantSlots, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools )
+{
+	// A ring needs two slots to rename at all; one slot is a buffer written in place.
+	const uint32_t cap = BufferRingSlotCapVulkan();
+	auto clampSlots = [cap]( uint32_t slots ) {
+		slots = std::max( slots, 2u );
+		return cap >= 2 ? std::min( slots, cap ) : slots;
+	};
+	if( constantSlots )
+	{
+		m_initialConstantSlots = clampSlots( constantSlots );
+	}
+	if( vertexSlots )
+	{
+		m_initialRenameSlots = clampSlots( vertexSlots );
+	}
+	if( !IsValid() )
+	{
+		return uploadBytes || descriptorPools ? E_INVALIDCALL : S_OK;
+	}
+	if( uploadBytes )
+	{
+		m_uploadReserve = std::max<VkDeviceSize>( m_uploadReserve, uploadBytes );
+		// Every slot's chunk, not only the recording one's: DestroyLaterVulkan frees a retired
+		// chunk after this frame, by which time the earlier frames that may read it are done too.
+		for( UploadChunk& chunk : m_upload )
+		{
+			if( chunk.size < m_uploadReserve )
+			{
+				FORWARD_HR( ReplaceUploadChunkVulkan( chunk, m_uploadReserve ) );
+			}
+		}
+	}
+	if( descriptorPools )
+	{
+		FORWARD_HR( ReserveConstantPoolsVulkan( descriptorPools ) );
+	}
+	return S_OK;
+}
+
+void Tr2PrimaryRenderContextAL::ResetPipelineCreationCountsVulkan()
+{
+	for( uint32_t kind = 0; kind < PIPELINE_KIND_COUNT; ++kind )
+	{
+		m_pipelinesCreated[kind] = 0;
+		m_pipelinesPrepared[kind] = 0;
+	}
 }
 
 ALResult Tr2PrimaryRenderContextAL::AllocateRtScratchVulkan( VkDeviceSize size, VkDeviceAddress& address )
@@ -2183,10 +2249,13 @@ uint64_t Tr2PrimaryRenderContextAL::GetRenderedFrameNumber() const
 	// Then pull it back below anything still in flight. The answer has to be "every frame
 	// up to N is done", not "some frame N is done", because that is what the callers
 	// compare against -- and with VIRTUAL_FRAMES in flight the newest fence can signal
-	// while an older one has not.
+	// while an older one has not. A slot whose fence is not pending is not in flight: BeginFrame
+	// waited on it and reset it, or its submit failed. Polling that reset fence would hold the
+	// answer three frames behind for the whole frame.
 	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
 	{
 		if( m_frameData[i].submittedFrame != 0 &&
+			m_frameData[i].fencePending &&
 			vkGetFenceStatus( m_device, m_frameData[i].fence ) != VK_SUCCESS &&
 			rendered > m_frameData[i].submittedFrame - 1 )
 		{
@@ -2195,6 +2264,88 @@ uint64_t Tr2PrimaryRenderContextAL::GetRenderedFrameNumber() const
 	}
 
 	return rendered > m_flushedFrame ? rendered : m_flushedFrame;
+}
+
+void Tr2PrimaryRenderContextAL::RunPendingDestroysVulkan( std::vector<PendingDestroy>& pendingDestroys )
+{
+	for( const PendingDestroy& pending : pendingDestroys )
+	{
+		if( pending.destroyFunction )
+		{
+			( *pending.destroyFunction )( m_device, pending.object, nullptr );
+		}
+		else
+		{
+			m_memoryBlocks.Free( m_device, pending.range );
+		}
+	}
+	pendingDestroys.clear();
+}
+
+void Tr2PrimaryRenderContextAL::RefreshRenderedFrameCacheVulkan()
+{
+	const uint64_t rendered = GetRenderedFrameNumber();
+	const uint64_t beforeRecording = m_recordingFrame > 0 ? m_recordingFrame - 1 : 0;
+	m_renderedFrameCache = rendered < beforeRecording ? rendered : beforeRecording;
+}
+
+bool Tr2PrimaryRenderContextAL::WaitForFrameVulkan( uint64_t frame )
+{
+	if( frame <= m_renderedFrameCache )
+	{
+		return true;
+	}
+	if( frame >= m_recordingFrame )
+	{
+		return false;
+	}
+	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
+	{
+		if( m_frameData[i].submittedFrame != frame )
+		{
+			continue;
+		}
+		// A slot whose fence is not pending was either waited on and reset by BeginFrame, or
+		// its submit failed and the GPU never ran it. The fence is left signalled: BeginFrame
+		// waits on it again and resets it.
+		if( m_frameData[i].fencePending &&
+			vkWaitForFences( m_device, 1, &m_frameData[i].fence, VK_FALSE, FRAME_FENCE_TIMEOUT_NS ) != VK_SUCCESS )
+		{
+			return false;
+		}
+		RefreshRenderedFrameCacheVulkan();
+		return true;
+	}
+	// No frame slot holds it: the frame was begun and abandoned without a submit, or its slot
+	// has been reused, which BeginFrame does only after waiting on the slot's fence.
+	return true;
+}
+
+Tr2PrimaryRenderContextAL::RingSlotAtCapVulkan Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan( BufferRingKindVulkan kind, uint64_t slotFrame )
+{
+	if( !g_bufferRingNoOverwriteVulkan )
+	{
+		++m_bufferRingEvents[kind][BUFFER_RING_OVERWRITE];
+		return RingSlotAtCapVulkan::REUSE;
+	}
+	if( WaitForFrameVulkan( slotFrame ) )
+	{
+		++m_bufferRingEvents[kind][BUFFER_RING_WAIT];
+		return RingSlotAtCapVulkan::REUSE;
+	}
+	++m_bufferRingEvents[kind][BUFFER_RING_SPILL];
+	return RingSlotAtCapVulkan::SPILL;
+}
+
+void Tr2PrimaryRenderContextAL::ResetBufferRingEventCountsVulkan()
+{
+	for( auto& kind : m_bufferRingEvents )
+	{
+		for( auto& count : kind )
+		{
+			count = 0;
+		}
+	}
 }
 
 ALResult Tr2PrimaryRenderContextAL::BeginFrame()
@@ -2261,12 +2412,9 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 		vkResetFences( m_device, 1, &m_frameData[m_frameIndex].fence );
 		m_frameData[m_frameIndex].fencePending = false;
 	}
+	RefreshRenderedFrameCacheVulkan();
 
-	for( auto it = begin( m_frameData[m_frameIndex].pendingDestroys ); it != end( m_frameData[m_frameIndex].pendingDestroys ); ++it )
-	{
-		( *it->destroyFunction )( m_device, it->object, nullptr );
-	}
-	m_frameData[m_frameIndex].pendingDestroys.clear();
+	RunPendingDestroysVulkan( m_frameData[m_frameIndex].pendingDestroys );
 
 
 	CR_RETURN_HR( Vk2Al( vkAcquireNextImageKHR( m_device, m_swapChain, UINT64_MAX, m_frameData[m_frameIndex].imageAvailableSemaphore, VK_NULL_HANDLE, &m_currentImage ) ) );

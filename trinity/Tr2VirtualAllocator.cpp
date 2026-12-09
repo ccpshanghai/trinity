@@ -4,11 +4,15 @@
 
 #include "Tr2VirtualAllocator.h"
 
+// A Vulkan build takes VMA's implementation from TrinityAL_vulkan (trinityal/vulkan/VmaImpl.cpp),
+// which uses it as well; the other backends compile it here.
+#if TRINITY_PLATFORM != TRINITY_VULKAN
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 0
 #define VMA_VULKAN_VERSION 1000000
 #define VMA_STATS_STRING_ENABLED 0
 #define VMA_IMPLEMENTATION
+#endif
 #include "vk_mem_alloc.h"
 
 Tr2VirtualAllocator::Tr2VirtualAllocator( size_t blockSize, size_t maxSize, size_t initialSize ) :

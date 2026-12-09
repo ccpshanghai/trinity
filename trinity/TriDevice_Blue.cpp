@@ -216,6 +216,94 @@ const Be::ClassInfo* TriDevice::ExposeToBlue()
 		MAP_ATTRIBUTE( "multiSampleType", mPresentParam.msaaType, "na", Be::READWRITE | Be::NOTIFY | Be::PERSIST )
 		MAP_ATTRIBUTE_WITH_CHOOSER( "presentationInterval", mPresentParam.presentInterval, "na", Be::READWRITE | Be::NOTIFY | Be::PERSIST | Be::ENUM, Tr2RenderContextEnum_PresentInterval_Chooser )
 		MAP_PROPERTY_READONLY( "presentMode", GetPresentMode, "The swapchain's present mode as chosen for presentationInterval among the surface's: IMMEDIATE, MAILBOX, FIFO or FIFO_RELAXED (Vulkan); empty with no swapchain and on other backends. A presentationInterval change applies at the next RefreshDeviceResources" )
+		MAP_METHOD_AND_WRAP(
+			"GetBufferRingOverflows",
+			GetBufferRingOverflows,
+			"What the Vulkan constant-buffer and vertex/index-buffer rings did at their slot cap (setting vulkanRenameSlotCap)\n"
+			"since the device was created or ResetBufferRingOverflows. A wait blocked on the frame that last took the slot; a\n"
+			"spill gave the ring a fresh allocation because the slot belongs to the frame being recorded; an overwrite reused a\n"
+			"slot the GPU may still read (only with setting vulkanBufferRingNoOverwrite off). Empty on other backends.\n"
+			":rtype: dict[str, int] -- constantWaits, constantSpills, constantOverwrites, vertexWaits, vertexSpills, vertexOverwrites" )
+		MAP_METHOD_AND_WRAP(
+			"GetBufferRingOverflowCount",
+			GetBufferRingOverflowCount,
+			"One count of GetBufferRingOverflows by its key, for callers that cannot take a dict; 0 for an unknown key.\n"
+			":param key: constantWaits, constantSpills, constantOverwrites, vertexWaits, vertexSpills or vertexOverwrites\n"
+			":type key: str\n"
+			":rtype: int" )
+		MAP_METHOD_AND_WRAP(
+			"ResetBufferRingOverflows",
+			ResetBufferRingOverflows,
+			"Sets every count of GetBufferRingOverflows to 0." )
+		MAP_METHOD_AND_WRAP(
+			"ProbeBufferRing",
+			ProbeBufferRing,
+			"Checks that no buffer-ring slot is overwritten while the GPU may read it (Vulkan). Takes `locks` slots of the probe's\n"
+			"ring of `kind`, writes a unique stamp into each and records a GPU copy of the slot right after the write. The rings\n"
+			"live until CheckBufferRingProbe, so calls in several frames share them. Call while a frame is recording (from Python).\n"
+			":param kind: 'constant' (a constant buffer's Lock) or 'vertex' (a renaming vertex buffer's MapForWriting)\n"
+			":type kind: str\n"
+			":param locks: how many slots to take, at least 1\n"
+			":type locks: int\n"
+			":rtype: int -- the ring's slot count after the call; -1 on failure (logged) and on other backends" )
+		MAP_METHOD_AND_WRAP(
+			"GetVulkanMemoryStats",
+			GetVulkanMemoryStats,
+			"The Vulkan buffer memory the device holds now. blocks and blockBytes are the shared memory blocks;\n"
+			"subAllocations/subAllocatedBytes count buffers whose memory is a range of a block, dedicatedAllocations/\n"
+			"dedicatedBytes buffers with an allocation of their own (setting vulkanSubAllocation off when they were created).\n"
+			"The same four counts per usage are prefixed vertex, index, constant or other, e.g. vertexSubAllocations.\n"
+			"Buffers only: images and the device's upload memory are not counted. Empty on other backends.\n"
+			":rtype: dict[str, int]" )
+		MAP_METHOD_AND_WRAP(
+			"GetVulkanMemoryStat",
+			GetVulkanMemoryStat,
+			"One count of GetVulkanMemoryStats by its key, for callers that cannot take a dict; 0 for an unknown key.\n"
+			":param key: a key of GetVulkanMemoryStats, e.g. vertexSubAllocations\n"
+			":type key: str\n"
+			":rtype: int" )
+		MAP_METHOD_AND_WRAP(
+			"GetPipelineStats",
+			GetPipelineStats,
+			"The pipelines the Vulkan device created lazily, at their first draw or dispatch, since it was created or\n"
+			"ResetPipelineStats. graphics and compute count every pipeline created; preparedGraphics and preparedCompute\n"
+			"those created in prepare-only mode (EveSpaceSceneRenderDriver.Prewarm); graphicsCached is the graphics\n"
+			"pipelines the device holds now (not reset). Empty on other backends.\n"
+			":rtype: dict[str, int]" )
+		MAP_METHOD_AND_WRAP(
+			"GetPipelineStat",
+			GetPipelineStat,
+			"One count of GetPipelineStats by its key, for callers that cannot take a dict; 0 for an unknown key.\n"
+			":param key: graphics, compute, preparedGraphics, preparedCompute or graphicsCached\n"
+			":type key: str\n"
+			":rtype: int" )
+		MAP_METHOD_AND_WRAP(
+			"ResetPipelineStats",
+			ResetPipelineStats,
+			"Sets the created and prepared counts of GetPipelineStats to 0." )
+		MAP_METHOD_AND_WRAP(
+			"ReserveBufferRings",
+			ReserveBufferRings,
+			"Sizes the Vulkan buffer rings ahead of a load, so its first frames do not grow them. An argument of 0 leaves its\n"
+			"part alone. Holds until the device is destroyed. Does nothing with the setting renderWarmup off. Call while a\n"
+			"frame is recording (from Python).\n"
+			":param constantSlots: slots a lockable constant buffer created from then on starts with (default 4; at least 2,\n"
+			"    at most the setting vulkanRenameSlotCap)\n"
+			":type constantSlots: int\n"
+			":param vertexSlots: the same for a renaming (CPU-written) vertex or index buffer\n"
+			":type vertexSlots: int\n"
+			":param uploadBytes: each frame slot's upload memory grows to at least this many bytes now and stays at least\n"
+			"    that large\n"
+			":type uploadBytes: int\n"
+			":param descriptorPools: each frame slot gets at least this many constant descriptor pools now\n"
+			":type descriptorPools: int\n"
+			":rtype: bool -- false (logged) when the memory or pools could not be had, and on other backends" )
+		MAP_METHOD_AND_WRAP(
+			"CheckBufferRingProbe",
+			CheckBufferRingProbe,
+			"Waits for the copies ProbeBufferRing recorded (a GPU flush) and ends the probe.\n"
+			":rtype: int -- how many copies read another stamp than their lock wrote (0: nothing was overwritten); -1 when nothing\n"
+			"        was probed or a readback failed (logged)" )
 
 		MAP_ATTRIBUTE( "adapterWidth", mDisplayMode.width, "na", Be::READ )
 		MAP_ATTRIBUTE( "adapterHeight", mDisplayMode.height, "na", Be::READ )
@@ -283,7 +371,16 @@ const Be::ClassInfo* TriDevice::ExposeToBlue()
 		MAP_ATTRIBUTE(
 			"supportedUpscalingTechniques",
 			m_supportedUpscalingTechniques,
-			"List of the supported upscaling techniques.\n",
+			"List of the supported upscaling techniques. Once the device exists, SetUpscaling refuses a technique it does not\n"
+			"list (with the setting upscalingRequestChecks on).\n",
+			Be::READ )
+
+		MAP_ATTRIBUTE(
+			"deviceResetCount",
+			m_deviceResetCount,
+			"Device resets since the process started, whatever caused them. An upscaling request resets the device only\n"
+			"when it changes the applied technique, setting or frame generation.\n"
+			":jessica-group: Upscaling\n",
 			Be::READ )
 
 		MAP_PROPERTY(
@@ -462,7 +559,11 @@ const Be::ClassInfo* TriDevice::ExposeToBlue()
 		MAP_METHOD_AND_WRAP(
 			"SetUpscaling",
 			SetUpscaling,
-			"Sets an upscaling technique on the device with the requested setting and framegeneration\n"
+			"Requests an upscaling technique with a setting and frame generation; the next render tick applies it and resets\n"
+			"the device when the applied state changes (upscalingTechnique, upscalingSetting and frameGeneration read what\n"
+			"is applied). With the setting upscalingRequestChecks on (the default): a technique supportedUpscalingTechniques\n"
+			"does not list is refused and logged once the device exists, and the current upscaler keeps running; the setting\n"
+			"and frame generation are sanitised for the technique; a request equal to the last one does nothing.\n"
 			":param technique: the technique to use (type Tr2UpscalingAL::Technique)\n"
 			":param setting: the setting to use (type Tr2UpscalingAL::Setting)\n"
 			":param frameGeneration: framegeneration on/off (type bool)" )

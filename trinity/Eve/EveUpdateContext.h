@@ -7,6 +7,7 @@
 #include "../TbbStub.h"
 #include <TriFrustum.h>
 #include <IEveBallpark.h>
+#include "SpaceObject/Attachments/Sets/EveSpaceObjectAttachmentUtils.h"
 
 BLUE_DECLARE( Tr2DataTextureManager );
 
@@ -179,6 +180,21 @@ public:
 		return m_invLodFactor;
 	}
 
+	// The smallest pixel diameter, in render-size pixels, an owner must be drawn at for its
+	// attachments of this kind to draw their quads and add their lights. 0 culls nothing.
+	void SetAttachmentMinPixelDiameter( EveAttachmentKind kind, float pixels )
+	{
+		m_attachmentMinPixelDiameter[size_t( kind )] = pixels;
+	}
+
+	// True when attachments of this kind on an owner drawn pixelDiameter pixels across are culled.
+	// A negative pixelDiameter means the size is unknown and culls nothing.
+	bool IsAttachmentCulled( EveAttachmentKind kind, float pixelDiameter ) const
+	{
+		float minimum = m_attachmentMinPixelDiameter[size_t( kind )];
+		return minimum > 0.f && pixelDiameter >= 0.f && pixelDiameter < minimum;
+	}
+
 	void SetFrustum( TriFrustum frustum )
 	{
 		m_frustum = frustum;
@@ -213,6 +229,7 @@ private:
 	float m_lowDetailThreshold;
 	float m_lodFactor;
 	float m_invLodFactor;
+	float m_attachmentMinPixelDiameter[size_t( EveAttachmentKind::COUNT )] = {};
 	TriFrustum m_frustum;
 };
 

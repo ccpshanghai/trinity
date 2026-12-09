@@ -250,7 +250,7 @@ void Tr2InstancedMesh::GetBatches( ITriRenderBatchAccumulator* batches,
 	}
 
 	auto instanceData = instanceGeometryResource->GetInstanceData( m_instanceMeshIndex, screenSize );
-	if( instanceData.count == 0 )
+	if( instanceData.count == 0 && !Tr2Renderer::IsPreparingPipelines() )
 	{
 		return;
 	}

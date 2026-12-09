@@ -90,13 +90,16 @@ void EveChildParticleSystem::Setup( const Vector3* scale, const Quaternion* rota
 void EveChildParticleSystem::UpdateVisibility( const EveUpdateContext& updateContext, const Matrix& parentTransform, Tr2Lod parentLod )
 {
 	auto& frustum = updateContext.GetFrustum();
-	m_isVisible = m_display && m_hasUpdated && frustum.IsSphereVisible( &m_boundingSphere );
-	if( m_isVisible )
+	// With no live particles the bounding sphere is empty and culls the system, so while
+	// pipelines are prepared the system is drawn wherever it is.
+	const bool preparing = Tr2Renderer::IsPreparingPipelines();
+	m_isVisible = m_display && m_hasUpdated && ( preparing || frustum.IsSphereVisible( &m_boundingSphere ) );
+	if( m_isVisible && !preparing )
 	{
 		m_currentScreenSize = frustum.GetPixelSizeAccrossEst( &m_lodSphere );
 		m_isVisible &= m_currentScreenSize >= m_minScreenSize * updateContext.GetLodFactor();
 	}
-	else
+	else if( !m_isVisible )
 	{
 		m_currentScreenSize = -1;
 	}
@@ -227,7 +230,7 @@ void EveChildParticleSystem::UpdateAsyncronous( const EveUpdateContext& updateCo
 	if( !m_particleEmitters.empty() )
 	{
 		float emitCountFactor = 1.f;
-		if( !params.isVisible || !m_display )
+		if( !params.isVisible || !m_display || Tr2Renderer::IsPreparingPipelines() )
 		{
 			emitCountFactor = 0;
 		}

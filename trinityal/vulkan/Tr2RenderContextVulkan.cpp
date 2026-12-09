@@ -467,6 +467,10 @@ ALResult Tr2RenderContextAL::Clear(
 	uint32_t stencil,
 	uint32_t slot ) throw( )
 {
+	if( m_prepareOnly )
+	{
+		return S_OK;
+	}
 	if( DrawLogEnabled() )
 	{
 		++g_drawLogClears;
@@ -1288,6 +1292,10 @@ ALResult Tr2RenderContextAL::DrawIndexedPrimitive(
 	uint32_t minimumIndex ) throw( )
 {
 	SetPipeline();
+	if( m_prepareOnly )
+	{
+		return S_OK;
+	}
 
 	auto vc = m_primitiveToVertexCount.first * primitiveCount + m_primitiveToVertexCount.second;
 	CCP_STATS_ADD( vertexCount, vc );
@@ -1314,6 +1322,10 @@ ALResult Tr2RenderContextAL::DrawIndexedPrimitive(
 ALResult Tr2RenderContextAL::DrawPrimitive( uint32_t startVertex, uint32_t primitiveCount ) throw( )
 {
 	SetPipeline();
+	if( m_prepareOnly )
+	{
+		return S_OK;
+	}
 
 	auto vc = m_primitiveToVertexCount.first * primitiveCount + m_primitiveToVertexCount.second;
 	CCP_STATS_ADD( vertexCount, vc );
@@ -1331,6 +1343,10 @@ ALResult Tr2RenderContextAL::DrawIndexedInstanced(
 	uint32_t numInstances ) throw( )
 {
 	SetPipeline();
+	if( m_prepareOnly )
+	{
+		return S_OK;
+	}
 
 	auto vc = m_primitiveToVertexCount.first * primitiveCount + m_primitiveToVertexCount.second;
 	CCP_STATS_ADD( vertexCount, vc * numInstances );
@@ -1354,6 +1370,10 @@ ALResult Tr2RenderContextAL::DrawIndexedInstanced(
 	uint32_t startInstanceLocation ) throw( )
 {
 	SetPipeline();
+	if( m_prepareOnly )
+	{
+		return S_OK;
+	}
 
 	CCP_STATS_ADD( vertexCount, indexCountPerInstance * instanceCount );
 	CountDrawForLogVulkan( uint64_t( indexCountPerInstance ) * instanceCount );
@@ -1375,6 +1395,10 @@ ALResult Tr2RenderContextAL::DrawInstanced(
 	uint32_t startInstanceLocation ) throw( )
 {
 	SetPipeline();
+	if( m_prepareOnly )
+	{
+		return S_OK;
+	}
 
 	CCP_STATS_ADD( vertexCount, vertexCountPerInstance * instanceCount );
 	CountDrawForLogVulkan( uint64_t( vertexCountPerInstance ) * instanceCount );
@@ -1395,6 +1419,10 @@ ALResult Tr2RenderContextAL::DrawInstancedIndirect( Tr2BufferAL& params, uint32_
 		return E_INVALIDARG;
 	}
 	SetPipeline();
+	if( m_prepareOnly )
+	{
+		return S_OK;
+	}
 
 	// drawCount 1, so the stride is never read; passing 0 for it is the documented way of
 	// saying so rather than an oversight.
@@ -1409,6 +1437,10 @@ ALResult Tr2RenderContextAL::DrawIndexedInstancedIndirect( Tr2BufferAL& params, 
 		return E_INVALIDARG;
 	}
 	SetPipeline();
+	if( m_prepareOnly )
+	{
+		return S_OK;
+	}
 
 	vkCmdDrawIndexedIndirect( m_commandBuffer, params.m_buffer->GetBufferVulkan(), offset, 1, 0 );
 	return S_OK;
@@ -1456,6 +1488,10 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2TextureAL& rt, uint32_t mip, con
 	{
 		return E_INVALIDARG;
 	}
+	if( m_prepareOnly )
+	{
+		return S_OK;
+	}
 	VkClearColorValue clearColor;
 	memcpy( clearColor.float32, values, sizeof( clearColor.float32 ) );
 
@@ -1472,6 +1508,10 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2TextureAL& rt, uint32_t mip, con
 	if( !rt.IsValid() )
 	{
 		return E_INVALIDARG;
+	}
+	if( m_prepareOnly )
+	{
+		return S_OK;
 	}
 	VkClearColorValue clearColor;
 	memcpy( clearColor.uint32, values, sizeof( clearColor.uint32 ) );
@@ -1490,6 +1530,10 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2BufferAL& buffer, const float va
 	{
 		return E_INVALIDARG;
 	}
+	if( m_prepareOnly )
+	{
+		return S_OK;
+	}
 	uint32_t bits;
 	memcpy( &bits, &values[0], sizeof( bits ) );
 
@@ -1503,6 +1547,10 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2BufferAL& buffer, const uint32_t
 	if( !buffer.IsValid() )
 	{
 		return E_INVALIDARG;
+	}
+	if( m_prepareOnly )
+	{
+		return S_OK;
 	}
 
 	EndRenderPassVulkan();
@@ -1673,6 +1721,10 @@ ALResult Tr2RenderContextAL::SetPipeline()
 	{
 		RestoreProgramBindingsVulkan();
 	}
+	if( m_prepareOnly )
+	{
+		return PreparePipelineVulkan();
+	}
 	// Checked before the m_dirtyPass test rather than folded into SetPass, because a
 	// resource set can change without the pass source changing at all. Asking the set
 	// first means a pass only restarts when an image genuinely has to move -- marking the
@@ -1700,21 +1752,8 @@ ALResult Tr2RenderContextAL::SetPipeline()
 	// friends) exactly as VkRenderPass compatibility was before -- and PipelineSource does
 	// not describe the attachments at all. Without this, the first pipeline built for a
 	// colour-only pass was handed straight back for a pass that also had depth.
-	auto hash = m_pipelineSource.GetHash() ^ ( m_renderPassSource.GetHash() * 0x9e3779b9u )
-		// The sRGB write mask changes the attachment formats the pipeline is created
-		// against without touching either source struct, so it has to be in the key.
-		^ ( size_t( SrgbWriteMaskVulkan() ) * 0x85ebca6bu );
-	auto found = m_owner->m_pipelines.find( hash );
 	VkPipeline pipeline;
-	if( found == m_owner->m_pipelines.end() )
-	{
-		FORWARD_HR( CreatePipeline( pipeline ) );
-		m_owner->m_pipelines[hash] = pipeline;
-	}
-	else
-	{
-		pipeline = found->second;
-	}
+	FORWARD_HR( FindOrCreatePipelineVulkan( pipeline ) );
 	vkCmdBindPipeline( m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
 
 	// Descriptor set 1: whatever SetSrv/SetUav/SetSampler put in the current program's slots,
@@ -1729,6 +1768,75 @@ ALResult Tr2RenderContextAL::SetPipeline()
 	return S_OK;
 }
 
+ALResult Tr2RenderContextAL::FindOrCreatePipelineVulkan( VkPipeline& pipeline )
+{
+	// A stream the vertex layout does not read keeps the stride of whatever draw bound it last,
+	// and CreatePipeline ignores it. Left in the key, it gave one pipeline several keys depending
+	// on the draws before it, so a pipeline created ahead of time was not found by the real draw.
+	const uint32_t usedStreams = m_pipelineSource.m_layout.m_layout ? m_pipelineSource.m_layout.m_layout->m_streamCount : 0;
+	VkVertexInputBindingDescription unusedStreams[MAX_VERTEX_STREAMS];
+	for( uint32_t i = usedStreams; i < MAX_VERTEX_STREAMS; ++i )
+	{
+		unusedStreams[i] = m_pipelineSource.m_streams[i];
+		m_pipelineSource.m_streams[i] = VkVertexInputBindingDescription();
+	}
+	const size_t pipelineHash = m_pipelineSource.GetHash();
+	for( uint32_t i = usedStreams; i < MAX_VERTEX_STREAMS; ++i )
+	{
+		m_pipelineSource.m_streams[i] = unusedStreams[i];
+	}
+	auto hash = pipelineHash ^ ( m_renderPassSource.GetHash() * 0x9e3779b9u )
+		// The sRGB write mask changes the attachment formats the pipeline is created
+		// against without touching either source struct, so it has to be in the key.
+		^ ( size_t( SrgbWriteMaskVulkan() ) * 0x85ebca6bu );
+	auto found = m_owner->m_pipelines.find( hash );
+	if( found != m_owner->m_pipelines.end() )
+	{
+		pipeline = found->second;
+		return S_OK;
+	}
+	FORWARD_HR( CreatePipeline( pipeline ) );
+	m_owner->m_pipelines[hash] = pipeline;
+	m_owner->CountPipelineCreationVulkan( Tr2PrimaryRenderContextAL::PIPELINE_GRAPHICS, m_prepareOnly );
+	return S_OK;
+}
+
+ALResult Tr2RenderContextAL::PreparePipelineVulkan()
+{
+	// No SetPass: the key's attachment half comes from SetRenderTarget and SetDepthStencil, so
+	// the pipeline is the one a real draw would build without a rendering scope being opened.
+	// No bind either, and m_dirtyPso stays as it is: what the command buffer has bound is still
+	// what that flag describes.
+	if( m_rtPipelineSource )
+	{
+		RestoreProgramBindingsVulkan();
+	}
+	if( !m_pipelineSource.m_shaderProgram.m_program || !m_pipelineSource.m_layout.m_layout )
+	{
+		return E_INVALIDCALL;
+	}
+	VkPipeline pipeline;
+	return FindOrCreatePipelineVulkan( pipeline );
+}
+
+void Tr2RenderContextAL::SetPrepareOnlyVulkan( bool prepareOnly )
+{
+	if( prepareOnly == m_prepareOnly )
+	{
+		return;
+	}
+	if( prepareOnly )
+	{
+		EndRenderPassVulkan();
+	}
+	else
+	{
+		m_dirtyPass = true;
+		m_dirtyPso = true;
+	}
+	m_prepareOnly = prepareOnly;
+}
+
 void Tr2RenderContextAL::InvalidateAttachmentsVulkan()
 {
 	m_dirtyPass = true;
@@ -1736,7 +1844,7 @@ void Tr2RenderContextAL::InvalidateAttachmentsVulkan()
 
 VkImage Tr2RenderContextAL::TransitionForExternalVulkan( const Tr2TextureAL& texture, VkImageLayout layout )
 {
-	if( !texture.IsValid() )
+	if( !texture.IsValid() || m_prepareOnly )
 	{
 		return VK_NULL_HANDLE;
 	}
@@ -1770,7 +1878,7 @@ ALResult Tr2RenderContextAL::CopySubBuffer( Tr2BufferAL& dest, uint32_t destOffs
 	{
 		return E_INVALIDCALL;
 	}
-	if( length == 0 )
+	if( length == 0 || m_prepareOnly )
 	{
 		return S_OK;
 	}
@@ -1849,20 +1957,7 @@ ALResult Tr2RenderContextAL::AllocateConstantSetVulkan( VkDescriptorSetLayout la
 		const bool created = slot.current == slot.pools.size();
 		if( created )
 		{
-			// One set per SetConstants that actually changes something, so maxSets is a
-			// frame's budget rather than 1; a frame that needs more gets another pool.
-			VkDescriptorPoolSize poolSize = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CONSTANT_SETS_PER_FRAME * 4 };
-			VkDescriptorPoolCreateInfo poolInfo = {
-				VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-				nullptr,
-				0,
-				CONSTANT_SETS_PER_FRAME,
-				1,
-				&poolSize
-			};
-			VkDescriptorPool pool = VK_NULL_HANDLE;
-			CR_RETURN_HR( Vk2Al( vkCreateDescriptorPool( m_owner->m_device, &poolInfo, nullptr, &pool ) ) );
-			slot.pools.push_back( pool );
+			FORWARD_HR( AddConstantPoolVulkan( slot ) );
 			if( slot.pools.size() > 1 )
 			{
 				// Once per growth, and a slot only grows: says the per-pool budget is too small.
@@ -1886,6 +1981,41 @@ ALResult Tr2RenderContextAL::AllocateConstantSetVulkan( VkDescriptorSetLayout la
 		set = VK_NULL_HANDLE;
 		++slot.current;
 	}
+}
+
+ALResult Tr2RenderContextAL::AddConstantPoolVulkan( ConstantPoolSlotVulkan& slot )
+{
+	// One set per SetConstants that actually changes something, so maxSets is a
+	// frame's budget rather than 1; a frame that needs more gets another pool.
+	VkDescriptorPoolSize poolSize = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CONSTANT_SETS_PER_FRAME * 4 };
+	VkDescriptorPoolCreateInfo poolInfo = {
+		VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+		nullptr,
+		0,
+		CONSTANT_SETS_PER_FRAME,
+		1,
+		&poolSize
+	};
+	VkDescriptorPool pool = VK_NULL_HANDLE;
+	CR_RETURN_HR( Vk2Al( vkCreateDescriptorPool( m_owner->m_device, &poolInfo, nullptr, &pool ) ) );
+	slot.pools.push_back( pool );
+	return S_OK;
+}
+
+ALResult Tr2RenderContextAL::ReserveConstantPoolsVulkan( uint32_t pools )
+{
+	if( !m_owner )
+	{
+		return E_INVALIDCALL;
+	}
+	for( auto& slot : m_constantPools )
+	{
+		while( slot.pools.size() < pools )
+		{
+			FORWARD_HR( AddConstantPoolVulkan( slot ) );
+		}
+	}
+	return S_OK;
 }
 
 ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint, const TrinityALImpl::Tr2ShaderProgramAL* program )
@@ -2026,7 +2156,16 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 	}
 
 	VkPipeline pipeline;
-	FORWARD_HR( program->GetComputePipelineVulkan( pipeline ) );
+	bool created = false;
+	FORWARD_HR( program->GetComputePipelineVulkan( pipeline, &created ) );
+	if( created )
+	{
+		m_owner->CountPipelineCreationVulkan( Tr2PrimaryRenderContextAL::PIPELINE_COMPUTE, m_prepareOnly );
+	}
+	if( m_prepareOnly )
+	{
+		return S_OK;
+	}
 
 	// The draw path moves the resource set's images into the layouts its descriptors
 	// declare in SetPass; a dispatch has no pass, and so it bound the set with its images
@@ -2112,6 +2251,10 @@ ALResult Tr2RenderContextAL::DispatchRays( Tr2RtPipelineStateAL& pipeline, Tr2Rt
 	if( !rt || !rt->IsValid() || !table || !table->IsValid() )
 	{
 		return E_INVALIDARG;
+	}
+	if( m_prepareOnly )
+	{
+		return S_OK;
 	}
 	// The globals were bound for this pipeline: SetRtPipelineState selected it, as DX12 checks
 	// its root signature. Anything else would commit another layout's slots at set 1.
@@ -2437,7 +2580,7 @@ uint64_t Tr2RenderContextAL::GetNativeQueueFamily() const
 uint64_t Tr2RenderContextAL::GetNativeCommandBuffer()
 {
 	// Not a read-only getter: see the header, and spec §7.4.
-	if( !m_owner || m_commandBuffer == VK_NULL_HANDLE )
+	if( !m_owner || m_commandBuffer == VK_NULL_HANDLE || m_prepareOnly )
 	{
 		return 0;
 	}
@@ -2463,6 +2606,10 @@ ALResult Tr2RenderContextAL::BeginRenderPass()
 	// The frame graph asking for a scope, ahead of a step that will record draws through
 	// GetNativeCommandBuffer. SetPass is idempotent, so a caller that asks twice pays a
 	// branch, and one that asks when nothing is bound gets SetPass's own answer.
+	if( m_prepareOnly )
+	{
+		return S_OK;
+	}
 	return SetPass();
 }
 

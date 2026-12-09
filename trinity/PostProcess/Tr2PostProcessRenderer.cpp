@@ -683,6 +683,13 @@ void Tr2PostProcessRenderer::Execute(
 	const auto renderSize = TextureSize2D{ sourceBuffer->GetWidth(), sourceBuffer->GetHeight() };
 	auto displaySize = renderSize;
 
+	m_resetHistory = std::exchange( m_historyResetRequested, false );
+	if( m_resetHistory )
+	{
+		// Frame 0 blends with weight 0, so the accumulation holds only the current frame.
+		m_taaFrameCounter = 0;
+	}
+
 	GPU_REGION( renderContext, "Post-processing" );
 
 	Tr2PostProcess2Ptr postProcess = scene->GetPostProcess();
@@ -1414,7 +1421,7 @@ Tr2GpuResourcePool::Texture Tr2PostProcessRenderer::RenderUpscaling(
 	dispatchParameters.frameTimeDelta = TimeAsFloat( BeOS->GetCurrentFrameTime() - m_lastFrameTime ) * 1000.0f;
 	dispatchParameters.preExposure = 0.4f;
 	dispatchParameters.currentFrameIndex = Tr2Renderer::GetCurrentFrameCounter();
-	dispatchParameters.reset = false;
+	dispatchParameters.reset = m_resetHistory;
 
 	memcpy( dispatchParameters.cameraPos, &Tr2Renderer::GetViewPosition(), 3 * sizeof( float ) );
 	memcpy( dispatchParameters.cameraForward, &view.GetZ(), 3 * sizeof( float ) );

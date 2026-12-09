@@ -7,6 +7,7 @@
 #if TRINITY_PLATFORM == TRINITY_VULKAN
 
 #include "../include/Tr2ConstantBufferAL.h"
+#include "Tr2MemoryBlocksVulkan.h"
 
 namespace TrinityALImpl
 {
@@ -42,12 +43,13 @@ namespace TrinityALImpl
 		// time and puts it in the descriptor, and a descriptor that still names the old
 		// slot is how it knows the buffer was locked again.
 		VkDeviceSize GetOffsetVulkan() const { return VkDeviceSize( m_slot ) * m_stride; }
+		// How many slots the ring has now: 1 for a buffer that does not rename.
+		uint32_t GetSlotCountVulkan() const { return m_slotCount; }
 
 		// Copies the current slot's first `size` bytes (at most GetSize()) to `data`. For a
 		// ray tracing shader record, which holds a local constant buffer's bytes inline
 		// (Tr2RtShaderTableALVulkan) -- the snapshot DX12 takes with UploadConstants, taken
-		// here at table creation. Not to be called while a Lock is outstanding: the memory is
-		// mapped by Lock, and mapping it twice is invalid, not an error code.
+		// here at table creation.
 		ALResult ReadCurrentVulkan( void* data, uint32_t size ) const;
 
 		Tr2ALMemoryType GetMemoryClass() const;
@@ -58,12 +60,12 @@ namespace TrinityALImpl
 		Tr2ConstantBufferAL( const Tr2ConstantBufferAL& ) /* = delete */;
 		Tr2ConstantBufferAL& operator=( const Tr2ConstantBufferAL& ) /* = delete */;
 
-		// (Re)allocates m_buffer/m_memory with `slotCount` slots of m_stride bytes; the old
+		// (Re)allocates m_buffer/m_range with `slotCount` slots of m_stride bytes; the old
 		// allocation, if any, is destroyed once the frames that could read it are done.
 		ALResult AllocateSlotsVulkan( uint32_t slotCount );
 
 		VkBuffer m_buffer;
-		VkDeviceMemory m_memory;
+		MemoryRangeVulkan m_range;         // m_buffer's memory, mapped for its whole life
 		Tr2PrimaryRenderContextAL* m_owner;
 		uint32_t m_size;                   // what the caller asked for, and what a descriptor's range is
 		uint32_t m_stride;                 // m_size rounded up to the device's uniform offset alignment

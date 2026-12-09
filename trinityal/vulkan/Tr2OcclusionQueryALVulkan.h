@@ -68,7 +68,9 @@ namespace TrinityALImpl
 			{
 				return E_INVALIDCALL;
 			}
-			if( !renderContext.m_commandBuffer )
+			// Prepare-only mode records nothing, so a query is answered as if there were no
+			// command buffer.
+			if( !renderContext.m_commandBuffer || renderContext.IsPrepareOnlyVulkan() )
 			{
 				return E_INVALIDARG;
 			}
@@ -95,7 +97,9 @@ namespace TrinityALImpl
 			{
 				return E_INVALIDCALL;
 			}
-			if( !renderContext.m_commandBuffer )
+			// Prepare-only mode records nothing, so a query is answered as if there were no
+			// command buffer.
+			if( !renderContext.m_commandBuffer || renderContext.IsPrepareOnlyVulkan() )
 			{
 				return E_INVALIDARG;
 			}

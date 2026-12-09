@@ -2,6 +2,7 @@
 
 #include "StdAfx.h"
 #include "WithValidRenderContextFixture.h"
+#include <cmath>
 
 using namespace Tr2RenderContextEnum;
 
@@ -1929,7 +1930,7 @@ TEST_F( Rendering, CanPerformAlphaBlend )
 		for( uint32_t i = 0; i < textureSize; ++i )
 		{
 			float x = float( i ) / textureSize;
-			texturePixels0[i + j * textureSize] = ( toBytes( sqrt( 1 - x * x - y * y ) ) << 24 ) |
+			texturePixels0[i + j * textureSize] = ( toBytes( std::sqrt( 1 - x * x - y * y ) ) << 24 ) |
 				( toBytes( 1 - x ) << 16 ) |
 				( toBytes( 1 - y ) << 8 );
 		}

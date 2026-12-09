@@ -12,6 +12,24 @@
 #include "../include/Tr2TextureAL.h"
 #include "../include/upscaling/Tr2UpscalingAL.h"
 #include "../Tr2AdapterStructures.h"
+#include "Tr2MemoryBlocksVulkan.h"
+
+// The most slots a constant-buffer or renaming vertex/index-buffer ring grows to; at the cap a
+// busy slot is waited for or spilled (Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan).
+// Default 4096; values below 1 count as 1. Read at every Lock and MapForWriting, so a change
+// applies from the next one. trinity exposes it as the setting vulkanRenameSlotCap.
+extern uint32_t g_bufferRingSlotCapVulkan;
+
+// g_bufferRingSlotCapVulkan as the rings use it: at least 1.
+inline uint32_t BufferRingSlotCapVulkan()
+{
+	return g_bufferRingSlotCapVulkan > 0 ? g_bufferRingSlotCapVulkan : 1;
+}
+
+// True (default): a ring at its cap never hands out a slot the GPU may still read. False: the
+// slot is reused anyway and counted as an overwrite, the behaviour before waits and spills,
+// kept for A/B runs. trinity exposes it as the setting vulkanBufferRingNoOverwrite.
+extern bool g_bufferRingNoOverwriteVulkan;
 
 
 
@@ -104,6 +122,29 @@ public:
 		}
 	}
 
+	// Returns `range` to the block pools (or frees its dedicated memory) once this frame slot's
+	// fence has passed, in order with the DestroyLaterVulkan calls around it. An invalid range is
+	// ignored. Every buffer's range goes this way, so no range is reused while the GPU may read it.
+	void FreeMemoryRangeLaterVulkan( const TrinityALImpl::MemoryRangeVulkan& range )
+	{
+		if( !range.IsValid() )
+		{
+			return;
+		}
+		PendingDestroy pd = { VK_NULL_HANDLE, nullptr, range };
+		m_frameData[m_frameIndex].pendingDestroys.push_back( pd );
+	}
+
+	// The device's buffer memory pools (Tr2BufferALVulkan, Tr2ConstantBufferALVulkan).
+	TrinityALImpl::Tr2MemoryBlocksVulkan& GetMemoryBlocksVulkan()
+	{
+		return m_memoryBlocks;
+	}
+	const TrinityALImpl::Tr2MemoryBlocksVulkan& GetMemoryBlocksVulkan() const
+	{
+		return m_memoryBlocks;
+	}
+
 	VkBuffer GetZeroBufferVulkan() const;
 
 	// `size` bytes of host-visible, persistently mapped upload memory that stays valid until
@@ -178,6 +219,114 @@ public:
 	}
 	uint64_t GetRenderedFrameNumber() const;
 
+	// Whether a ring slot last taken in `slotFrame` (0: never taken) may still be read by the
+	// GPU. Answered from the rendered frame number cached at the frame start, at the last flush
+	// and at the last WaitForFrameVulkan, so it polls no fence. A slot of the frame being recorded
+	// is always in use, even after a FlushAndSyncVulkan, because draws recorded after the flush
+	// may still read it.
+	bool IsRingSlotInUseVulkan( uint64_t slotFrame ) const
+	{
+		return slotFrame != 0 && slotFrame > m_renderedFrameCache;
+	}
+
+	// What a buffer ring at its slot cap does with its next slot, which IsRingSlotInUseVulkan
+	// reported in use. REUSE: the slot is free to write (the GPU is done with it, or the
+	// no-overwrite switch is off). SPILL: the ring takes a fresh allocation of the same size and
+	// retires the old one through DestroyLaterVulkan.
+	enum class RingSlotAtCapVulkan
+	{
+		REUSE,
+		SPILL,
+	};
+
+	// The buffer rings whose cap events are counted apart.
+	enum BufferRingKindVulkan
+	{
+		BUFFER_RING_CONSTANT,  // Tr2ConstantBufferAL::Lock
+		BUFFER_RING_VERTEX,    // Tr2BufferAL::MapForWriting of a renaming vertex or index buffer
+		BUFFER_RING_KIND_COUNT
+	};
+
+	// What happened at a ring's cap.
+	enum BufferRingEventVulkan
+	{
+		BUFFER_RING_WAIT,      // waited for the frame that last took the slot
+		BUFFER_RING_SPILL,     // the slot belongs to the frame being recorded: a fresh allocation
+		BUFFER_RING_OVERWRITE, // the slot was reused while in use (only with g_bufferRingNoOverwriteVulkan off)
+		BUFFER_RING_EVENT_COUNT
+	};
+
+	// Decides, counts and carries out the cap case for a ring of `kind` whose next slot was last
+	// taken in `slotFrame`. With g_bufferRingNoOverwriteVulkan on, a slot of an earlier frame is
+	// waited for (WaitForFrameVulkan) and a slot the GPU cannot finish before this frame is
+	// submitted is spilled; nothing is overwritten and the queue is never drained. Main thread,
+	// while a frame is recording.
+	RingSlotAtCapVulkan ClaimRingSlotAtCapVulkan( BufferRingKindVulkan kind, uint64_t slotFrame );
+
+	// Blocks until the GPU has finished every read of frame `frame`, and returns true; false when
+	// that cannot happen before this frame is submitted: `frame` is the frame being recorded, or
+	// the fence wait failed. A frame that was never submitted, or whose frame slot has been
+	// reused since, counts as finished. Never drains the queue.
+	bool WaitForFrameVulkan( uint64_t frame );
+
+	// The cap events counted since the device was created or the last reset, by kind and event.
+	uint64_t GetBufferRingEventCountVulkan( BufferRingKindVulkan kind, BufferRingEventVulkan event ) const
+	{
+		return m_bufferRingEvents[kind][event];
+	}
+	void ResetBufferRingEventCountsVulkan();
+
+	// Sizes the buffer rings ahead of a load, so their first frames do not grow them:
+	// - `constantSlots` and `vertexSlots`: the slots a lockable constant buffer and a renaming
+	//   vertex/index buffer start with, for buffers created from then on. Clamped to at least 2
+	//   and at most the slot cap (vulkanRenameSlotCap) when that is 2 or more. 0 keeps the current
+	//   count; the default is 4.
+	// - `uploadBytes`: each frame slot's upload chunk grows to at least this size now, and a chunk
+	//   that is replaced later is never made smaller. 0 changes nothing.
+	// - `descriptorPools`: each frame slot gets at least this many constant descriptor pools now.
+	//   0 changes nothing.
+	// Holds until the device is destroyed. Main thread, while a frame is recording: a chunk the
+	// recording frame or an earlier one may still read is retired through DestroyLaterVulkan.
+	ALResult ReserveBufferRingsVulkan( uint32_t constantSlots, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools );
+	// The slot counts ReserveBufferRingsVulkan set, for Tr2ConstantBufferAL and Tr2BufferAL.
+	uint32_t GetInitialConstantSlotsVulkan() const
+	{
+		return m_initialConstantSlots;
+	}
+	uint32_t GetInitialRenameSlotsVulkan() const
+	{
+		return m_initialRenameSlots;
+	}
+
+	// The pipelines the device creates lazily, on their first draw or dispatch.
+	enum PipelineKindVulkan
+	{
+		PIPELINE_GRAPHICS,
+		PIPELINE_COMPUTE,
+		PIPELINE_KIND_COUNT
+	};
+	// Counts one pipeline of `kind` created, apart for those created in prepare-only mode.
+	void CountPipelineCreationVulkan( PipelineKindVulkan kind, bool prepareOnly )
+	{
+		++m_pipelinesCreated[kind];
+		if( prepareOnly )
+		{
+			++m_pipelinesPrepared[kind];
+		}
+	}
+	// The pipelines of `kind` created since the device was created or the last reset; with
+	// `preparedOnly`, only those created in prepare-only mode.
+	uint64_t GetPipelineCreationCountVulkan( PipelineKindVulkan kind, bool preparedOnly ) const
+	{
+		return preparedOnly ? m_pipelinesPrepared[kind] : m_pipelinesCreated[kind];
+	}
+	void ResetPipelineCreationCountsVulkan();
+	// The graphics pipelines the device holds, whoever created them.
+	size_t GetGraphicsPipelineCountVulkan() const
+	{
+		return m_pipelines.size();
+	}
+
 	// The device's minUniformBufferOffsetAlignment, for a constant buffer that hands out
 	// slots of itself at offsets (Tr2ConstantBufferALVulkan). Never below 16.
 	VkDeviceSize GetUniformBufferOffsetAlignmentVulkan() const;
@@ -206,11 +355,16 @@ private:
 
 	typedef void( VKAPI_CALL *DestroyFunction )( VkDevice, VkBuffer, const VkAllocationCallbacks* );
 
+	// A handle and its destroy function, or, with no destroy function, a memory range to free.
 	struct PendingDestroy
 	{
 		VkBuffer object;
 		DestroyFunction destroyFunction;
+		TrinityALImpl::MemoryRangeVulkan range;
 	};
+	void RunPendingDestroysVulkan( std::vector<PendingDestroy>& pendingDestroys );
+
+	TrinityALImpl::Tr2MemoryBlocksVulkan m_memoryBlocks;
 
 	struct FrameData 
 	{
@@ -269,6 +423,9 @@ private:
 	UploadChunk m_upload[VIRTUAL_FRAMES];
 	// Both AllocateUploadVulkan: `addressAlignment` 0 aligns the offset to 16 and needs no address.
 	ALResult AllocateUploadChunkVulkan( VkDeviceSize size, VkDeviceSize addressAlignment, VkBuffer& buffer, VkDeviceSize& offset, void*& mapped );
+	// Retires `chunk` (if any) through DestroyLaterVulkan and gives it a fresh, mapped buffer of
+	// `size` bytes.
+	ALResult ReplaceUploadChunkVulkan( UploadChunk& chunk, VkDeviceSize size );
 	void DestroyUploadVulkan();
 
 	// AllocateRtScratchVulkan's arenas. `address` is the buffer's device address, unaligned;
@@ -310,6 +467,21 @@ private:
 	// up to and including that frame is complete, whether or not the frame has reached a
 	// fence yet. Without this a Tr2FenceAL::Wait would return with IsReached still false.
 	uint64_t m_flushedFrame;
+
+	// GetRenderedFrameNumber as of the last RefreshRenderedFrameCacheVulkan, held below the
+	// frame being recorded. What IsRingSlotInUseVulkan compares against.
+	uint64_t m_renderedFrameCache;
+	void RefreshRenderedFrameCacheVulkan();
+
+	uint64_t m_bufferRingEvents[BUFFER_RING_KIND_COUNT][BUFFER_RING_EVENT_COUNT];
+
+	uint64_t m_pipelinesCreated[PIPELINE_KIND_COUNT];
+	uint64_t m_pipelinesPrepared[PIPELINE_KIND_COUNT];
+
+	// ReserveBufferRingsVulkan's sizes.
+	uint32_t m_initialConstantSlots;
+	uint32_t m_initialRenameSlots;
+	VkDeviceSize m_uploadReserve;
 
 	ALResult BeginFrame();
 

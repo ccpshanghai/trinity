@@ -3,6 +3,37 @@
 #include "EveSpaceObjectAttachmentUtils.h"
 #include "TriMath.h"
 #include <Tr2Renderer.h>
+#include <atomic>
+
+namespace EveAttachmentStats
+{
+namespace
+{
+constexpr size_t KIND_COUNT = size_t( EveAttachmentKind::COUNT );
+std::atomic<uint64_t> s_quads[KIND_COUNT];
+std::atomic<uint64_t> s_lights[KIND_COUNT];
+}
+
+void AddQuads( EveAttachmentKind kind, size_t count )
+{
+	s_quads[size_t( kind )].fetch_add( count, std::memory_order_relaxed );
+}
+
+void AddLights( EveAttachmentKind kind, size_t count )
+{
+	s_lights[size_t( kind )].fetch_add( count, std::memory_order_relaxed );
+}
+
+uint64_t GetQuads( EveAttachmentKind kind )
+{
+	return s_quads[size_t( kind )].load( std::memory_order_relaxed );
+}
+
+uint64_t GetLights( EveAttachmentKind kind )
+{
+	return s_lights[size_t( kind )].load( std::memory_order_relaxed );
+}
+}
 
 namespace EveSpaceObjectAttachmentUtils
 {

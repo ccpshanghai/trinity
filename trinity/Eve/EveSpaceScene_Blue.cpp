@@ -529,6 +529,25 @@ const Be::ClassInfo* EveSpaceScene::ExposeToBlue()
 			ReregisterEntities,
 			"Re registers all entities" )
 
+		MAP_METHOD_AND_WRAP(
+			"GetAttachmentStats",
+			GetAttachmentStats,
+			"The quads and lights that sprite, spotlight and plane sets added in the last frame the scene rendered\n"
+			"through EveSpaceSceneRenderDriver, by key: spriteQuads, spotlightQuads, planeQuads, spriteLights,\n"
+			"spotlightLights, planeLights. Process-wide: with more than one scene rendering, each reports all of them.\n"
+			":rtype: dict[str, int]" )
+		MAP_METHOD_AND_WRAP(
+			"GetAttachmentStat",
+			GetAttachmentStat,
+			"One count of GetAttachmentStats by its key, for callers that cannot take a dict; 0 for an unknown key.\n"
+			":param key: spriteQuads, spotlightQuads, planeQuads, spriteLights, spotlightLights or planeLights\n"
+			":type key: str\n"
+			":rtype: int" )
+		MAP_METHOD_AND_WRAP(
+			"ResetAttachmentStats",
+			ResetAttachmentStats,
+			"Sets the counts of GetAttachmentStats to 0; the next frame is counted from now." )
+
 		MAP_PROPERTY(
 			"shadowsInReflections",
 			IsShadowsInReflectionsEnabled,
@@ -538,6 +557,21 @@ const Be::ClassInfo* EveSpaceScene::ExposeToBlue()
 
 	EXPOSURE_END()
 }
+
+static bool ApplyQualityPreset( const char* name )
+{
+	return EveSpaceScene::ApplyQualityPreset( name );
+}
+
+MAP_FUNCTION_AND_WRAP(
+	"ApplyQualityPreset",
+	ApplyQualityPreset,
+	"Writes one row of quality settings: eveSpaceSceneLow/Medium/HighDetailThreshold, eveSpaceSceneLODFactor,\n"
+	"eveSpaceSceneSprite/Spotlight/PlaneMinPixelDiameter and forceLowQuality. High is the settings' defaults.\n"
+	"Takes effect from the next frame. Never changes the shader model or minimumModelLOD.\n"
+	":param name: Phone, Low, Medium or High\n"
+	":type name: str\n"
+	":rtype: bool -- false (logged, nothing changed) for any other name" );
 
 extern bool g_eveIsSpaceObjectResourceUnloadingEnabled;
 

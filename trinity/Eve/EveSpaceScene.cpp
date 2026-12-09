@@ -90,6 +90,17 @@ TRI_REGISTER_SETTING( "eveSpaceSceneHighDetailThreshold", g_eveSpaceSceneHighDet
 TRI_REGISTER_SETTING( "eveSpaceSceneLODFactor", g_eveSpaceSceneLODFactor );
 TRI_REGISTER_SETTING( "eveSpaceSceneDefaultReflectionIntensity", g_eveSpaceSceneDefaultReflectionIntensity );
 
+// Sprite, spotlight and plane sets draw their quads and add their lights only while their owner is
+// drawn at least this many pixels across (a space object with its children, or a child mesh). Far
+// away, a hull's many small glows cost fill rate and light slots for a few pixels. 0 culls nothing.
+float g_eveSpaceSceneSpriteMinPixelDiameter = 0.0f;
+float g_eveSpaceSceneSpotlightMinPixelDiameter = 0.0f;
+float g_eveSpaceScenePlaneMinPixelDiameter = 0.0f;
+
+TRI_REGISTER_SETTING( "eveSpaceSceneSpriteMinPixelDiameter", g_eveSpaceSceneSpriteMinPixelDiameter );
+TRI_REGISTER_SETTING( "eveSpaceSceneSpotlightMinPixelDiameter", g_eveSpaceSceneSpotlightMinPixelDiameter );
+TRI_REGISTER_SETTING( "eveSpaceScenePlaneMinPixelDiameter", g_eveSpaceScenePlaneMinPixelDiameter );
+
 
 // These variables determine how frequently curve sets are updated for objects with low and medium LODs.
 float g_eveSpaceSceneLowUpdateRate = 1.0f;
@@ -299,12 +310,113 @@ EveSpaceScene::EveSpaceScene( IRoot* lockobj ) :
 
 	m_instancedMeshManager = std::make_unique<EveInstancedMeshManager>();
 
+	ResetAttachmentStats();
+
 	PrepareResources();
 }
 
 IRoot* EveSpaceScene::GetCameraAttachments() const
 {
 	return m_cameraAttachmentParent->GetChildren().GetRawRoot();
+}
+
+namespace
+{
+// The attachment kinds GetAttachmentStats reports, with the prefix of their keys.
+const std::pair<EveAttachmentKind, const char*> ATTACHMENT_STAT_KINDS[] = {
+	{ EveAttachmentKind::SPRITE, "sprite" },
+	{ EveAttachmentKind::SPOTLIGHT, "spotlight" },
+	{ EveAttachmentKind::PLANE, "plane" },
+};
+}
+
+EveSpaceScene::AttachmentCounts EveSpaceScene::ReadAttachmentTotals()
+{
+	AttachmentCounts totals;
+	for( size_t kind = 0; kind < size_t( EveAttachmentKind::COUNT ); ++kind )
+	{
+		totals.quads[kind] = EveAttachmentStats::GetQuads( EveAttachmentKind( kind ) );
+		totals.lights[kind] = EveAttachmentStats::GetLights( EveAttachmentKind( kind ) );
+	}
+	return totals;
+}
+
+void EveSpaceScene::TakeAttachmentStats()
+{
+	AttachmentCounts totals = ReadAttachmentTotals();
+	for( size_t kind = 0; kind < size_t( EveAttachmentKind::COUNT ); ++kind )
+	{
+		m_attachmentStats.quads[kind] = totals.quads[kind] - m_attachmentTotalsAtFrame.quads[kind];
+		m_attachmentStats.lights[kind] = totals.lights[kind] - m_attachmentTotalsAtFrame.lights[kind];
+	}
+	m_attachmentTotalsAtFrame = totals;
+}
+
+std::map<std::string, uint64_t> EveSpaceScene::GetAttachmentStats() const
+{
+	std::map<std::string, uint64_t> stats;
+	for( const auto& [kind, prefix] : ATTACHMENT_STAT_KINDS )
+	{
+		stats[std::string( prefix ) + "Quads"] = m_attachmentStats.quads[size_t( kind )];
+		stats[std::string( prefix ) + "Lights"] = m_attachmentStats.lights[size_t( kind )];
+	}
+	return stats;
+}
+
+uint64_t EveSpaceScene::GetAttachmentStat( const std::string& key ) const
+{
+	auto stats = GetAttachmentStats();
+	auto it = stats.find( key );
+	return it == stats.end() ? 0 : it->second;
+}
+
+void EveSpaceScene::ResetAttachmentStats()
+{
+	m_attachmentStats = AttachmentCounts();
+	m_attachmentTotalsAtFrame = ReadAttachmentTotals();
+}
+
+extern bool g_forceLowQuality;
+
+bool EveSpaceScene::ApplyQualityPreset( const std::string& name )
+{
+	struct Preset
+	{
+		const char* name;
+		float lowDetailThreshold;
+		float mediumDetailThreshold;
+		float highDetailThreshold;
+		float lodFactor;
+		float spriteMinPixelDiameter;
+		float spotlightMinPixelDiameter;
+		float planeMinPixelDiameter;
+		bool forceLowQuality;
+	};
+	// High is the settings' defaults. The other rows are starting points to be tuned on the target
+	// devices; a higher threshold or LOD factor picks a coarser LOD at the same distance.
+	static const Preset PRESETS[] = {
+		{ "Phone", 250.0f, 1000.0f, 2000.0f, 2.0f, 24.0f, 48.0f, 48.0f, true },
+		{ "Low", 200.0f, 800.0f, 1600.0f, 1.5f, 16.0f, 32.0f, 32.0f, true },
+		{ "Medium", 150.0f, 600.0f, 1200.0f, 1.25f, 8.0f, 16.0f, 16.0f, false },
+		{ "High", 100.0f, 400.0f, 800.0f, 1.0f, 0.0f, 0.0f, 0.0f, false },
+	};
+	for( const auto& preset : PRESETS )
+	{
+		if( name == preset.name )
+		{
+			g_eveSpaceSceneLowDetailThreshold = preset.lowDetailThreshold;
+			g_eveSpaceSceneMediumDetailThreshold = preset.mediumDetailThreshold;
+			g_eveSpaceSceneHighDetailThreshold = preset.highDetailThreshold;
+			g_eveSpaceSceneLODFactor = preset.lodFactor;
+			g_eveSpaceSceneSpriteMinPixelDiameter = preset.spriteMinPixelDiameter;
+			g_eveSpaceSceneSpotlightMinPixelDiameter = preset.spotlightMinPixelDiameter;
+			g_eveSpaceScenePlaneMinPixelDiameter = preset.planeMinPixelDiameter;
+			g_forceLowQuality = preset.forceLowQuality;
+			return true;
+		}
+	}
+	CCP_LOGERR( "ApplyQualityPreset: unknown preset '%s' (Phone, Low, Medium or High)", name.c_str() );
+	return false;
 }
 
 EveSpaceScene::~EveSpaceScene()
@@ -506,6 +618,9 @@ void EveSpaceScene::SetCamera( const EveSceneView::Camera& camera )
 	m_updateContext.SetLowDetailThreshold( g_eveSpaceSceneLowDetailThreshold / camera.upscalingAmount );
 	m_updateContext.SetVisibilityThreshold( g_eveSpaceSceneVisibilityThreshold / camera.upscalingAmount );
 	m_updateContext.SetLodFactor( g_eveSpaceSceneLODFactor / camera.upscalingAmount );
+	m_updateContext.SetAttachmentMinPixelDiameter( EveAttachmentKind::SPRITE, g_eveSpaceSceneSpriteMinPixelDiameter / camera.upscalingAmount );
+	m_updateContext.SetAttachmentMinPixelDiameter( EveAttachmentKind::SPOTLIGHT, g_eveSpaceSceneSpotlightMinPixelDiameter / camera.upscalingAmount );
+	m_updateContext.SetAttachmentMinPixelDiameter( EveAttachmentKind::PLANE, g_eveSpaceScenePlaneMinPixelDiameter / camera.upscalingAmount );
 	m_updateContext.m_raytracingEnabled = m_shadowQuality == ShadowQuality::SHADOW_RAYTRACED && m_enableShadows;
 }
 
@@ -1352,6 +1467,8 @@ void EveSpaceScene::BeginFrame( Tr2RenderContext& renderContext )
 
 	TRINITY_STATS_ZONE( __FUNCTION__ );
 	renderContext.AddGpuMarker( __FUNCTION__ );
+
+	TakeAttachmentStats();
 
 	// Ensure that the camera attachment parent is updated to the current view transform,
 	// so that any attached objects are in the correct position for the frame.

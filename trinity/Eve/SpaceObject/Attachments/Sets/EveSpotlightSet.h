@@ -62,6 +62,14 @@ public:
 	virtual void AddToQuadRenderer( Tr2QuadRenderer & quadRenderer, const Matrix& parentTransform, float activation, float boosterGain, const Float4x3* bones, size_t boneCount );
 	virtual void GetDebugOptions( Tr2DebugRendererOptions & options );
 	virtual void RenderDebugInfo( ITr2DebugRenderer2 & renderer, const Matrix& parentTransform, const Float4x3* bones, size_t boneCount );
+	EveAttachmentKind GetAttachmentKind() const override
+	{
+		return EveAttachmentKind::SPOTLIGHT;
+	}
+	void SetSizeCulled( bool culled ) override
+	{
+		m_sizeCulled = culled;
+	}
 
 	void AddLightFromSOF( const EveSpotlightLight& light );
 
@@ -161,6 +169,9 @@ private:
 	std::vector<EveSpotlightLight> m_lights;
 	float m_activationStrength;
 	float m_boosterGain;
+
+	// Set by the owner's visibility update; read by GetLights, which runs later in the frame.
+	bool m_sizeCulled = false;
 };
 
 TYPEDEF_BLUECLASS( EveSpotlightSet );

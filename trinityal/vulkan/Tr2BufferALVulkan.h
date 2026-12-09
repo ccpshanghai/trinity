@@ -5,6 +5,7 @@
 #if TRINITY_PLATFORM == TRINITY_VULKAN
 
 #include "../include/Tr2BufferAL.h"
+#include "Tr2MemoryBlocksVulkan.h"
 #include <vector>
 
 class Tr2RenderContextAL;
@@ -48,6 +49,8 @@ namespace TrinityALImpl
 		// took. Every bind of a vertex or index buffer adds it, and the render context
 		// re-binds before a draw when it has moved.
 		VkDeviceSize GetOffsetVulkan() const { return VkDeviceSize( m_slot ) * m_slotStride; }
+		// How many slots the ring has now: 1 for a buffer that does not rename.
+		uint32_t GetSlotCountVulkan() const { return m_slotCount; }
 
 		// The address of m_buffer's first byte, for acceleration structure builds; add
 		// GetOffsetVulkan() for where the current contents start. 0 for a buffer created
@@ -72,13 +75,13 @@ namespace TrinityALImpl
 
 	private:
 		VkBuffer m_buffer;
-		VkDeviceMemory m_memory;
+		// m_buffer's memory, mapped for its whole life when host-visible.
+		MemoryRangeVulkan m_range;
 		VkBufferView m_bufferView;
 		Tr2PrimaryRenderContextAL* m_owner;
 		Tr2BufferDescriptionAL m_desc;
-		// The host pointer while a Map* is outstanding, null otherwise. The unmaps key
-		// off this rather than off IsValid(), because the AL's tests call Unmap after a
-		// Map that failed, and vkUnmapMemory on unmapped memory is undefined behaviour.
+		// The host pointer while a Map* is outstanding, null otherwise. It rejects a second
+		// Map while one is outstanding, and an Unmap without a Map does nothing.
 		void* m_mapped;
 		// The frame's upload-ring range behind a synchronized MapForWriting, between the map
 		// and its unmap. VK_NULL_HANDLE while a non-synchronized map (or none) is outstanding.
@@ -89,14 +92,15 @@ namespace TrinityALImpl
 		// The renaming ring for a synchronized vertex/index buffer: m_slotCount slots of
 		// m_slotStride bytes in one allocation, the current contents in m_slot, and the
 		// recording frame that last took each slot (0 = never). Non-renaming buffers have
-		// one slot and never move. m_usage/m_memoryProperty are kept to grow the ring.
+		// one slot and never move. m_usage/m_memoryProperty/m_memoryUsage are kept to grow the ring.
 		bool m_renames;
 		uint32_t m_slotCount;
 		uint32_t m_slot;
 		VkDeviceSize m_slotStride;
 		std::vector<uint64_t> m_slotFrame;
 		VkBufferUsageFlags m_usage;
-		VkMemoryPropertyFlagBits m_memoryProperty;
+		VkMemoryPropertyFlags m_memoryProperty;
+		MemoryUsageVulkan m_memoryUsage;
 
 		static bool NonSynchronizedVulkan( const Tr2BufferDescriptionAL& desc );
 		bool IsNonSynchronizedVulkan() const;

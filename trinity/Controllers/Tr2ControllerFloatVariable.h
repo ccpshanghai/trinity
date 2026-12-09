@@ -25,6 +25,8 @@ public:
 	const std::string& GetName() const;
 	float GetValue() const;
 	void SetValue( float value );
+	// The value Initialize starts the variable with.
+	float GetDefaultValue() const;
 	void SetDestinationBuffer( float* buffer );
 	void SetDirtyMask( uint64_t* maskDestination, uint64_t mask );
 

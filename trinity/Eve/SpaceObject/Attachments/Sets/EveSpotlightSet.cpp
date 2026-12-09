@@ -265,6 +265,7 @@ void EveSpotlightSet::AddToQuadRenderer( Tr2QuadRenderer& quadRenderer, const Ma
 	}
 	quadRenderer.AddQuads( m_glowEffectHash, &m_glowBuffer[0], m_glowBuffer.size() );
 	quadRenderer.AddQuads( m_coneEffectHash, &m_coneBuffer[0], m_coneBuffer.size() );
+	EveAttachmentStats::AddQuads( EveAttachmentKind::SPOTLIGHT, m_glowBuffer.size() + m_coneBuffer.size() );
 }
 
 // --------------------------------------------------------------------------------
@@ -535,6 +536,12 @@ void EveSpotlightSet::RegisterComponents()
 
 void EveSpotlightSet::GetLights( Tr2LightManager& lightManager ) const
 {
+	if( m_sizeCulled )
+	{
+		return;
+	}
+	EveAttachmentStats::AddLights( EveAttachmentKind::SPOTLIGHT, m_lights.size() );
+
 	LightFeatures features = LightFeatures();
 
 	for( auto& light : m_lights )

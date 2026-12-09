@@ -33,6 +33,13 @@ Tr2CurveQuaternion::Tr2CurveQuaternion( IRoot* lockobj ) :
 }
 
 // --------------------------------------------------------------------------------
+void Tr2CurveQuaternion::ResetForReuse()
+{
+	m_currentValue = Quaternion( 0.f, 0.f, 0.f, 1.f );
+	m_lastSegment = 0;
+}
+
+// --------------------------------------------------------------------------------
 void Tr2CurveQuaternion::UpdateValue( double time )
 {
 	m_currentValue = GetValue( time );
