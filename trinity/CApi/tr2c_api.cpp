@@ -1,6 +1,6 @@
 // Copyright © 2026 CCP ehf.
 //
-// tr2c engine C interface (tr2c.h): the function table, thread checks, error text, the
+// tr2c engine C interface (tr2c.h): the function tables, thread checks, error text, the
 // hook and the frame calls. Textures are in tr2c_texture.cpp, text in tr2c_text.cpp.
 
 #include "StdAfx.h"
@@ -50,6 +50,8 @@ static_assert( offsetof( tr2c_vertex, x ) == offsetof( Tr2Sprite2dVertexBase, po
 static_assert( offsetof( tr2c_vertex, r ) == offsetof( Tr2Sprite2dVertexBase, color ), "tr2c vertex layout" );
 static_assert( offsetof( tr2c_vertex, u0 ) == offsetof( Tr2Sprite2dVertexBase, texCoord ), "tr2c vertex layout" );
 static_assert( sizeof( Matrix ) == 16 * sizeof( float ), "tr2c transform layout" );
+// tr2c_get_api(2) returns the v2 table as a tr2c_api*.
+static_assert( offsetof( tr2c_api_v2, v1 ) == 0, "tr2c v2 table layout" );
 
 namespace tr2c
 {
@@ -227,6 +229,8 @@ void BeginFrame( tr2c_frame* f )
 {
 	CCP_ASSERT( !g_currentFrame );
 	g_currentFrame = f;
+	// Display lists drop their textures when they are destroyed, between frames.
+	ReapWrappedTextures();
 
 	// A known starting state, as each sprite object sets its own render state.
 	f->effect = TR2C_EFFECT_FILL;
@@ -660,6 +664,7 @@ tr2c_status SetTexture( tr2c_frame* f, uint32_t slot, tr2c_texture* tex, uint32_
 	{
 		return Fail( TR2C_E_INVALID_ARG, "set_texture: unknown settings 0x%x", settings );
 	}
+	RefreshWrappedTexture( tex );
 	Tr2AtlasTexturePtr t( reinterpret_cast<Tr2AtlasTexture*>( tex ) );
 	f->scene->SetTexture( slot, t, static_cast<Tr2Sprite2dTextureSettings>( settings ) );
 	if( Recording::Op* op = Record( f, Recording::SET_TEXTURE ) )
@@ -972,6 +977,13 @@ void tr2c::Play( tr2c_frame* f, const Recording& rec )
 		case Recording::TEXT_DRAW:
 			TextDraw( f, const_cast<tr2c_text*>( static_cast<const tr2c_text*>( op.p ) ), op.v[0], op.v[1], op.v[2], op.v[3] );
 			break;
+		case Recording::TEXT_DRAW2:
+		{
+			const float* shadow = rec.floats.data() + op.off;
+			TextDraw2( f, const_cast<tr2c_text*>( static_cast<const tr2c_text*>( op.p ) ), op.v[0], op.v[1], op.v[2], op.v[3],
+					   shadow[0], shadow[1], shadow[2], shadow[3], shadow[4], shadow[5] );
+			break;
+		}
 		}
 	}
 }
@@ -1065,14 +1077,72 @@ const tr2c_api s_api = {
 	TR2C_SHIELD( TextDraw ),
 	TR2C_SHIELD( TextRelease ),
 };
+
+const tr2c_api_v2 s_apiV2 = {
+	{
+		sizeof( tr2c_api_v2 ),
+		TR2C_API_VERSION_2,
+
+		LastError,
+		TR2C_SHIELD( Init ),
+
+		TR2C_SHIELD( HookCreate ),
+		TR2C_SHIELD( HookSetDirty ),
+		TR2C_SHIELD( HookRelease ),
+
+		TR2C_SHIELD( PushTranslation ),
+		TR2C_SHIELD( PopTranslation ),
+		TR2C_SHIELD( PushTransform ),
+		TR2C_SHIELD( PopTransform ),
+		TR2C_SHIELD( PushClip ),
+		TR2C_SHIELD( PopClip ),
+		TR2C_SHIELD( SetAlpha ),
+		TR2C_SHIELD( SetEffect ),
+		TR2C_SHIELD( SetBlend ),
+		TR2C_SHIELD( SetColor ),
+		TR2C_SHIELD( SetTexture ),
+		TR2C_SHIELD( SetTextureWindow ),
+		TR2C_SHIELD( DrawQuad ),
+		TR2C_SHIELD( DrawTriangles ),
+		TR2C_SHIELD( CaptureBegin ),
+		TR2C_SHIELD( CaptureEnd ),
+		TR2C_SHIELD( Replay ),
+		TR2C_SHIELD( DisplayListDestroy ),
+		DeviceGenerationFn,
+
+		TR2C_SHIELD( TextureLoad ),
+		TR2C_SHIELD( TextureCreateBgra ),
+		TR2C_SHIELD( TextureState ),
+		TR2C_SHIELD( TextureRelease ),
+
+		TR2C_SHIELD( TextCreate ),
+		TR2C_SHIELD( TextSetFont ),
+		TR2C_SHIELD( TextMetrics ),
+		TR2C_SHIELD( TextMeasure ),
+		TR2C_SHIELD( TextReset ),
+		TR2C_SHIELD( TextAddLine ),
+		TR2C_SHIELD( TextDraw ),
+		TR2C_SHIELD( TextRelease ),
+	},
+
+	TR2C_SHIELD( TextSetColor ),
+	TR2C_SHIELD( TextSetLetterSpace ),
+	TR2C_SHIELD( TextAddLine2 ),
+	TR2C_SHIELD( TextMetrics2 ),
+	TR2C_SHIELD( TextHasGlyphs ),
+	TR2C_SHIELD( TextDraw2 ),
+	TR2C_SHIELD( TextureWrapNative ),
+};
 }
 
 extern "C" TR2C_API const tr2c_api* tr2c_get_api( uint32_t version )
 {
-	if( version != TR2C_API_VERSION )
+	switch( version )
 	{
-		Fail( TR2C_E_VERSION, "tr2c_get_api: version %u is not supported (this build has %u)", version, TR2C_API_VERSION );
+	case TR2C_API_VERSION: return &s_api;
+	case TR2C_API_VERSION_2: return &s_apiV2.v1;
+	default:
+		Fail( TR2C_E_VERSION, "tr2c_get_api: version %u is not supported (this build has %u and %u)", version, TR2C_API_VERSION, TR2C_API_VERSION_2 );
 		return nullptr;
 	}
-	return &s_api;
 }
