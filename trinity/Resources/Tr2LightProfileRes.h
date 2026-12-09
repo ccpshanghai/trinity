@@ -27,7 +27,7 @@ public:
 protected:
 	LoadingResult DoLoad() override;
 	bool DoPrepare() override;
-	// A .dds profile opens its .ktx2 sibling first, as TriTextureRes does (OpenKtx2Sibling).
+	// A .dds profile opens its .ktx2 sibling, as TriTextureRes does (OpenTextureStream).
 	bool DoOpenStream() override;
 
 private:

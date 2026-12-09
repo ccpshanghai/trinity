@@ -24,28 +24,6 @@
 #include "winuser.h"
 #endif
 
-namespace
-{
-// TRINITY_KTX2_SUBSTITUTE=0, read once where the device sets the substitution (below). MSVC's
-// getenv is C4996 under warnings-as-errors, so Windows reads it with _dupenv_s.
-bool Ktx2SubstitutionSwitchedOff()
-{
-#if defined( _MSC_VER )
-	char* value = nullptr;
-	size_t length = 0;
-	if( _dupenv_s( &value, &length, "TRINITY_KTX2_SUBSTITUTE" ) != 0 || value == nullptr )
-	{
-		return false;
-	}
-	const bool off = strcmp( value, "0" ) == 0;
-	free( value );
-	return off;
-#else
-	const char* value = getenv( "TRINITY_KTX2_SUBSTITUTE" );
-	return value != nullptr && strcmp( value, "0" ) == 0;
-#endif
-}
-}
 
 
 #if TBB_ENABLED
@@ -123,20 +101,23 @@ HRESULT CreateDeviceInt(
 	// The one place the device's ASTC answer becomes a resource-loading policy (spec O3, D7).
 	// Here rather than in TriTextureRes because this is where a render context first exists and
 	// where the main thread still owns it -- the loader threads that read the flag cannot ask.
-	TriTextureRes::SetSubstituteKtx2ForDds( renderContext.GetCaps().SupportsAstcTextures() );
-
-	// TRINITY_KTX2_SUBSTITUTE=0 turns the substitution off again on a device that samples ASTC,
-	// so one build can show the same scene from the .dds (BC) and from the .ktx2 (ASTC) files.
-	// A comparison and debugging switch: a host decides whether its process ever sees it (the
-	// mobile hosts pass TRINITY_* only in their internal builds). Only "0" does anything; it can
-	// turn the substitution off, never on.
-	if( Ktx2SubstitutionSwitchedOff() && TriTextureRes::GetSubstituteKtx2ForDds() )
+	const bool astc = SUCCEEDED( hr ) && renderContext.GetCaps().SupportsAstcTextures();
+#if TRINITY_TEXTURES_KTX2_ONLY
+	// The mobile packages carry no .dds: every texture is an ASTC or uncompressed .ktx2. A device
+	// that cannot sample ASTC could draw almost none of them, so it gets no device rather than a
+	// scene with its textures missing. The caller destroys the render context.
+	if( SUCCEEDED( hr ) && !astc )
 	{
-		TriTextureRes::SetSubstituteKtx2ForDds( false );
+		CCP_LOGERR( "This GPU cannot sample ASTC textures. The mobile packages carry textures as ASTC "
+					"KTX2 only, so no device is created on it (unsupported device)." );
+		return E_FAIL;
 	}
+	CCP_LOG( "Texture loading: .ktx2 only (mobile build; device samples ASTC: %s)", astc ? "yes" : "no" );
+#else
+	TriTextureRes::SetSubstituteKtx2ForDds( astc );
 	CCP_LOG( "Texture loading: .ktx2 for .dds substitution %s (device samples ASTC: %s)",
-		TriTextureRes::GetSubstituteKtx2ForDds() ? "on" : "off",
-		renderContext.GetCaps().SupportsAstcTextures() ? "yes" : "no" );
+		TriTextureRes::GetSubstituteKtx2ForDds() ? "on" : "off", astc ? "yes" : "no" );
+#endif
 
 	return hr;
 }
@@ -318,7 +299,16 @@ bool TriDevice::CreateSimpleDevice(
 	uint32_t adapterToUse = adapter;
 
 	CreateUpscalingTechnique( adapter );
+#if TRINITY_TEXTURES_KTX2_ONLY
+	if( FAILED( CreateDeviceInt( adapterToUse, hwnd, pp ) ) )
+	{
+		// A device CreateDeviceInt refused after creating it (a GPU without ASTC) must not stay
+		// behind; for a device that was never created this does nothing.
+		DestroyRenderContext();
+	}
+#else
 	CreateDeviceInt( adapterToUse, hwnd, pp );
+#endif
 
 	if( !DeviceExists() )
 	{
@@ -421,6 +411,9 @@ bool TriDevice::ChangeDevice(
 
 	if( FAILED( CreateDeviceInt( adapter, hWnd, *pp ) ) )
 	{
+#if TRINITY_TEXTURES_KTX2_ONLY
+		DestroyRenderContext();   // a device refused for having no ASTC (CreateDeviceInt)
+#endif
 		return false;
 	}
 
