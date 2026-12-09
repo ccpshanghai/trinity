@@ -9,7 +9,7 @@
       "kind": "git",
       "repository": "https://github.com/ccpshanghai/vcpkg-registry.git",
       "reference": "feat/prototype-destiny-ballpark",
-      "baseline": "e59dd9dce35e3b5de682657c3a76a9eb5e4bb80d",
+      "baseline": "a27ad338334ef25e8ad1cdecd6ac9ba91af7bb5a",
       "packages": [
         "python3",
         "carbon-*",
