@@ -17,7 +17,10 @@ enum Technique
 	FSR3,
 	DLSS,
 	XESS,
-	METALFX
+	METALFX,
+	// prototype-frame-pacing: single-pass spatial upscalers for mobile (Tr2SimpleUpscaling.h).
+	BILINEAR,
+	GSR1
 };
 
 enum Setting
@@ -122,6 +125,16 @@ struct UpscalingContextParams
 
 const char* GetTechniqueName( Technique technique );
 const char* GetSettingName( Setting setting );
+
+// prototype-frame-pacing: a render scale that overrides the setting's fixed ratio for the
+// spatial upscalers (FSR1, BILINEAR, GSR1). In (0, 1): render size = display size * scale
+// (route section 10.2: 0.85, 0.75, 0.67). 0, or anything outside, leaves the setting's ratio.
+// trinity.settings "renderScale"; a change makes the contexts stale (IsStale) and the render
+// driver creates them again at the new size.
+extern float g_renderScale;
+// The upscaling amount (display / render) to use: 1 / g_renderScale when it is set, else
+// settingAmount.
+float ApplyRenderScale( float settingAmount );
 const uint32_t INVALID_CONTEXT_ID = std::numeric_limits<uint32_t>::max();
 }
 
@@ -189,6 +202,10 @@ public:
 
 	virtual void SetHudLessTexture( const Tr2TextureAL* texture );
 
+	// prototype-frame-pacing: true when g_renderScale changed after this context was made,
+	// so its render size is no longer the one asked for.
+	bool IsStale() const;
+
 	virtual Tr2UpscalingAL::Result Dispatch( Tr2UpscalingAL::DispatchParameters& dispatchParameters ) = 0;
 
 protected:
@@ -213,6 +230,7 @@ protected:
 
 private:
 	uint32_t m_id;
+	float m_renderScale;
 };
 
 

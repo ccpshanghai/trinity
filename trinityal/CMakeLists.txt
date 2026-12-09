@@ -211,6 +211,12 @@ set(_SOURCES
     include/Tr2FramePacingAL.h
     include/upscaling/Fsr1DX.h
     include/upscaling/Fsr1Metal.h
+    include/upscaling/Fsr1Vulkan.h
+    include/upscaling/BilinearVulkan.h
+    include/upscaling/Sgsr1Vulkan.h
+    include/upscaling/Sgsr1Metal.h
+    include/upscaling/Sgsr1MetalSimulator.h
+    include/upscaling/Tr2SimpleUpscaling.h
     metal/MetalContext.h
     metal/MetalContext.mm
     metal/MetalResourceArray.h
@@ -287,6 +293,7 @@ set(_SOURCES
     src/Tr2TextureAL.cpp
     src/Tr2VertexLayoutAL.cpp
     src/upscaling/Tr2Fsr1Upscaling.cpp
+    src/upscaling/Tr2SimpleUpscaling.cpp
     src/upscaling/Tr2UpscalingAL.cpp
     src/Tr2FramePacingAL.cpp
     stub/Tr2BufferALStub.cpp
@@ -584,6 +591,10 @@ elseif(ANDROID)
         # prototype-frame-pacing).
         find_package(games-frame-pacing CONFIG REQUIRED)
         target_link_libraries(TrinityAL_vulkan PUBLIC games-frame-pacing::swappy_static)
+        # FSR1's constants (FsrEasuCon, A_CPU) for Tr2Fsr1Upscaling.cpp, which builds on Vulkan
+        # now (prototype-frame-pacing); header-only, as on Metal.
+        find_package(amd-fidelityfx-fsr REQUIRED)
+        target_link_libraries(TrinityAL_vulkan PUBLIC AMD::FidelityFX::fsr)
         set_shared_trinityal_properties(vulkan)
     endif()
 

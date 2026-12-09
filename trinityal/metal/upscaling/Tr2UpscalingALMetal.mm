@@ -7,6 +7,7 @@
 #include "Tr2UpscalingALMetal.h"
 #include "Tr2MetalFxUpscaling.h"
 #include "../../include/upscaling/Tr2Fsr1Upscaling.h"
+#include "../../include/upscaling/Tr2SimpleUpscaling.h"
 
 namespace TrinityALImpl
 {
@@ -29,6 +30,9 @@ Tr2UpscalingTechniqueAL* CreateUpscalingTechnique( Tr2RenderContextAL& renderCon
 #endif
 	case Tr2UpscalingAL::Technique::FSR1:
 		tech = new Tr2Fsr1UpscalingTechnique( renderContext, technique, setting, frameGeneration, adapter );
+		break;
+	case Tr2UpscalingAL::Technique::GSR1:
+		tech = new Tr2SimpleUpscalingTechnique( renderContext, technique, setting, frameGeneration, adapter );
 		break;
 	default:
 		break;

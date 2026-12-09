@@ -165,6 +165,8 @@ using Tr2FramePacingAL::g_androidActivity;
 using Tr2FramePacingAL::g_swappy;
 using Tr2FramePacingAL::g_intervalNs;
 using Tr2FramePacingAL::g_logPresented;
+using Tr2UpscalingAL::g_renderScale;
+TRI_REGISTER_SETTING( "renderScale", g_renderScale );
 TRI_REGISTER_SETTING( "androidJavaVM", g_androidJavaVM );
 TRI_REGISTER_SETTING( "androidActivity", g_androidActivity );
 TRI_REGISTER_SETTING( "framePacingSwappy", g_swappy );

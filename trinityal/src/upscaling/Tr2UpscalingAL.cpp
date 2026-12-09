@@ -8,6 +8,7 @@ uint32_t g_streamlineAppID = 0;
 
 CCP_STATS_DECLARE( generatedFrames, "GeneratedFrames", false, CST_COUNTER_LOW, "Generated Frames between presents" );
 bool g_force_fsr1_availability = false;
+float Tr2UpscalingAL::g_renderScale = 0.0f;
 
 
 namespace Tr2UpscalingAL
@@ -60,6 +61,15 @@ float Halton( uint32_t index, uint32_t base )
 		index /= base;
 	}
 	return result - 0.5f;
+}
+
+float ApplyRenderScale( float settingAmount )
+{
+	if( g_renderScale > 0.0f && g_renderScale < 1.0f )
+	{
+		return 1.0f / g_renderScale;
+	}
+	return settingAmount;
 }
 
 uint32_t ConvertDisplaySizeToRenderSize( uint32_t displaySize, float upscaling )
@@ -124,6 +134,10 @@ const char* GetTechniqueName( Technique technique )
 		return "MetalFx";
 	case XESS:
 		return "XeSS";
+	case BILINEAR:
+		return "Bilinear";
+	case GSR1:
+		return "GSR1";
 	}
 	return "Unknown";
 }
@@ -284,7 +298,8 @@ Tr2UpscalingContextAL::Tr2UpscalingContextAL( Tr2UpscalingAL::Setting setting, b
 	m_jitterY( 0.0f ),
 	m_jitterXScale( 2.0f ),
 	m_jitterYScale( -2.0f ),
-	m_params( params )
+	m_params( params ),
+	m_renderScale( Tr2UpscalingAL::g_renderScale )
 {
 	static uint32_t CONTEXT_ID = 0;
 	m_id = CONTEXT_ID++;
@@ -305,7 +320,12 @@ Tr2UpscalingContextAL::~Tr2UpscalingContextAL()
 
 bool Tr2UpscalingContextAL::Reuse( Tr2UpscalingAL::UpscalingContextParams params )
 {
-	return m_params == params;
+	return m_params == params && !IsStale();
+}
+
+bool Tr2UpscalingContextAL::IsStale() const
+{
+	return m_renderScale != Tr2UpscalingAL::g_renderScale;
 }
 
 void Tr2UpscalingContextAL::SetupForReuse()

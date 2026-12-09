@@ -300,6 +300,7 @@ void Tr2RenderContextAL::Destroy() throw( )
 	{
 		m_bindings.Release( *m_owner );
 	}
+	ReleaseUpscaling();
 	m_pipelineSource.m_shaderProgram = Tr2ShaderProgramAL();
 	m_drawUPHelper.Destroy();
 
