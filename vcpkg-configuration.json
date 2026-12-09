@@ -9,7 +9,7 @@
       "kind": "git",
       "repository": "https://github.com/ccpshanghai/vcpkg-registry.git",
       "reference": "mobile-exp",
-      "baseline": "69cad67784df7b5bdc3cbbdc15c6a77cd1649225",
+      "baseline": "e59dd9dce35e3b5de682657c3a76a9eb5e4bb80d",
       "packages": [
         "python3",
         "carbon-*",
