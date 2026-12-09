@@ -57,7 +57,8 @@ struct Recording
 		DRAW_QUAD,      // n = 8: uvs at off; n = 0: no uvs
 		DRAW_TRIANGLES, // n vertices at off, n2 indices at off2
 		REPLAY,
-		TEXT_DRAW
+		TEXT_DRAW,
+		TEXT_DRAW2 // shadow colour and offset: 6 floats at off
 	};
 	struct Op
 	{
@@ -145,6 +146,12 @@ tr2c_status TextureLoad( const char* res_path, uint32_t len, tr2c_texture** out 
 tr2c_status TextureCreateBgra( uint32_t w, uint32_t h, const void* pixels, uint32_t pitch, tr2c_texture** out );
 tr2c_status TextureState( tr2c_texture* t, int32_t* out_state, uint32_t* out_w, uint32_t* out_h );
 tr2c_status TextureRelease( tr2c_texture* t );
+tr2c_status TextureWrapNative( void* native, uint32_t flags, tr2c_texture** out );
+// Drops the engine objects held for wrapped textures no one references any more. Render thread.
+void ReapWrappedTextures();
+// Brings a wrapped texture's size and render target up to date with its Tr2RenderTarget; no-op
+// for other textures.
+void RefreshWrappedTexture( tr2c_texture* t );
 
 tr2c_status TextCreate( tr2c_text** out );
 tr2c_status TextSetFont( tr2c_text* t, const char* res_path, uint32_t len, float size_px );
@@ -154,6 +161,14 @@ tr2c_status TextReset( tr2c_text* t );
 tr2c_status TextAddLine( tr2c_text* t, const char* utf8, uint32_t len, int32_t x, int32_t y );
 tr2c_status TextDraw( tr2c_frame* f, tr2c_text* t, float r, float g, float b, float a );
 tr2c_status TextRelease( tr2c_text* t );
+
+tr2c_status TextSetColor( tr2c_text* t, float r, float g, float b, float a );
+tr2c_status TextSetLetterSpace( tr2c_text* t, float px );
+tr2c_status TextAddLine2( tr2c_text* t, const char* utf8, uint32_t len, float x, float y, float* out_start_x );
+tr2c_status TextMetrics2( tr2c_text* t, tr2c_font_metrics2* out );
+tr2c_status TextHasGlyphs( tr2c_text* t, const uint32_t* cps, uint32_t count, uint8_t* out_mask );
+tr2c_status TextDraw2( tr2c_frame* f, tr2c_text* t, float r, float g, float b, float a,
+					   float sr, float sg, float sb, float sa, float sdx, float sdy );
 }
 
 #endif // tr2c_internal_h
