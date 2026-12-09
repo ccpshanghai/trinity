@@ -9,6 +9,7 @@
 #include "../include/Tr2RenderContextAL.h"
 #include "../include/Tr2CapsAL.h"
 #include "../include/Tr2SamplerStateAL.h"
+#include "../include/Tr2ShaderAL.h"
 #include "../include/Tr2TextureAL.h"
 #include "../Tr2AdapterStructures.h"
 
@@ -368,6 +369,50 @@ public:
 	// (the shader program's default descriptor set). Defined in the .cpp because it
 	// needs the texture impl's full type.
 	VkImageView GetDummyImageViewVulkan() const;
+
+	// The fallback for every other unset texture SRV: a view whose type matches the
+	// dimension the register declares (1D, 1D array, 2D array, 2D MS, 2D MS array, 3D,
+	// cube, cube array), over an image cleared to transparent black. A descriptor's view
+	// type has to match the shader's declaration, so the 2D dummy above cannot stand in
+	// for these, and they used to be left unwritten: a shader that read one sampled
+	// whatever the descriptor pool last held there. The lens flare occluders, which read
+	// the scene's fog volume (a Texture2DArray) after the scene has unset it, flickered
+	// with it. Every channel reads 0, alpha included, which is what dx12's null SRVs
+	// return -- not the dummy's opaque black.
+	//
+	// VK_NULL_HANDLE for SRV_TEXTURE2D (the dummy covers it), for any non-texture type,
+	// and for a type this device could not get a view for: cube arrays need the
+	// imageCubeArray feature, which this backend does not enable, and the MS views need a
+	// sample count above 1 that R8G8B8A8_UNORM supports for sampling.
+	VkImageView GetZeroImageViewVulkan( Tr2ShaderRegisterAL::RegisterType registerType ) const;
+
+private:
+	ALResult CreateZeroImagesVulkan();
+	void DestroyZeroImagesVulkan();
+
+	// Work that has to have run before the first frame: SetPresentParameters discards the
+	// frame being recorded, and TriDevice calls it right after device creation. Begin hands
+	// out a recording one-off command buffer; Submit ends it, submits it, waits for the
+	// queue and frees it.
+	ALResult BeginSetupCommandsVulkan( VkCommandBuffer& commandBuffer );
+	ALResult SubmitSetupCommandsVulkan( VkCommandBuffer commandBuffer );
+
+	enum ZeroImageKind
+	{
+		ZERO_IMAGE_1D,		// one texel: the 1D and 1D array views
+		ZERO_IMAGE_2D,		// 1x1, six layers, cube compatible: the 2D array, cube and cube array views
+		ZERO_IMAGE_2DMS,	// 1x1, one layer, multisampled: the 2D MS and 2D MS array views
+		ZERO_IMAGE_3D,		// 1x1x1
+		ZERO_IMAGE_COUNT
+	};
+	VkImage m_zeroImages[ZERO_IMAGE_COUNT] = {};
+	VkDeviceMemory m_zeroImageMemory[ZERO_IMAGE_COUNT] = {};
+
+	// Indexed by register type minus SRV_TEXTURE1D, through SRV_TEXTURECUBEARRAY.
+	static const uint32_t ZERO_VIEW_COUNT = Tr2ShaderRegisterAL::SRV_TEXTURECUBEARRAY - Tr2ShaderRegisterAL::SRV_TEXTURE1D + 1;
+	VkImageView m_zeroImageViews[ZERO_VIEW_COUNT] = {};
+
+public:
 
 	// size_t, not unsigned: the key is the size_t composite of two GetHash() results
 	// built in Tr2RenderContextVulkan.cpp's SetPipeline, so a 32-bit key truncated it

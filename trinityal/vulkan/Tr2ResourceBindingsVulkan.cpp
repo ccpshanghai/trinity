@@ -457,7 +457,6 @@ ALResult Tr2ResourceBindings::WriteSet( Tr2PrimaryRenderContextAL& owner, VkDesc
 	std::vector<VkBufferView> texelViews;
 	texelViews.reserve( descriptorTotal );
 
-	const bool haveDummyTexture = owner.m_dummyTexture.IsValid();
 	const bool haveDummySampler = owner.m_dummySampler != VK_NULL_HANDLE;
 
 	for( const auto& input : inputs )
@@ -509,15 +508,21 @@ ALResult Tr2ResourceBindings::WriteSet( Tr2PrimaryRenderContextAL& owner, VkDesc
 					info.imageView = r->texture.TrinityALImpl_GetObject()->GetImageView( r->colorSpace );
 					info.imageLayout = RequiredLayout( *r, false );
 				}
-				else if( input.type == Tr2ShaderRegisterAL::SRV_TEXTURE2D && haveDummyTexture )
-				{
-					info.imageView = owner.GetDummyImageViewVulkan();
-					info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-				}
 				else
 				{
-					complete = false;
-					break;
+					// Unset: a fallback whose view type matches the declared dimension. 2D gets
+					// the opaque black dummy, every other dimension transparent black (dx12's
+					// null SRV); see GetZeroImageViewVulkan. Left unwritten only where the
+					// device has no view of that type.
+					info.imageView = input.type == Tr2ShaderRegisterAL::SRV_TEXTURE2D
+						? owner.GetDummyImageViewVulkan()
+						: owner.GetZeroImageViewVulkan( input.type );
+					if( info.imageView == VK_NULL_HANDLE )
+					{
+						complete = false;
+						break;
+					}
+					info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 				}
 				imageInfos.push_back( info );
 				break;

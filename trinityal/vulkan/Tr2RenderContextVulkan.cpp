@@ -1465,6 +1465,102 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2BufferAL& buffer, const uint32_t
 	return S_OK;
 }
 
+// The copy Tr2SuballocatedBuffer::Expand grows a buffer with -- the shared buffer every
+// TriGeometryRes vertex and index range lives in -- and EveOccluder grows its own with. This
+// returned E_NOTIMPL until 2026-12, and neither caller checks the result, so on Vulkan every
+// growth kept the new, larger buffer and silently dropped the old contents: each mesh loaded
+// before the last growth drew from a range that was never written. The Upwell hangar grows the
+// shared buffer from 32 to 192 MB while it loads and showed little but the ship, which happened
+// to load after the last growth (task prototype-android-shaders).
+//
+// Recorded into the frame's command buffer like every other transfer here, so it is ordered
+// after the uploads already recorded into the source (UpdateBuffer's staging copies, Create's
+// initial data) and before anything recorded later that reads the destination. The source may
+// be released by the caller straight after -- Expand drops the old buffer at once -- which is
+// safe because Tr2BufferAL::Destroy hands its VkBuffer and memory to DestroyLaterVulkan.
+ALResult Tr2RenderContextAL::CopySubBuffer( Tr2BufferAL& dest, uint32_t destOffset, Tr2BufferAL& src, uint32_t offset, uint32_t length )
+{
+	if( !dest.IsValid() || !src.IsValid() )
+	{
+		return E_INVALIDARG;
+	}
+	if( length == 0 )
+	{
+		return S_OK;
+	}
+	if( uint64_t( destOffset ) + length > dest.GetSize() || uint64_t( offset ) + length > src.GetSize() )
+	{
+		return E_INVALIDARG;
+	}
+	// vkCmdCopyBuffer leaves overlapping source and destination regions undefined
+	// (VUID-vkCmdCopyBuffer-pRegions-00117).
+	if( dest.m_buffer == src.m_buffer && destOffset < offset + length && offset < destOffset + length )
+	{
+		return E_INVALIDARG;
+	}
+
+	// Transfer commands and barriers are illegal inside a render pass; SetPass reopens it.
+	EndRenderPassVulkan();
+
+	const VkBuffer srcBuffer = src.m_buffer->GetBufferVulkan();
+	const VkBuffer dstBuffer = dest.m_buffer->GetBufferVulkan();
+	// Plus the slot a renaming buffer's contents are in now; 0 for every other buffer.
+	const VkDeviceSize srcStart = src.m_buffer->GetOffsetVulkan() + offset;
+	const VkDeviceSize dstStart = dest.m_buffer->GetOffsetVulkan() + destOffset;
+
+	// Every stage a buffer created by this backend can be read or written at, as in
+	// Tr2BufferAL::RecordStagingCopyVulkan, plus the copy stage itself.
+	const VkPipelineStageFlags2 users =
+		VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
+		VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	const VkAccessFlags2 writes = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+
+	// Before: what was written into the source is visible to the copy's read, and the copy's
+	// write into the destination waits for what still reads or writes that range.
+	VkBufferMemoryBarrier2 before[2] = { { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 }, { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 } };
+	before[0].srcStageMask = users;
+	before[0].srcAccessMask = writes;
+	before[0].dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+	before[0].dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+	before[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	before[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	before[0].buffer = srcBuffer;
+	before[0].offset = srcStart;
+	before[0].size = length;
+	before[1] = before[0];
+	before[1].dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	before[1].buffer = dstBuffer;
+	before[1].offset = dstStart;
+	VkDependencyInfo beforeInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	beforeInfo.bufferMemoryBarrierCount = 2;
+	beforeInfo.pBufferMemoryBarriers = before;
+	m_owner->m_vkCmdPipelineBarrier2( m_commandBuffer, &beforeInfo );
+
+	const VkBufferCopy region = { srcStart, dstStart, length };
+	vkCmdCopyBuffer( m_commandBuffer, srcBuffer, dstBuffer, 1, &region );
+
+	// After: the copied range is visible to every later reader, and later copies into or out of
+	// it are ordered after this one.
+	VkBufferMemoryBarrier2 after = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+	after.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+	after.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	after.dstStageMask = users;
+	after.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
+		VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT |
+		VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	after.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	after.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	after.buffer = dstBuffer;
+	after.offset = dstStart;
+	after.size = length;
+	VkDependencyInfo afterInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	afterInfo.bufferMemoryBarrierCount = 1;
+	afterInfo.pBufferMemoryBarriers = &after;
+	m_owner->m_vkCmdPipelineBarrier2( m_commandBuffer, &afterInfo );
+
+	return S_OK;
+}
+
 ALResult Tr2RenderContextAL::SetPass()
 {
 	if( !m_dirtyPass )
@@ -1878,6 +1974,12 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 	auto* program = m_pipelineSource.m_shaderProgram.m_program.get();
 	if( !program || !program->m_pipelineLayout || program->m_shaderInfo.empty() )
 	{
+		// Every failure of this function is reported here and below, also in release:
+		// Tr2Renderer::RunComputeShader turns it into a bare `false` (CR_RETURN_VAL logs only
+		// in debug), and a multi-pass compute effect then stops at the failing pass without a
+		// trace -- the GPU particle Clear.fx on the S23 (2026-11-28, prototype-android-shaders).
+		CCP_AL_LOGWARN_LIMITED( "Vulkan: dispatch %ux%ux%u failed: no program (%p), pipeline layout or compute stage",
+								groupDimX, groupDimY, groupDimZ, static_cast<const void*>( program ) );
 		return E_INVALIDCALL;
 	}
 
@@ -1905,7 +2007,14 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 			VK_NULL_HANDLE,
 			0
 		};
-		CR_RETURN_HR( Vk2Al( vkCreateComputePipelines( m_owner->m_device, m_owner->m_pipelineCache, 1, &pipelineInfo, nullptr, &m_computePipeline ) ) );
+		const VkResult created = vkCreateComputePipelines( m_owner->m_device, m_owner->m_pipelineCache, 1, &pipelineInfo, nullptr, &m_computePipeline );
+		if( created != VK_SUCCESS )
+		{
+			CCP_AL_LOGWARN_LIMITED( "Vulkan: dispatch %ux%ux%u failed: vkCreateComputePipelines returned %d (program %p)",
+									groupDimX, groupDimY, groupDimZ, int( created ), static_cast<const void*>( program ) );
+			m_computePipeline = VK_NULL_HANDLE;
+		}
+		CR_RETURN_HR( Vk2Al( created ) );
 	}
 
 	// The draw path moves the resource set's images into the layouts its descriptors
@@ -1941,10 +2050,22 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 
 	if( m_bindings.GetProgram() )
 	{
-		FORWARD_HR( m_bindings.Commit( *m_owner, m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE ) );
+		const HRESULT committed = m_bindings.Commit( *m_owner, m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE );
+		if( FAILED( committed ) )
+		{
+			CCP_AL_LOGWARN_LIMITED( "Vulkan: dispatch %ux%ux%u failed: resource bindings commit returned 0x%08x (program %p)",
+									groupDimX, groupDimY, groupDimZ, unsigned( committed ), static_cast<const void*>( program ) );
+			return committed;
+		}
 	}
 
-	FORWARD_HR( BindConstantBuffers( VK_PIPELINE_BIND_POINT_COMPUTE ) );
+	const HRESULT constants = BindConstantBuffers( VK_PIPELINE_BIND_POINT_COMPUTE );
+	if( FAILED( constants ) )
+	{
+		CCP_AL_LOGWARN_LIMITED( "Vulkan: dispatch %ux%ux%u failed: constant buffer binding returned 0x%08x (program %p)",
+								groupDimX, groupDimY, groupDimZ, unsigned( constants ), static_cast<const void*>( program ) );
+		return constants;
+	}
 
 	if( DrawLogEnabled() ) { TrinityALImpl::CountDispatchVulkan(); }
 	vkCmdDispatch( m_commandBuffer, groupDimX, groupDimY, groupDimZ );

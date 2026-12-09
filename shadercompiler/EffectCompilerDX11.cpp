@@ -1566,7 +1566,19 @@ bool EffectCompilerDX11::CompileEffect( const char* source, size_t sourceLength,
 								L"-T", wideProfile.c_str(),
 								L"-E", wideEntry.c_str(),
 								L"-spirv",
-								L"-fspv-target-env=vulkan1.3",
+								// SPIR-V 1.3 for every stage. From SPIR-V 1.4 on, dxc copies a struct
+								// between its buffer-layout and its logical type with OpCopyLogical, and
+								// the Adreno 740 driver (S23, V@0676.11) fails vkCreateComputePipelines
+								// with VK_ERROR_UNKNOWN on it: the GPU particles never ran (prototype-
+								// android-shaders, verified 2026-11-29; Dawn and ANGLE fall back to 1.3
+								// on Qualcomm for the same reason). Below 1.4 dxc copies member by member.
+								// The instance and device stay Vulkan 1.3; 1.3 accepts these modules.
+								L"-fspv-target-env=vulkan1.1",
+								// Required with vulkan1.1: without it `discard` becomes OpKill, and the
+								// derivatives of samples after a discard (hulls, decals, asteroids) are
+								// undefined. With it, OpDemoteToHelperInvocation as under 1.3 core. The
+								// flag is an allowlist: dxc may use only the extensions named here.
+								L"-fspv-extension=SPV_EXT_demote_to_helper_invocation",
 								L"-Zpc",
 								// The language the effects were written in. DXC defaults to HLSL 2021,
 								// where `||` and `&&` on vectors are errors ("operands for short-circuiting
