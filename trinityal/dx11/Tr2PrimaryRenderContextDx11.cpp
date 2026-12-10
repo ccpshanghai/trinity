@@ -451,6 +451,14 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice( uint32_t adapter,
 	return S_OK;
 }
 
+ALResult Tr2PrimaryRenderContextAL::WaitForSubmittedWork( double& waitedMs, const char*& status )
+{
+	// Not needed on the desktop: no background state takes the GPU away.
+	waitedMs = 0.0;
+	status = "not implemented";
+	return S_OK;
+}
+
 ALResult Tr2PrimaryRenderContextAL::SetPresentParameters( unsigned adapter, const Tr2PresentParametersAL& presentationParameters )
 {
 	if( !m_swapChain )

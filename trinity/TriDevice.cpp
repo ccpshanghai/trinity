@@ -1116,6 +1116,24 @@ PyObject* TriDevice::PySetOutputWindow( PyObject* args )
 #endif
 	return PyBool_FromLong( ok );
 }
+
+PyObject* TriDevice::PyWaitForGpu( PyObject* args )
+{
+	if( !PyArg_ParseTuple( args, ":WaitForGpu" ) )
+	{
+		return nullptr;
+	}
+	double waitedMs = 0.0;
+	const char* status = "none";
+	if( DeviceExists() )
+	{
+		USE_MAIN_THREAD_RENDER_CONTEXT();
+		// The GIL stays held: the wait is a frame or two at most, and the render context is the
+		// main thread's.
+		renderContext.WaitForSubmittedWork( waitedMs, status );
+	}
+	return Py_BuildValue( "(ds)", waitedMs, status );
+}
 #endif
 
 void TriDevice::PrepareDeviceResources()

@@ -29,6 +29,11 @@ public:
 	// vkCreate*Pipelines call accepts as "no cache".
 	VkPipelineCache m_pipelineCache = VK_NULL_HANDLE;
 
+	// Blocks until the GPU has finished the work submitted so far, for an app going to the
+	// background (task prototype-surface-lifecycle). waitedMs is how long it blocked; status
+	// names the state of the last submitted work afterwards ("completed", "error", "none" when
+	// nothing was ever submitted, or "not implemented" on a backend without it).
+	ALResult WaitForSubmittedWork( double& waitedMs, const char*& status );
 	ALResult SetPresentParameters( unsigned adapter, const Tr2PresentParametersAL& pPresentationParameters );
 
 	const Tr2CapsAL& GetCaps() const
