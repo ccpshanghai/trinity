@@ -113,6 +113,13 @@ public:
 	// This is a full stall by design, as dx12's is. It is a readback path.
 	ALResult FlushAndSyncVulkan();
 
+	// True when the frame being recorded carries an upload from CPU memory (a texture's or a
+	// buffer's contents). The resource believes the upload ran, so a frame that carries one
+	// must not be dropped: SetPresentParameters submits it before it tears a surface down.
+	// Set by the upload paths in Tr2TextureALVulkan.cpp and Tr2BufferALVulkan.cpp (public
+	// for them); cleared wherever a recording starts empty.
+	bool m_frameHasUploads = false;
+
 	// Frame numbering. dx12 and the stub backend both expose this pair, and everything in
 	// the AL that has to answer "has the GPU finished the work I recorded?" is written
 	// against it: Tr2FenceAL, Tr2OcclusionQueryAL, Tr2GpuTimerAL and

@@ -414,6 +414,7 @@ namespace TrinityALImpl
 			// The whole upload -- two barriers and the copy between them -- has to be
 			// outside any render pass instance. See the note in Tr2BufferALVulkan.cpp.
 			renderContext.EndRenderPassVulkan();
+			renderContext.m_frameHasUploads = true;
 			renderContext.m_vkCmdPipelineBarrier2( renderContext.m_commandBuffer, &dependencyInfo );
 
 			vkCmdCopyBufferToImage( renderContext.m_commandBuffer, stagingBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t( copyInfo.size() ), copyInfo.data() );
@@ -985,6 +986,7 @@ namespace TrinityALImpl
 
 		const VkImageLayout restore = GetLayoutVulkan();
 		renderContext.EndRenderPassVulkan();
+		m_owner->m_frameHasUploads = true;
 		TransitionForTransferWriteVulkan( renderContext.m_commandBuffer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL );
 
 		VkBufferImageCopy copy = {

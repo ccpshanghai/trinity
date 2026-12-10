@@ -226,6 +226,7 @@ namespace TrinityALImpl
 			// reachable it was VUID-vkCmdCopyBuffer-renderpass and
 			// VUID-vkCmdPipelineBarrier-None-07889. The pass is reopened lazily by SetPass.
 			renderContext.EndRenderPassVulkan();
+			renderContext.m_frameHasUploads = true;
 			vkCmdCopyBuffer( renderContext.m_commandBuffer, stagingBuffer, buffer, 1, &copyInfo );
 
 			VkBufferMemoryBarrier2 barrier = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
@@ -538,6 +539,7 @@ namespace TrinityALImpl
 		m_owner->m_vkCmdPipelineBarrier2( m_owner->m_commandBuffer, &beforeInfo );
 
 		VkBufferCopy copyInfo = { stagingOffset, offset, size };
+		m_owner->m_frameHasUploads = true;
 		vkCmdCopyBuffer( m_owner->m_commandBuffer, staging, m_buffer, 1, &copyInfo );
 
 		VkBufferMemoryBarrier2 after = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };

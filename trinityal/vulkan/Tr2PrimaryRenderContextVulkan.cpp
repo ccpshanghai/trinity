@@ -1443,11 +1443,18 @@ ALResult Tr2PrimaryRenderContextAL::SetPresentParameters( unsigned, const Tr2Pre
 	// (prototype-frame-pacing H4). The swap chain and its images still exist here, so the
 	// buffer is legal to run; nothing is presented. BeginFrame starts a clean one below.
 	//
+	// Same window (a device reset, a resize): always submitted. A window that goes away or
+	// changes: only when the frame carries an upload (m_frameHasUploads). The submit waits
+	// for the GPU, and here the Android UI thread is waiting on this call inside
+	// surfaceDestroyed: unconditional, it took that wait from about 10 ms to about 43 ms on
+	// the S23 (the gate is p95 50 ms). The host holds frames from onPause on, so the frame
+	// recorded at that point is empty unless a load finished in between.
+	//
 	// Guarded: a soak teardown can arrive after Present already ended the buffer, or after
 	// a previous SetPresentParameters dropped the surface. Ending an un-recording buffer
 	// is VUID-vkEndCommandBuffer-commandBuffer-00059. Recording also means BeginFrame
 	// acquired an image, so the acquire semaphore FlushAndSyncVulkan waits on is signalled.
-	if( m_commandBufferRecording )
+	if( m_commandBufferRecording && ( !windowChanged || m_frameHasUploads ) )
 	{
 		// Leaves the buffer recording again, empty; a failure (a lost device) leaves it
 		// either way for the old path below, which discards.
@@ -2022,6 +2029,7 @@ ALResult Tr2PrimaryRenderContextAL::FlushAndSyncVulkan()
 	};
 	CR_RETURN_HR( Vk2Al( vkBeginCommandBuffer( m_commandBuffer, &cmd_buffer_begin_info ) ) );
 	m_commandBufferRecording = true;
+	m_frameHasUploads = false;
 
 	return S_OK;
 }
@@ -2233,6 +2241,7 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 
 	CR_RETURN_HR( Vk2Al( vkBeginCommandBuffer( m_commandBuffer, &cmd_buffer_begin_info ) ) );
 	m_commandBufferRecording = true;
+	m_frameHasUploads = false;
 	TrinityALImpl::FramePacer::FrameTimerBegin( m_physicalDevice, m_device, m_commandBuffer, m_frameIndex );
 
 	// Straight to COLOR_ATTACHMENT_OPTIMAL, which is where SetPass wants it and where the

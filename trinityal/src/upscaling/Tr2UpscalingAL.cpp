@@ -65,7 +65,9 @@ float Halton( uint32_t index, uint32_t base )
 
 float ApplyRenderScale( float settingAmount )
 {
-	if( g_renderScale > 0.0f && g_renderScale < 1.0f )
+	// 1.0 is a scale too (render at the display size with the upscaler still in the chain);
+	// excluded, it fell through to the setting's preset and rendered at 1/1.5.
+	if( g_renderScale > 0.0f && g_renderScale <= 1.0f )
 	{
 		return 1.0f / g_renderScale;
 	}
