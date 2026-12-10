@@ -1053,6 +1053,18 @@ ALResult Tr2RenderContextAL::SetRenderTarget( const Tr2TextureAL& renderTarget, 
 	}
 	m_boundRenderTargets[slot] = renderTarget;
 
+	// A new render target gets a viewport of its own size, as on Metal
+	// (Tr2RenderContextMetal.mm, SetRenderTarget). Tr2EffectStateManager::SetRenderTarget resets
+	// only its own record of the viewport and pushes nothing, so the previous target's viewport
+	// stood here: with an upscaler, the post-process draws its display-size result into the back
+	// buffer through the render-size viewport of the passes before it, and the picture came out
+	// shrunk into the top-left corner (prototype-frame-pacing, H4). A viewport set after this
+	// call still wins.
+	if( slot == 0 && m_boundRenderTargets[0].IsValid() )
+	{
+		SetViewport( Tr2Viewport( m_boundRenderTargets[0].GetWidth(), m_boundRenderTargets[0].GetHeight() ) );
+	}
+
 	if( renderTarget.IsValid() )
 	{
 		VkAttachmentDescription attachment = {
