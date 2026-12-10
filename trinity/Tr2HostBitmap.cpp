@@ -460,6 +460,14 @@ bool Tr2HostBitmap::Save( const wchar_t* path )
 		return false;
 	}
 
+	// Checked before the file is opened, so a refused save leaves no empty file behind.
+	const auto saveSupported = ImageIO::IsSaveSupported( path, *this );
+	if( !saveSupported )
+	{
+		CCP_LOGWARN( "Tr2HostBitmap::Save cannot save this bitmap as (%S): %s", path, saveSupported.GetErrorMessage().c_str() );
+		return false;
+	}
+
 	Be::Clsid resFileClsid( "blue", "ResFile" );
 	IResFilePtr stream( resFileClsid );
 	if( !( stream->FileExistsW( path ) ? stream->OpenW( path, false ) : stream->CreateW( path ) ) )
@@ -469,9 +477,13 @@ bool Tr2HostBitmap::Save( const wchar_t* path )
 	}
 	ON_BLOCK_EXIT( [&] { stream->Close(); } );
 
-	// SaveImage returns ImageIO::Result, whose OK is 0: returned as a bool it read "false" for
-	// every successful save and "true" for every failure, and no Python caller could tell.
-	return ImageIO::SaveImage( path, *this, *stream ) == ImageIO::Result::OK;
+	const auto result = ImageIO::SaveImage( path, *this, *stream );
+	if( !result )
+	{
+		CCP_LOGWARN( "Tr2HostBitmap::Save failed to write (%S): %s", path, result.GetErrorMessage().c_str() );
+		return false;
+	}
+	return true;
 }
 
 bool Tr2HostBitmap::SaveAsync( const wchar_t* path )
