@@ -1036,8 +1036,7 @@ ALResult Tr2RenderContextAL::SetRenderTarget( const Tr2TextureAL& renderTarget, 
 	// went into Final Result, and an EVE scene of 43 draws a frame put nothing on the swap
 	// chain. dx12 compares the texture itself here (Tr2RenderContextDx12.cpp:985); this is
 	// that comparison, on the image rather than the wrapper for the back buffer's sake.
-	const bool imageChanged = !SameImageVulkan( renderTarget, m_boundRenderTargets[slot] );
-	if( imageChanged )
+	if( !SameImageVulkan( renderTarget, m_boundRenderTargets[slot] ) )
 	{
 		m_dirtyPass = true;
 	}
@@ -1061,14 +1060,7 @@ ALResult Tr2RenderContextAL::SetRenderTarget( const Tr2TextureAL& renderTarget, 
 	// buffer through the render-size viewport of the passes before it, and the picture came out
 	// shrunk into the top-left corner (prototype-frame-pacing, H4). A viewport set after this
 	// call still wins.
-	// TRINITY_VK_VIEWPORT_RESET (diagnostic, prototype-frame-pacing H4): 1 or unset resets on every
-	// slot-0 bind, "changed" only when the image changes, 0 never (the old behaviour).
-	static const int resetMode = [] {
-		const char* value = getenv( "TRINITY_VK_VIEWPORT_RESET" );
-		if( !value || !value[0] || value[0] == '1' ) return 1;
-		return value[0] == 'c' ? 2 : 0;
-	}();
-	if( slot == 0 && m_boundRenderTargets[0].IsValid() && ( resetMode == 1 || ( resetMode == 2 && imageChanged ) ) )
+	if( slot == 0 && m_boundRenderTargets[0].IsValid() )
 	{
 		SetViewport( Tr2Viewport( m_boundRenderTargets[0].GetWidth(), m_boundRenderTargets[0].GetHeight() ) );
 	}
