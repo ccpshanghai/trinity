@@ -37,11 +37,6 @@
 // lost the transitive include would fail on it rather than on anything that explains it.
 #include <cstdlib>
 
-namespace
-{
-	int SerializeModeVulkan();   // TRINITY_VK_SERIALIZE, defined below GetRecordingFrameNumber
-}
-
 // Defined in ALResult.cpp beside g_requestDeviceDebugLayer, and declared here the same
 // way that one is: null means the pipeline cache is not persisted.
 extern const char* g_pipelineCacheDirectory;
@@ -1884,10 +1879,6 @@ ALResult Tr2PrimaryRenderContextAL::Present()
 	m_frameData[m_frameIndex].submittedFrame = m_recordingFrame;
 	const VkResult submitResult = m_vkQueueSubmit2( m_presentQueue, 1, &submitInfo, m_frameData[m_frameIndex].fence );
 	m_acquireWaited = true;
-	if( submitResult == VK_SUCCESS && SerializeModeVulkan() == 1 )
-	{
-		vkQueueWaitIdle( m_presentQueue );
-	}
 
 	// Only a submit that was accepted will ever signal the fence. A rejected one leaves it
 	// unsignalled, and claiming otherwise is what puts a wait in front of a signal that is
@@ -2033,24 +2024,6 @@ ALResult Tr2PrimaryRenderContextAL::FlushAndSyncVulkan()
 	m_commandBufferRecording = true;
 
 	return S_OK;
-}
-
-namespace
-{
-	// TRINITY_VK_SERIALIZE (diagnostic, prototype-frame-pacing H4): "idle" waits for the queue
-	// after every frame's submit, "barrier" opens every frame's command buffer with a full
-	// ALL_COMMANDS memory barrier. Unset: neither. For telling a cross-frame hazard on a pooled
-	// image from a fault within one frame -- the upscaled picture loses its space background
-	// unless the validation layer is on, which slows recording enough that frames stop overlapping.
-	int SerializeModeVulkan()
-	{
-		static const int mode = [] {
-			const char* value = getenv( "TRINITY_VK_SERIALIZE" );
-			if( !value || !value[0] ) return 0;
-			return value[0] == 'i' ? 1 : ( value[0] == 'b' ? 2 : 0 );
-		}();
-		return mode;
-	}
 }
 
 uint64_t Tr2PrimaryRenderContextAL::GetRecordingFrameNumber() const
@@ -2260,13 +2233,6 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 
 	CR_RETURN_HR( Vk2Al( vkBeginCommandBuffer( m_commandBuffer, &cmd_buffer_begin_info ) ) );
 	m_commandBufferRecording = true;
-	if( SerializeModeVulkan() == 2 )
-	{
-		VkMemoryBarrier full = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
-			VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
-		vkCmdPipelineBarrier( m_commandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
-			1, &full, 0, nullptr, 0, nullptr );
-	}
 	TrinityALImpl::FramePacer::FrameTimerBegin( m_physicalDevice, m_device, m_commandBuffer, m_frameIndex );
 
 	// Straight to COLOR_ATTACHMENT_OPTIMAL, which is where SetPass wants it and where the
