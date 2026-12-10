@@ -192,7 +192,16 @@ ALResult Tr2RtShaderTableAL::Update( const Tr2RtShaderTableDescriptionAL& desc,
 									 const ::Tr2RtPipelineStateAL& pipeline,
 									 Tr2PrimaryRenderContextAL& renderContext )
 {
-	return E_NOTIMPL;
+	// Upstream #123 (83ae21a5) says "Metal forwards to Create" but shipped E_NOTIMPL, which the
+	// macOS AL suite fails (Raytracing.CanUpdateShaderTable, CanRebuildShaderTableWithinFrame) on
+	// any Mac whose GPU supports ray tracing; the simulator skips them. Like DX12, Update needs a
+	// table that was created first. Create rebuilds the function tables and the material buffer
+	// in place, which is what an update of this backend is.
+	if( !IsValid() )
+	{
+		return E_INVALIDCALL;
+	}
+	return Create( desc, pipeline, renderContext );
 }
 
 void Tr2RtShaderTableAL::Destroy()
