@@ -17,10 +17,6 @@
 #include "Procedural/GradientTexture.h"
 #include "Procedural/SolidColorTexture.h"
 
-#include <algorithm>
-#include <cwctype>
-#include <string_view>
-
 
 using namespace Tr2RenderContextEnum;
 
@@ -583,105 +579,6 @@ namespace
 
 std::atomic<bool> s_substituteKtx2ForDds( false );
 
-// The leading bytes of the containers whose files can be told apart by their content, and the
-// extension imageio decodes each as. TGA has no signature.
-struct ImageSignature
-{
-	const char* bytes;
-	size_t size;
-	const wchar_t* extension;
-};
-
-const ImageSignature s_imageSignatures[] = {
-	{ "DDS ", 4, L"dds" },
-	{ "\xABKTX 20\xBB\r\n\x1A\n", 12, L"ktx2" },
-	{ "\xABKTX 11\xBB\r\n\x1A\n", 12, L"ktx" },
-	{ "\x89PNG\r\n\x1A\n", 8, L"png" },
-	{ "\xFF\xD8\xFF", 3, L"jpg" },
-	{ "BM", 2, L"bmp" },
-};
-
-bool ExtensionIs( std::wstring_view extension, std::wstring_view expected )
-{
-	return extension.size() == expected.size() &&
-		std::equal( extension.begin(), extension.end(), expected.begin(),
-			[]( wchar_t a, wchar_t b ) { return towlower( a ) == towlower( b ); } );
-}
-
-// The file name's extension without the dot; empty when the name has none.
-std::wstring_view GetFileExtension( std::wstring_view path )
-{
-	const auto dot = path.find_last_of( L'.' );
-	const auto separator = path.find_last_of( L"/\\" );
-	if( dot == std::wstring_view::npos || ( separator != std::wstring_view::npos && separator > dot ) )
-	{
-		return {};
-	}
-	return path.substr( dot + 1 );
-}
-
-// Only names of plain image files are checked against their content. Other containers (vta,
-// psd, ...) are left to their own handlers.
-bool IsSignatureCheckedExtension( std::wstring_view extension )
-{
-	for( const wchar_t* checked : { L"dds", L"ktx2", L"ktx", L"png", L"jpg", L"jpeg", L"bmp", L"tga" } )
-	{
-		if( ExtensionIs( extension, checked ) )
-		{
-			return true;
-		}
-	}
-	return false;
-}
-
-bool IsSameImageFormat( std::wstring_view extension, const wchar_t* signatureExtension )
-{
-	if( ExtensionIs( extension, L"jpeg" ) )
-	{
-		extension = L"jpg";
-	}
-	return ExtensionIs( extension, signatureExtension );
-}
-
-// Returns the extension of the container the stream's next bytes start, or nullptr when they
-// match no known signature. The stream is left at the position it had on entry.
-const wchar_t* SniffImageExtension( ICcpStream& stream )
-{
-	unsigned char header[12] = {};
-	const auto start = stream.GetPosition();
-	const auto read = stream.Read( header, sizeof( header ) );
-	stream.Seek( start, ICcpStream::SO_BEGIN );
-	for( const auto& signature : s_imageSignatures )
-	{
-		if( read >= ptrdiff_t( signature.size ) && memcmp( header, signature.bytes, signature.size ) == 0 )
-		{
-			return signature.extension;
-		}
-	}
-	return nullptr;
-}
-
-// The name imageio is given to decode `path`, whose extension picks the handler. Res aliases
-// can keep an old name, such as a .png path whose file holds DDS data. When the stream's content
-// names another format than the extension, the name gets that format's extension instead.
-std::wstring GetDecodeName( const std::wstring& path, ICcpStream& stream )
-{
-	const auto extension = GetFileExtension( path );
-	if( !IsSignatureCheckedExtension( extension ) )
-	{
-		return path;
-	}
-	const wchar_t* sniffed = SniffImageExtension( stream );
-	if( !sniffed || IsSameImageFormat( extension, sniffed ) )
-	{
-		return path;
-	}
-	std::wstring decodeName( path, 0, path.size() - extension.size() );
-	decodeName += sniffed;
-	CCP_LOG( "Texture load: %ls holds %ls data, decoding it as %ls", path.c_str(), sniffed, decodeName.c_str() );
-	return decodeName;
-}
-
 } // namespace
 
 // Case-insensitive on the extension, because the .red files are EVE's content and the shipped
@@ -795,13 +692,13 @@ BlueAsyncRes::LoadingResult TriTextureRes::DoLoad()
 	auto mipSkip = m_requestedLoadMip + ComputeMipSkipCount();
 	// The opened path, not the requested one: imageio dispatches on the extension.
 	const std::wstring& loadedPath = m_actualPath.empty() ? m_path : m_actualPath;
-	const std::wstring decodeName = GetDecodeName( loadedPath, *m_dataStream );
+	const std::wstring decodeName = Tr2ImageIOHelpers::GetDecodeName( loadedPath, *m_dataStream );
 	ImageIO::LoadParameters params( decodeName.c_str(), mipSkip, m_mipLevelMaxCount );
 	result = ImageIO::ReadImage( *m_dataStream, params, *m_loadedBitmap, &m_metadata );
 
 	if( !result )
 	{
-		CCP_LOGERR( "Tr2ImageHandler failed to load texture '%S' as %S: %s", GetPath(), std::wstring( GetFileExtension( decodeName ) ).c_str(), result.GetErrorMessage().c_str() );
+		CCP_LOGERR( "Tr2ImageHandler failed to load texture '%S' as %S: %s", GetPath(), std::wstring( Tr2ImageIOHelpers::GetFileExtension( decodeName ) ).c_str(), result.GetErrorMessage().c_str() );
 		m_loadedBitmap.reset();
 	}
 	else if( IsTga( decodeName.c_str() ) )

@@ -7,6 +7,7 @@
 #include "Resources/TriTextureRes.h"
 #include "Tr2HostBitmap.h"
 #include "Tr2DxtCompressor.h"
+#include "Tr2ImageIOHelpers.h"
 
 #pragma warning( push, 4 )
 #pragma warning( disable : 4189 ) // Scopeguard
@@ -522,9 +523,12 @@ bool Tr2HostBitmap::CreateFromFile( const std::wstring& file )
 		return false;
 	}
 
-	if( !ImageIO::ReadImage( *stream, ImageIO::LoadParameters( file.c_str() ), *this ) )
+	const std::wstring decodeName = Tr2ImageIOHelpers::GetDecodeName( file, *stream );
+	const auto result = ImageIO::ReadImage( *stream, ImageIO::LoadParameters( decodeName.c_str() ), *this );
+	if( !result )
 	{
-		CCP_LOGERR( "Error reading file (%S)", file.c_str() );
+		CCP_LOGERR( "Error reading file (%S) as %S: %s", file.c_str(),
+			std::wstring( Tr2ImageIOHelpers::GetFileExtension( decodeName ) ).c_str(), result.GetErrorMessage().c_str() );
 		return false;
 	}
 
