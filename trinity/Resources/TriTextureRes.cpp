@@ -482,9 +482,10 @@ bool TriTextureRes::Save( const wchar_t* filename )
 		return false;
 	}
 
-	if( !ImageIO::IsSaveSupported( filename, *this ) )
+	const auto saveSupported = ImageIO::IsSaveSupported( filename, *this );
+	if( !saveSupported )
 	{
-		CCP_LOGERR( "Unsupported format for saving (%S)", filename );
+		CCP_LOGERR( "Unsupported format for saving (%S): %s", filename, saveSupported.GetErrorMessage().c_str() );
 		return false;
 	}
 
@@ -526,9 +527,10 @@ bool TriTextureRes::DoPrepareAsyncSave( void )
 		CCP_LOGERR( "Unsupported extension for saving (%S)", m_saveFilename.c_str() );
 		return false;
 	}
-	if( !ImageIO::IsSaveSupported( m_saveFilename.c_str(), *this ) )
+	const auto saveSupported = ImageIO::IsSaveSupported( m_saveFilename.c_str(), *this );
+	if( !saveSupported )
 	{
-		CCP_LOGERR( "Unsupported format for saving (%S)", m_saveFilename.c_str() );
+		CCP_LOGERR( "Unsupported format for saving (%S): %s", m_saveFilename.c_str(), saveSupported.GetErrorMessage().c_str() );
 		return false;
 	}
 
@@ -690,15 +692,16 @@ BlueAsyncRes::LoadingResult TriTextureRes::DoLoad()
 	auto mipSkip = m_requestedLoadMip + ComputeMipSkipCount();
 	// The opened path, not the requested one: imageio dispatches on the extension.
 	const std::wstring& loadedPath = m_actualPath.empty() ? m_path : m_actualPath;
-	ImageIO::LoadParameters params( loadedPath.c_str(), mipSkip, m_mipLevelMaxCount );
+	const std::wstring decodeName = Tr2ImageIOHelpers::GetDecodeName( loadedPath, *m_dataStream );
+	ImageIO::LoadParameters params( decodeName.c_str(), mipSkip, m_mipLevelMaxCount );
 	result = ImageIO::ReadImage( *m_dataStream, params, *m_loadedBitmap, &m_metadata );
 
 	if( !result )
 	{
-		CCP_LOGERR( "Tr2ImageHandler failed to load texture '%S': %s", GetPath(), result.GetErrorMessage().c_str() );
+		CCP_LOGERR( "Tr2ImageHandler failed to load texture '%S' as %S: %s", GetPath(), std::wstring( Tr2ImageIOHelpers::GetFileExtension( decodeName ) ).c_str(), result.GetErrorMessage().c_str() );
 		m_loadedBitmap.reset();
 	}
-	else if( IsTga( GetPath() ) )
+	else if( IsTga( decodeName.c_str() ) )
 	{
 		if( !m_loadedBitmap->GenerateMipMaps() )
 		{
@@ -706,7 +709,7 @@ BlueAsyncRes::LoadingResult TriTextureRes::DoLoad()
 			m_loadedBitmap.reset();
 		}
 	}
-	if( result )
+	if( m_loadedBitmap )
 	{
 		m_loadedBitmap->GetAverageColor( m_averageColor.r, m_averageColor.g, m_averageColor.b, m_averageColor.a );
 	}
