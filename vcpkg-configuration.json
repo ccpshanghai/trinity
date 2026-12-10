@@ -8,8 +8,8 @@
     {
       "kind": "git",
       "repository": "https://github.com/ccpshanghai/vcpkg-registry.git",
-      "reference": "feat/prototype-destiny-ballpark",
-      "baseline": "a27ad338334ef25e8ad1cdecd6ac9ba91af7bb5a",
+      "reference": "mobile-exp",
+      "baseline": "be2eb78ea8fe491a9a55c4fe6d68078cac40cf5e",
       "packages": [
         "python3",
         "carbon-*",
