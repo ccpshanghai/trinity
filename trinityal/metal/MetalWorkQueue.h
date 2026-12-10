@@ -394,6 +394,15 @@ public:
 		return m_commandBuffer;
 	}
 
+	// The command buffer this queue committed last, or nil before the first commit. There is one
+	// MTLCommandQueue and only the primary queue commits, so once this one has completed, all
+	// work committed before it has too. For Tr2RenderContextAL::WaitForSubmittedWork (an app
+	// going to the background, task prototype-surface-lifecycle).
+	id<MTLCommandBuffer> GetLastCommittedCommandBuffer() const
+	{
+		return m_lastCommittedCommandBuffer;
+	}
+
 	// The encoder currently recording, or nil when no render pass is open. For
 	// the render context's GetNativeRenderEncoder only — observation, never a
 	// second way to drive the frame (M3 spec §5).
@@ -444,6 +453,7 @@ private:
 	id<MTLCommandQueue> m_commandQueue;
 	id<MTLDevice> m_device;
 	id<MTLCommandBuffer> m_commandBuffer;
+	id<MTLCommandBuffer> m_lastCommittedCommandBuffer = nil;
 
 	MetalEncoderType m_currentEncoderType;
 	id<MTLBlitCommandEncoder> m_currentBlitEncoder;

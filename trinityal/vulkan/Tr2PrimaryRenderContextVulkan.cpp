@@ -2,6 +2,8 @@
 
 #include "StdAfx.h"
 
+#include <chrono>
+
 #if TRINITY_PLATFORM == TRINITY_VULKAN
 
 #include "Tr2PrimaryRenderContextVulkan.h"
@@ -1401,6 +1403,23 @@ ALResult Tr2PrimaryRenderContextAL::RecreateSurfaceVulkan()
 
 	FORWARD_HR( CreatePresentationSurface( instance, m_presentParameters.outputWindow, m_surface ) );
 	return S_OK;
+}
+
+ALResult Tr2PrimaryRenderContextAL::WaitForSubmittedWork( double& waitedMs, const char*& status )
+{
+	// The same wait surface_detach's SetPresentParameters( null ) does before it destroys the
+	// swapchain, moved forward to app_background.
+	waitedMs = 0.0;
+	if( !IsValid() )
+	{
+		status = "none";
+		return E_INVALIDCALL;
+	}
+	const auto t0 = std::chrono::steady_clock::now();
+	const VkResult result = vkDeviceWaitIdle( m_device );
+	waitedMs = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
+	status = result == VK_SUCCESS ? "completed" : "error";
+	return Vk2Al( result );
 }
 
 ALResult Tr2PrimaryRenderContextAL::SetPresentParameters( unsigned, const Tr2PresentParametersAL& presentationParameters )

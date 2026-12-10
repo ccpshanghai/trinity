@@ -247,6 +247,13 @@ PixelFormat Tr2RenderContextAL::GetBackBufferFormat() const
 	return m_defaultBackBuffer.GetFormat();
 }
 
+ALResult Tr2RenderContextAL::WaitForSubmittedWork( double& waitedMs, const char*& status )
+{
+	waitedMs = 0.0;
+	status = "not implemented";
+	return S_OK;
+}
+
 ALResult Tr2RenderContextAL::SetPresentParameters( unsigned, const Tr2PresentParametersAL& presentationParameters )
 {
 	CR_RETURN_HR( m_defaultBackBuffer.Create(

@@ -331,6 +331,7 @@ public:
 	PyObject* PyCreateFullScreenDevice( PyObject * args );
 	PyObject* PyCreateWindowlessDevice( PyObject * args );
 	PyObject* PySetOutputWindow( PyObject * args );
+	PyObject* PyWaitForGpu( PyObject * args );
 
 	void PyRender();
 
