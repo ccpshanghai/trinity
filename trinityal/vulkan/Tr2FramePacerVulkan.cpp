@@ -64,14 +64,20 @@ void ApplyInterval()
 		return;
 	}
 	s_appliedIntervalNs = g_intervalNs;
-	const uint64_t interval = g_intervalNs > 0 ? uint64_t( g_intervalNs ) : s_refreshNs;
+	// Without a cap: the shortest interval any display offers (120 Hz), not the refresh period
+	// Swappy read at init. On an adaptive display that period is whatever mode was current then
+	// (24 Hz on an idle S23), and Swappy also picks the display mode from the swap interval, so
+	// starting from it holds both the frames and the display at 24 Hz. Swappy rounds the interval
+	// up to a period the display has.
+	const uint64_t kNoCapIntervalNs = 1000000000ull / 120;
+	const uint64_t interval = g_intervalNs > 0 ? uint64_t( g_intervalNs ) : kNoCapIntervalNs;
 	// A cap is a fixed interval; without one Swappy may move the interval with the frame time
 	// (auto swap interval), which is what keeps a 9-15 ms frame on 2 vsyncs at 120 Hz instead of
 	// alternating 1 and 2.
 	SwappyVk_setAutoSwapInterval( g_intervalNs <= 0 );
 	SwappyVk_setSwapIntervalNS( s_device, s_swapchain, interval );
 	CCP_AL_LOG( "frame pacing: Swappy swap interval %.3f ms (%s), auto swap interval %s",
-		double( interval ) / 1e6, g_intervalNs > 0 ? "cap" : "refresh period",
+		double( interval ) / 1e6, g_intervalNs > 0 ? "cap" : "no cap, shortest",
 		g_intervalNs <= 0 ? "on" : "off" );
 }
 }
