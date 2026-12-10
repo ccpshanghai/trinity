@@ -1437,12 +1437,31 @@ ALResult Tr2PrimaryRenderContextAL::SetPresentParameters( unsigned, const Tr2Pre
 	// discovered inside Present, where there is no caller to report to.
 	//
 	// The command buffer is mid-recording here, and RebuildSwapChainVulkan waits the device
-	// idle -- which is legal, but whatever was recorded for this frame is discarded along
-	// with the framebuffer it referenced. BeginFrame starts a clean one.
+	// idle. What was recorded for this frame is submitted first, not discarded: it is not only
+	// drawing into a back buffer that is about to go. Texture uploads and layout transitions
+	// are recorded into the frame's buffer too, and each texture's tracked layout says they
+	// ran. Discarding them left those textures UNDEFINED and empty for the life of the device
+	// while every later frame sampled them as SHADER_READ_ONLY (VUID-vkCmdDraw-None-09600).
+	// Turning an upscaler on resets the device during the first frames, while the scene's
+	// textures are still arriving: on the S23 the space background's came out black unless
+	// the validation layer slowed loading enough to move the uploads past the reset
+	// (prototype-frame-pacing H4). The swap chain and its images still exist here, so the
+	// buffer is legal to run; nothing is presented. BeginFrame starts a clean one below.
 	//
 	// Guarded: a soak teardown can arrive after Present already ended the buffer, or after
 	// a previous SetPresentParameters dropped the surface. Ending an un-recording buffer
-	// is VUID-vkEndCommandBuffer-commandBuffer-00059.
+	// is VUID-vkEndCommandBuffer-commandBuffer-00059. Recording also means BeginFrame
+	// acquired an image, so the acquire semaphore FlushAndSyncVulkan waits on is signalled.
+	if( m_commandBufferRecording )
+	{
+		// Leaves the buffer recording again, empty; a failure (a lost device) leaves it
+		// either way for the old path below, which discards.
+		const ALResult flushed = FlushAndSyncVulkan();
+		if( FAILED( flushed ) )
+		{
+			CCP_AL_LOGWARN( "SetPresentParameters: could not submit the frame recorded so far; it is discarded" );
+		}
+	}
 	if( m_commandBufferRecording )
 	{
 		EndRenderPassVulkan();
