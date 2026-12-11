@@ -2036,6 +2036,13 @@ function(set_shared_trinity_properties target)
     if(${MSVC})
         target_compile_options(${target} PRIVATE "/bigobj") # The object file generated for EveSOFData.cpp has more than 2^16 sections.
         target_compile_options(${target} PRIVATE /w14062)   # Warns about missing enum case.
+        # Trinity reads its debug switches (TRINITY_DISPATCH_STATS, ...) with getenv, the
+        # same call on Windows, Android and iOS. MSVC flags getenv as C4996 and suggests
+        # _dupenv_s, and the presets' warnings-as-errors turns that advice into a failed
+        # build. The reads are read-only and nothing here modifies the environment, so
+        # silence the MSVC-only advice for this target's own sources, as TrinityAL_vulkan
+        # does. PRIVATE keeps it from widening the warning set of anything that links trinity.
+        target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
         target_compile_options(${target} PRIVATE -Wswitch)  # Warns about missing enum case.
     endif()
