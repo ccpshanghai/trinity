@@ -114,6 +114,14 @@ HRESULT CreateDeviceInt(
 		return E_FAIL;
 	}
 	CCP_LOG( "Texture loading: .ktx2 only (mobile build; device samples ASTC: %s)", astc ? "yes" : "no" );
+#elif defined( __APPLE__ ) && TARGET_OS_OSX
+	// Native macOS takes its textures as .dds (BC), like Windows, although Apple-silicon GPUs
+	// can sample ASTC: the Mac build is the desktop reference the phones are compared against,
+	// and its package carries no .ktx2 (prototype-macos-build). So the substitution stays off
+	// whatever the device answers, and the line below says so for the run's log.
+	TriTextureRes::SetSubstituteKtx2ForDds( false );
+	CCP_LOG( "Texture loading: .ktx2 for .dds substitution off on macOS (device samples ASTC: %s)",
+		astc ? "yes" : "no" );
 #else
 	TriTextureRes::SetSubstituteKtx2ForDds( astc );
 	CCP_LOG( "Texture loading: .ktx2 for .dds substitution %s (device samples ASTC: %s)",
