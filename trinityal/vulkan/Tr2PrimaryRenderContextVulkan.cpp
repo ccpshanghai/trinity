@@ -1015,7 +1015,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	m_swapChainTransform = swapChainTransform;
 	if( m_swapChain != VK_NULL_HANDLE )
 	{
-		TrinityALImpl::FramePacer::OnSwapchain( m_physicalDevice, m_device, m_swapChain, m_presentParameters.outputWindow );
+		TrinityALImpl::FramePacer::OnSwapchain( m_physicalDevice, m_device, m_swapChain, reinterpret_cast<uintptr_t>( m_presentParameters.outputWindow ) );
 	}
 	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
 	{
@@ -1326,7 +1326,7 @@ ALResult Tr2PrimaryRenderContextAL::RebuildSwapChainVulkan( bool alreadyQuiesced
 		vkDestroySwapchainKHR( m_device, oldSwapChain, nullptr );
 	}
 	// Swappy follows the new swapchain (it keys everything on the swapchain handle).
-	TrinityALImpl::FramePacer::OnSwapchain( m_physicalDevice, m_device, m_swapChain, m_presentParameters.outputWindow );
+	TrinityALImpl::FramePacer::OnSwapchain( m_physicalDevice, m_device, m_swapChain, reinterpret_cast<uintptr_t>( m_presentParameters.outputWindow ) );
 
 	for( size_t i = 0; i < m_finishedRenderingSemaphores.size(); ++i )
 	{
