@@ -166,6 +166,12 @@ TEST_F( ConstantBufferRename, MoreConstantSetsInOneFrameThanOnePoolHolds )
 {
 	ENSURE_GPU_OR_SKIP
 	const int DRAWS = 1500;
+
+	// A frame of its own. The test before this one reads its target back, and on Vulkan that
+	// flush makes GetRenderedFrameNumber report the frame still being recorded as done, so
+	// Tr2ConstantBufferAL::Lock would take this frame's own slots for free ones and its ring
+	// would wrap at four instead of growing: every draw would read a later draw's x.
+	ASSERT_HRESULT_SUCCEEDED( renderContext->Present() );
 	const int RIGHT_DRAW = 1100;  // past the first pool's 1024 sets, not the last draw
 
 	Tr2ShaderAL vs, ps;
