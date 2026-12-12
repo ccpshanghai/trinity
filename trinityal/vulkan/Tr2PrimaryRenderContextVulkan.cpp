@@ -2246,8 +2246,10 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 
 	CR_RETURN_HR( Vk2Al( vkAcquireNextImageKHR( m_device, m_swapChain, UINT64_MAX, m_frameData[m_frameIndex].imageAvailableSemaphore, VK_NULL_HANDLE, &m_currentImage ) ) );
 	// The fence above has been waited on, so nothing submitted for this slot is still in
-	// flight and the sets it used can be handed out again -- and so can its upload memory.
-	ResetConstantPoolVulkan();
+	// flight and its upload memory can be handed out again. The constant set of the last
+	// frame is not bound again in this one; its pools are reset by Tr2DescriptorPoolGroups
+	// once the GPU has finished every frame that used them.
+	BeginFrameConstantsVulkan();
 	m_upload[m_frameIndex].used = 0;
 
 	m_defaultBackBuffer.m_texture->SetCurrentImageVulkan( m_currentImage );

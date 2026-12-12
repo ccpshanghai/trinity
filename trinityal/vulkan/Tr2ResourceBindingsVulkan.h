@@ -15,6 +15,7 @@
 #include "../include/Tr2RegisterMapAL.h"
 #include "../include/Tr2SamplerStateAL.h"
 #include "../include/Tr2TextureAL.h"
+#include "Tr2DescriptorPoolGroupsVulkan.h"
 
 class Tr2PrimaryRenderContextAL;
 
@@ -127,15 +128,6 @@ private:
 		bool set = false;
 	};
 
-	// One frame's descriptor pools. More pools are added when one runs out; the whole group
-	// is reset and reused once its frame has retired.
-	struct PoolGroup
-	{
-		std::vector<VkDescriptorPool> pools;
-		size_t current = 0;
-		uint64_t frame = 0;
-	};
-
 	void BeginBatch() throw();
 	void Clear() throw();
 	Resource* GetSrvSlot( Tr2RenderContextEnum::ShaderType stage, uint32_t registerIndex ) throw();
@@ -165,8 +157,8 @@ private:
 	VkDescriptorSetLayout m_setLayout;
 	uint64_t m_setFrame;
 
-	std::vector<PoolGroup> m_poolGroups;
-	size_t m_activeGroup;
+	// One group of descriptor pools per frame in flight (Tr2DescriptorPoolGroupsVulkan.h).
+	Tr2DescriptorPoolGroups m_pools;
 
 	Stats m_stats;
 };

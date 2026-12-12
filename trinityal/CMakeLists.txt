@@ -334,6 +334,8 @@ set(_SOURCES
     vulkan/Tr2CapsALVulkan.h
     vulkan/Tr2ConstantBufferALVulkan.cpp
     vulkan/Tr2ConstantBufferALVulkan.h
+    vulkan/Tr2DescriptorPoolGroupsVulkan.cpp
+    vulkan/Tr2DescriptorPoolGroupsVulkan.h
     vulkan/Tr2FenceALVulkan.h
     vulkan/Tr2GpuTimerALVulkan.h
     vulkan/Tr2OcclusionQueryALVulkan.h

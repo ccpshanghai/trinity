@@ -552,23 +552,27 @@ private:
 	};
 	std::map<uint32_t, ConstantBinding> m_constantBuffers;
 	bool m_constantsDirty;
-	// How many distinct constant descriptor sets one frame may use before the pool is
-	// exhausted. Reset every BeginFrame.
-	// A frame's budget of constant descriptor sets: one per SetConstants (or per Lock of a
+	// A pool's budget of constant descriptor sets: one per SetConstants (or per Lock of a
 	// bound buffer) that changes something. 64 was enough while every object read the same
-	// constants; with each object bound at its own slot the EVE scene needs a few hundred.
-	static const uint32_t CONSTANT_SETS_PER_FRAME = 1024;
-	VkDescriptorPool m_constantPool;
+	// constants; with each object bound at its own slot the EVE scene needs a few hundred. A
+	// frame that needs more takes another pool of the same size from its group.
+	static const uint32_t CONSTANT_SETS_PER_POOL = 1024;
 
-	// The newest frame that allocated a set from m_constantPool. The pool cannot be reset
-	// until that frame has retired -- a single pool is shared by every frame in flight, so
-	// "this slot's fence has signalled" is not enough on its own.
-	uint64_t m_constantPoolLastUse;
+	// The pools constant sets come from: one group per frame in flight, reset once the GPU
+	// has finished that frame and never destroyed while running. Pools are not tied to a set
+	// layout, so a program or layout change only needs a fresh set, never a fresh pool --
+	// creating one cost the S23 a driver memset of the whole pool, about 85,000 page faults a
+	// second on the main thread in the Upwell hangar (prototype-profiling-tools, 2026-12-12).
+	Tr2DescriptorPoolGroups m_constantPools;
+
+	// The set last written and bound, and the frame whose pools it came from. It may be bound
+	// again only while that frame is recording: once the frame is over, the group it came
+	// from can be reset as soon as the GPU has finished that frame, while a later frame that
+	// still bound the set would be in flight.
 	VkDescriptorSet m_constantSet;
+	uint64_t m_constantSetFrame;
 	VkDescriptorSetLayout m_boundConstantLayout;
 
-	VkPipeline m_computePipeline;
-	VkPipelineLayout m_computePipelineLayout;
 public:
 	// If you need this, you're probably doing something wrong :P
 	//Tr2TextureAL&			GetDefaultBackBuffer()
@@ -596,10 +600,10 @@ protected:
 	bool m_renderingActive;
 
 public:
-	// Recycle the frame's constant descriptor sets. Only safe once the frame's fence has
-	// been waited on, which is why the primary render context calls it from BeginFrame and
-	// nothing else calls it at all.
-	void ResetConstantPoolVulkan();
+	// A new frame starts recording: the constant set of the last one is not bound again
+	// (see m_constantSetFrame), so the first bind of this frame writes a fresh one from this
+	// frame's pools. The primary render context calls it from BeginFrame.
+	void BeginFrameConstantsVulkan();
 
 	// Force the next draw to re-begin rendering. Needed when the images the attachments
 	// referenced have been destroyed under it -- a swapchain rebuild is the only thing

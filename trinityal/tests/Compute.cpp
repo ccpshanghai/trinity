@@ -272,4 +272,104 @@ TEST_F( Compute, CanDispatchCSGroups )
 	output.UnmapForReading( *renderContext );
 }
 
+// Two compute programs, dispatched in turn several times in one frame, each into its own output,
+// then a third program made after the first is gone. Every dispatch must run its own program.
+//
+// The Vulkan AL once cached a single compute pipeline for the last program dispatched and rebuilt
+// it whenever the program changed -- every frame in which SSAO alternates its programs, about a
+// quarter of the main thread in the S23's Combat scene. Now each program owns its pipeline; this
+// checks that alternating programs still binds the right one. The late program is a smoke check
+// that releasing a program (and its pipeline) mid-frame leaves the next dispatch working.
+TEST_F( Compute, AlternatingProgramsInOneFrameEachRunTheirOwnShader )
+{
+	ENSURE_GPU_OR_SKIP
+	uint8_t outputBytecode[] = {
+#include INCLUDE_SHADER_CODE( OutputVector.cs )
+	};
+	uint8_t addBytecode[] = {
+#include INCLUDE_SHADER_CODE( AddConstantToBuffer.cs )
+	};
+
+	auto outputSignature = Tr2ShaderSignatureAL()
+							   .Add( Tr2ShaderRegisterAL::UAV_BUFFER, METAL_COMPUTE_UAV_REGISTER( 0 ) )
+							   .Add( Tr2ShaderThreadGroupSizeAL( 1, 1, 1 ) );
+	auto addSignature = Tr2ShaderSignatureAL()
+							.Add( Tr2ShaderRegisterAL::UAV_BUFFER, METAL_COMPUTE_UAV_REGISTER( 0 ) )
+							.Add( Tr2ShaderRegisterAL::SRV_BUFFER, METAL_COMPUTE_SRV_REGISTER( 0 ) )
+							.Add( Tr2ShaderRegisterAL::CONSTANT_BUFFER, 1 )
+							.Add( Tr2ShaderThreadGroupSizeAL( 1, 1, 1 ) );
+
+	Tr2ShaderAL outputCs, addCs;
+	ASSERT_HRESULT_SUCCEEDED( outputCs.Create( COMPUTE_SHADER, outputBytecode, outputSignature, "", *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( addCs.Create( COMPUTE_SHADER, addBytecode, addSignature, "", *renderContext ) );
+	Tr2ShaderAL outputShaders[] = { outputCs };
+	Tr2ShaderAL addShaders[] = { addCs };
+	Tr2ShaderProgramAL outputProgram, addProgram;
+	ASSERT_HRESULT_SUCCEEDED( outputProgram.Create( outputShaders, 1, *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( addProgram.Create( addShaders, 1, *renderContext ) );
+
+	const float input[] = { 1.f, 2.f, 3.f, 4.f };
+	const float constants[] = { 100.f, 200.f, 300.f, 400.f };
+	Tr2BufferAL arg;
+	ASSERT_HRESULT_SUCCEEDED( arg.Create( PIXEL_FORMAT_R32G32B32A32_FLOAT, 1, Tr2GpuUsage::SHADER_RESOURCE, Tr2CpuUsage::NONE, input, *renderContext ) );
+	Tr2ConstantBufferAL cb;
+	ASSERT_HRESULT_SUCCEEDED( cb.Create( sizeof( constants ), *renderContext ) );
+	float* locked = nullptr;
+	ASSERT_HRESULT_SUCCEEDED( cb.Lock( (void**)&locked, *renderContext ) );
+	memcpy( locked, constants, sizeof( constants ) );
+	ASSERT_HRESULT_SUCCEEDED( cb.Unlock( *renderContext ) );
+
+	// Even dispatches run OutputVector (1, 2, 3, 4), odd ones AddConstantToBuffer (101 ... 404),
+	// and a last one runs a program made after OutputVector's program has been released.
+	const int ROUNDS = 4;
+	const int DISPATCHES = ROUNDS * 2 + 1;
+	Tr2BufferAL outputs[DISPATCHES];
+	for( int i = 0; i < DISPATCHES; ++i )
+	{
+		ASSERT_HRESULT_SUCCEEDED( outputs[i].Create( PIXEL_FORMAT_R32G32B32A32_FLOAT, 1, Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, nullptr, *renderContext ) );
+	}
+
+	for( int i = 0; i < ROUNDS * 2; ++i )
+	{
+		const bool add = ( i % 2 ) == 1;
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( add ? addProgram : outputProgram ) );
+		if( add )
+		{
+			ASSERT_HRESULT_SUCCEEDED( renderContext->SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, METAL_COMPUTE_SRV_REGISTER( 0 ), arg ) );
+			ASSERT_HRESULT_SUCCEEDED( renderContext->SetConstants( cb, COMPUTE_SHADER, 1 ) );
+		}
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( Tr2RenderContextEnum::COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), outputs[i] ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->RunComputeShader( 1, 1, 1 ) );
+	}
+
+	// Release OutputVector's program (the render context lets go of it with the next program),
+	// then make AddConstantToBuffer's again as a new program and dispatch it.
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( addProgram ) );
+	outputProgram = Tr2ShaderProgramAL();
+	Tr2ShaderProgramAL lateProgram;
+	ASSERT_HRESULT_SUCCEEDED( lateProgram.Create( addShaders, 1, *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( lateProgram ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, METAL_COMPUTE_SRV_REGISTER( 0 ), arg ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetConstants( cb, COMPUTE_SHADER, 1 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( Tr2RenderContextEnum::COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), outputs[DISPATCHES - 1] ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->RunComputeShader( 1, 1, 1 ) );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->ResetResourceBindings() );
+
+	for( int i = 0; i < DISPATCHES; ++i )
+	{
+		const bool add = ( i % 2 ) == 1 || i == DISPATCHES - 1;
+		const float* data = nullptr;
+		ASSERT_HRESULT_SUCCEEDED( outputs[i].MapForReading( data, *renderContext ) );
+		for( int k = 0; k < 4; ++k )
+		{
+			EXPECT_EQ( add ? input[k] + constants[k] : float( k + 1 ), data[k] ) << "dispatch " << i << ", component " << k;
+		}
+		outputs[i].UnmapForReading( *renderContext );
+	}
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetConstants( Tr2ConstantBufferAL(), COMPUTE_SHADER, 1 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
+}
+
 #endif
