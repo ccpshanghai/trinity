@@ -355,6 +355,16 @@ const Be::ClassInfo* TriDevice::ExposeToBlue()
 			":param handle: the native window handle, as _carbonshell.native_handle() returns it\n"
 			":type handle: int\n"
 			":rtype: bool -- True on success; the device keeps its previous window on failure" )
+		MAP_METHOD_AS_METHOD(
+			"WaitForGpu",
+			PyWaitForGpu,
+			"Block until the GPU has finished the work submitted so far.\n"
+			"For an app going to the background: iOS faults GPU work still running after the\n"
+			"app is backgrounded, and the device's resources must outlive what the GPU reads.\n"
+			"Metal waits on the last committed command buffer; Vulkan waits for the device to\n"
+			"go idle; the desktop backends do nothing.\n"
+			":rtype: (float, str) -- milliseconds waited, and 'completed', 'error', 'none'\n"
+			"   (no device, or nothing submitted yet) or 'not implemented'" )
 #if BLUE_WITH_PYTHON
 		MAP_METHOD_AND_WRAP(
 			"Render",

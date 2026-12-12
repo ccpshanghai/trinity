@@ -2,6 +2,8 @@
 
 #include "StdAfx.h"
 
+#include <chrono>
+
 #if ( TRINITY_PLATFORM == TRINITY_METAL )
 #include <TargetConditionals.h>
 
@@ -868,6 +870,24 @@ uint64_t Tr2RenderContextAL::GetNativeBackBufferFormat() const
 	// (spec D3), so a caller checking for 0 is right on all of them.
 	return static_cast<uint64_t>(
 		m_metalContext->m_utils->GetMTLPixelFormat( m_defaultBackBuffer.GetFormat() ) );
+}
+
+ALResult Tr2RenderContextAL::WaitForSubmittedWork( double& waitedMs, const char*& status )
+{
+	// One MTLCommandQueue, and only the primary work queue commits: once the last committed
+	// command buffer has completed, everything committed before it has too.
+	waitedMs = 0.0;
+	id<MTLCommandBuffer> last = m_workQueue ? m_workQueue->GetLastCommittedCommandBuffer() : nil;
+	if( last == nil )
+	{
+		status = "none";
+		return S_OK;
+	}
+	const auto t0 = std::chrono::steady_clock::now();
+	[last waitUntilCompleted];
+	waitedMs = std::chrono::duration<double, std::milli>( std::chrono::steady_clock::now() - t0 ).count();
+	status = last.status == MTLCommandBufferStatusCompleted ? "completed" : "error";
+	return S_OK;
 }
 
 ALResult Tr2RenderContextAL::SetPresentParameters( unsigned adapter,

@@ -180,6 +180,7 @@ MetalWorkQueue::~MetalWorkQueue()
 	}
 
 #if !__has_feature( objc_arc )
+	[m_lastCommittedCommandBuffer release];
 	[m_depthStencilDescriptor release];
 	[m_frontFaceStencilDescriptor release];
 	[m_backFaceStencilDescriptor release];
@@ -479,6 +480,14 @@ void MetalWorkQueue::CommitCommandBuffer( MetalCBCommitFlags flags )
 	}
 
 	[m_commandBuffer commit];
+
+	// Kept for WaitForSubmittedWork: ResetWorkQueue below drops m_commandBuffer.
+#if !__has_feature( objc_arc )
+	[m_lastCommittedCommandBuffer release];
+	m_lastCommittedCommandBuffer = [m_commandBuffer retain];
+#else
+	m_lastCommittedCommandBuffer = m_commandBuffer;
+#endif
 
 	if( ( flags & MTLCBCOMMIT_WAITUNTILSCHEDULED ) && m_encoderHasWork )
 	{
