@@ -430,54 +430,23 @@ public:
 	// dx12's reason: it reads the owner, which this header cannot dereference.
 	uint64_t GetNativeBackBufferFormat() const;
 
-	Tr2UpscalingAL::Result EnableUpscaling( Tr2UpscalingAL::Technique tech, Tr2UpscalingAL::Setting setting, bool framegeneration, uint32_t adapter )
-	{
-		return Tr2UpscalingAL::Result::OK;
-	}
-
-	Tr2UpscalingContextAL* GetUpscalingContext( uint32_t upscalingContextID )
-	{
-		return nullptr;
-	}
-
-	// The four loose parameters this used to take are now fields of UpscalingContextParams,
-	// and the engine passes the struct plus the id of a context to reuse. The answer is
-	// still nullptr -- upscaling is not implemented on this backend -- but the signature
-	// has to be the one the callers use.
-	Tr2UpscalingContextAL* CreateUpscalingContext( Tr2UpscalingAL::UpscalingContextParams params, uint32_t existingContext = Tr2UpscalingAL::INVALID_CONTEXT_ID )
-	{
-		return nullptr;
-	}
-
-	void DeleteUpscalingContext( uint32_t contextID )
-	{
-	}
-
-	std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>> GetSupportedUpscalingTechniques( uint32_t adapter )
-	{
-		return std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>>();
-	}
-
-	// 'temporal' was added to the out-parameters after this stub was written; NONE is not a
-	// temporal technique, so false is the right value and not a placeholder.
-	void GetUpscalingSetup( Tr2UpscalingAL::Technique& technique, Tr2UpscalingAL::Setting& setting, bool& framegeneration, bool& temporal )
-	{
-		technique = Tr2UpscalingAL::Technique::NONE;
-		setting = Tr2UpscalingAL::Setting::NATIVE;
-		framegeneration = false;
-		temporal = false;
-	}
-
-	Tr2UpscalingAL::UpscalingInfo GetUpscalingInfo( uint32_t upscalingContextID )
-	{
-		return Tr2UpscalingAL::UpscalingInfo();
-	}
-
-	void MarkFrameEvent( Tr2RenderContextEnum::FrameEvent frameEvent )
-	{
-	}
+	// Upscaling (prototype-frame-pacing): the same plumbing as the Metal backend's
+	// (Tr2RenderContextMetal.mm), defined in upscaling/Tr2UpscalingALVulkan.cpp. The techniques are
+	// FSR1, BILINEAR and GSR1 (AVAILABLE_UPSCALING_TECHNIQUES there).
+	Tr2UpscalingAL::Result EnableUpscaling( Tr2UpscalingAL::Technique tech, Tr2UpscalingAL::Setting setting, bool framegeneration, uint32_t adapter );
+	Tr2UpscalingContextAL* GetUpscalingContext( uint32_t upscalingContextID ) const;
+	Tr2UpscalingContextAL* CreateUpscalingContext( Tr2UpscalingAL::UpscalingContextParams params, uint32_t existingContext = Tr2UpscalingAL::INVALID_CONTEXT_ID );
+	void DeleteUpscalingContext( uint32_t contextID );
+	std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>> GetSupportedUpscalingTechniques( uint32_t adapter );
+	void GetUpscalingSetup( Tr2UpscalingAL::Technique& technique, Tr2UpscalingAL::Setting& setting, bool& framegeneration, bool& temporal ) const;
+	Tr2UpscalingAL::UpscalingInfo GetUpscalingInfo( uint32_t upscalingContextID ) const;
+	void MarkFrameEvent( Tr2RenderContextEnum::FrameEvent frameEvent );
+	// Released in Destroy, while the device is live: its contexts hold shaders and buffers.
+	void ReleaseUpscaling();
 
 private:
+	Tr2UpscalingTechniqueAL* m_upscalingTechnique = nullptr;
+
 	ALResult SetPass();
 
 	ALResult SetPipeline();

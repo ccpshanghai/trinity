@@ -175,6 +175,8 @@ Be::VarChooser Tr2UpsclaingAL_UpscalingTechnique_Chooser[] = {
 	{ "DLSS", BeCast( Tr2UpscalingAL::Technique::DLSS ), "" },
 	{ "XESS", BeCast( Tr2UpscalingAL::Technique::XESS ), "" },
 	{ "METALFX", BeCast( Tr2UpscalingAL::Technique::METALFX ), "" },
+	{ "BILINEAR", BeCast( Tr2UpscalingAL::Technique::BILINEAR ), "" },
+	{ "GSR1", BeCast( Tr2UpscalingAL::Technique::GSR1 ), "" },
 	{ 0 }
 };
 

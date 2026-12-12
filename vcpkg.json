@@ -210,6 +210,15 @@
           "name": "vulkan-loader",
           "platform": "windows",
           "version>=": "1.4.304.1"
+        },
+        {
+          "name": "games-frame-pacing",
+          "platform": "android",
+          "version>=": "2.1.3"
+        },
+        {
+          "name": "amd-fidelityfx-fsr",
+          "version>=": "1.0.2"
         }
       ]
     },

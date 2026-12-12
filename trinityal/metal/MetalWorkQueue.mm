@@ -12,6 +12,7 @@
 #include "Tr2VertexLayoutALMetal.h"
 #include "Tr2RtPipelineStateALMetal.h"
 #include "Tr2RtShaderTableALMetal.h"
+#include "../include/Tr2FramePacingAL.h"
 #include "ALLog.h"
 
 // NOTE: If you spot any rendering artifacts - try disabling render/compute state cashing.
@@ -673,12 +674,38 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 #if CCP_STATS_ENABLED
 			g_ccpStatistics_gpuFrameTime.Set( s_gpuFrameTime );
 #endif
+			// prototype-frame-pacing: the frame's GPU time (seconds) for the workload record.
+			Tr2FramePacingAL::g_gpuFrameMs = float( s_gpuFrameTime * 1000.0 );
+			++Tr2FramePacingAL::g_gpuFrameSerial;
 			s_gpuFrameTime = 0;
 		}
 		++*renderedFrameNumber;
 		dispatch_semaphore_signal( frameSemaphore );
 	}];
+	// prototype-frame-pacing: with a cap, the drawable reaches the screen no sooner than the
+	// cap's interval after the previous one (framePacingIntervalNs), so a 30 fps cap on a
+	// 60 or 120 Hz display holds each frame for an even number of refreshes rather than
+	// whenever it happens to be done. framePacingLogPresented logs when each one actually
+	// reached the screen (presentedTime, CACurrentMediaTime's clock; 0 when it was dropped).
+	// The simulator's SDK has neither call, so there every drawable is presented at once.
+#if !TARGET_OS_SIMULATOR
+	if( Tr2FramePacingAL::g_logPresented )
+	{
+		[drawable addPresentedHandler:^( id<MTLDrawable> presented ) {
+			CCP_AL_LOG( "present: drawable %lu presentedTime %.6f", (unsigned long)presented.drawableID, presented.presentedTime );
+		}];
+	}
+	if( Tr2FramePacingAL::g_intervalNs > 0 )
+	{
+		[m_commandBuffer presentDrawable:drawable afterMinimumDuration:double( Tr2FramePacingAL::g_intervalNs ) / 1e9];
+	}
+	else
+	{
+		[m_commandBuffer presentDrawable:drawable];
+	}
+#else
 	[m_commandBuffer presentDrawable:drawable];
+#endif
 	CommitCommandBuffer( MTLCBCOMMIT_NOFLAGS );
 #endif
 

@@ -226,6 +226,7 @@ namespace TrinityALImpl
 			// reachable it was VUID-vkCmdCopyBuffer-renderpass and
 			// VUID-vkCmdPipelineBarrier-None-07889. The pass is reopened lazily by SetPass.
 			renderContext.EndRenderPassVulkan();
+			renderContext.GetPrimaryRenderContext().NoteFrameWorkVulkan( __FUNCTION__ );
 			vkCmdCopyBuffer( renderContext.m_commandBuffer, stagingBuffer, buffer, 1, &copyInfo );
 
 			VkBufferMemoryBarrier2 barrier = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
@@ -245,7 +246,7 @@ namespace TrinityALImpl
 			VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 			dependencyInfo.bufferMemoryBarrierCount = 1;
 			dependencyInfo.pBufferMemoryBarriers = &barrier;
-			renderContext.m_vkCmdPipelineBarrier2( renderContext.m_commandBuffer, &dependencyInfo );
+			renderContext.CmdPipelineBarrier2Vulkan( renderContext.m_commandBuffer, &dependencyInfo );
 			}
 		}
 
@@ -444,7 +445,7 @@ namespace TrinityALImpl
 		// Outside the pass for the same reason as the staging copies above; the
 		// FlushAndSyncVulkan below would close it anyway, but not before this barrier.
 		m_owner->EndRenderPassVulkan();
-		m_owner->m_vkCmdPipelineBarrier2( m_owner->m_commandBuffer, &dependencyInfo );
+		m_owner->CmdPipelineBarrier2Vulkan( m_owner->m_commandBuffer, &dependencyInfo );
 
 		FORWARD_HR( m_owner->FlushAndSyncVulkan() );
 
@@ -535,9 +536,10 @@ namespace TrinityALImpl
 		VkDependencyInfo beforeInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 		beforeInfo.bufferMemoryBarrierCount = 1;
 		beforeInfo.pBufferMemoryBarriers = &before;
-		m_owner->m_vkCmdPipelineBarrier2( m_owner->m_commandBuffer, &beforeInfo );
+		m_owner->CmdPipelineBarrier2Vulkan( m_owner->m_commandBuffer, &beforeInfo );
 
 		VkBufferCopy copyInfo = { stagingOffset, offset, size };
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
 		vkCmdCopyBuffer( m_owner->m_commandBuffer, staging, m_buffer, 1, &copyInfo );
 
 		VkBufferMemoryBarrier2 after = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
@@ -554,7 +556,7 @@ namespace TrinityALImpl
 		VkDependencyInfo afterInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 		afterInfo.bufferMemoryBarrierCount = 1;
 		afterInfo.pBufferMemoryBarriers = &after;
-		m_owner->m_vkCmdPipelineBarrier2( m_owner->m_commandBuffer, &afterInfo );
+		m_owner->CmdPipelineBarrier2Vulkan( m_owner->m_commandBuffer, &afterInfo );
 	}
 
 	ALResult Tr2BufferAL::MapForWriting( void*& data, Tr2RenderContextAL& renderContext )

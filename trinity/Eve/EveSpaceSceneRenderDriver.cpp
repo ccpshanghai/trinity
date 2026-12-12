@@ -195,7 +195,10 @@ void EveSpaceSceneRenderDriver::SetupUpscaling( const TextureSize2D& displaySize
 		{
 			m_upscalingContext->GetDisplayDimensions( width, height );
 		}
-		if( width != displaySize.width || height != displaySize.height )
+		// prototype-frame-pacing: a changed render scale (Tr2UpscalingAL::g_renderScale) also
+		// needs the context made again, at the new render size.
+		const bool stale = m_upscalingContext && m_upscalingContext->IsStale();
+		if( width != displaySize.width || height != displaySize.height || stale )
 		{
 			Tr2UpscalingAL::UpscalingContextParams params = Tr2UpscalingAL::UpscalingContextParams( renderContext );
 			params.allowFramegen = true;

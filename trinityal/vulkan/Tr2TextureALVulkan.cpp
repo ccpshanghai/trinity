@@ -414,7 +414,8 @@ namespace TrinityALImpl
 			// The whole upload -- two barriers and the copy between them -- has to be
 			// outside any render pass instance. See the note in Tr2BufferALVulkan.cpp.
 			renderContext.EndRenderPassVulkan();
-			renderContext.m_vkCmdPipelineBarrier2( renderContext.m_commandBuffer, &dependencyInfo );
+			renderContext.GetPrimaryRenderContext().NoteFrameWorkVulkan( __FUNCTION__ );
+			renderContext.CmdPipelineBarrier2Vulkan( renderContext.m_commandBuffer, &dependencyInfo );
 
 			vkCmdCopyBufferToImage( renderContext.m_commandBuffer, stagingBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t( copyInfo.size() ), copyInfo.data() );
 
@@ -424,7 +425,7 @@ namespace TrinityALImpl
 			barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
 			barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 			barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-			renderContext.m_vkCmdPipelineBarrier2( renderContext.m_commandBuffer, &dependencyInfo );
+			renderContext.CmdPipelineBarrier2Vulkan( renderContext.m_commandBuffer, &dependencyInfo );
 
 			renderContext.DestroyLaterVulkan( stagingBuffer, vkDestroyBuffer );
 			renderContext.DestroyLaterVulkan( stagingMemory, vkFreeMemory );
@@ -985,6 +986,7 @@ namespace TrinityALImpl
 
 		const VkImageLayout restore = GetLayoutVulkan();
 		renderContext.EndRenderPassVulkan();
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
 		TransitionForTransferWriteVulkan( renderContext.m_commandBuffer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL );
 
 		VkBufferImageCopy copy = {
@@ -1014,6 +1016,11 @@ namespace TrinityALImpl
 
 	ALResult Tr2TextureAL::CopySubresourceRegion( const Tr2TextureSubresource& destSubresource, Tr2TextureAL& source, const Tr2TextureSubresource& sourceSubresource, Tr2RenderContextAL& renderContext )
 	{
+		if( m_owner )
+		{
+			// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+			m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
+		}
 		if( !IsValid() || !source.IsValid() || !m_owner )
 		{
 			return E_INVALIDCALL;
@@ -1114,6 +1121,11 @@ namespace TrinityALImpl
 
 	ALResult Tr2TextureAL::Resolve( Tr2TextureAL& destination, Tr2RenderContextAL& renderContext )
 	{
+		if( m_owner )
+		{
+			// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+			m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
+		}
 		if( m_msaa.samples <= 1 )
 		{
 			// Not an error, and the contract here is the AL's rather than Vulkan's. vkCmdResolveImage
@@ -1161,6 +1173,11 @@ namespace TrinityALImpl
 
 	ALResult Tr2TextureAL::GenerateMipMaps( Tr2RenderContextAL& renderContext )
 	{
+		if( m_owner )
+		{
+			// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+			m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
+		}
 		if( !IsValid() || !m_owner || m_currentIndex >= m_images.size() )
 		{
 			return E_INVALIDCALL;
@@ -1211,7 +1228,7 @@ namespace TrinityALImpl
 			// stages let the barrier say exactly which transfer command it orders.
 			// m_owner, not renderContext: GenerateMipMaps takes the base render context,
 			// which does not carry the entry points.
-			m_owner->m_vkCmdPipelineBarrier2( renderContext.m_commandBuffer, &dependencyInfo );
+			m_owner->CmdPipelineBarrier2Vulkan( renderContext.m_commandBuffer, &dependencyInfo );
 
 			VkImageBlit blit = {
 				{ aspect, level - 1, 0, 1 },
@@ -1332,7 +1349,7 @@ namespace TrinityALImpl
 		VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 		dependencyInfo.imageMemoryBarrierCount = 1;
 		dependencyInfo.pImageMemoryBarriers = &barrier;
-		m_owner->m_vkCmdPipelineBarrier2( commandBuffer, &dependencyInfo );
+		m_owner->CmdPipelineBarrier2Vulkan( commandBuffer, &dependencyInfo, m_name.c_str() );
 
 		m_layouts[m_currentIndex] = newLayout;
 	}
@@ -1373,7 +1390,7 @@ namespace TrinityALImpl
 		VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 		dependencyInfo.imageMemoryBarrierCount = 1;
 		dependencyInfo.pImageMemoryBarriers = &barrier;
-		m_owner->m_vkCmdPipelineBarrier2( commandBuffer, &dependencyInfo );
+		m_owner->CmdPipelineBarrier2Vulkan( commandBuffer, &dependencyInfo );
 	}
 
 	VkImage Tr2TextureAL::GetImageVulkan() const

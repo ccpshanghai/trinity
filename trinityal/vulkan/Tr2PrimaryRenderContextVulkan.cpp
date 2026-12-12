@@ -14,6 +14,7 @@
 #include "Tr2AdapterStructures.h"
 #include "UtilitiesVulkan.h"
 #include "Tr2TextureALVulkan.h"
+#include "Tr2FramePacerVulkan.h"
 
 #include <cstdio>
 #include <algorithm>
@@ -743,6 +744,8 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	{
 		extensions.push_back( VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME );
 	}
+	// Swappy's (VK_GOOGLE_display_timing where the device has it); Android only.
+	TrinityALImpl::FramePacer::AddDeviceExtensions( physicalDevice.device, extensions );
 
 	// Enabled when reported, like ASTC LDR below; chained only where it was queried.
 	VkPhysicalDeviceTextureCompressionASTCHDRFeatures enabledAstcHdr = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXTURE_COMPRESSION_ASTC_HDR_FEATURES };
@@ -917,6 +920,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 
 	vkGetDeviceQueue( device, graphicsQueue, 0, &m_graphicsQueue );
 	vkGetDeviceQueue( device, presentQueue, 0, &m_presentQueue );
+	TrinityALImpl::FramePacer::OnDevice( device, m_presentQueue, presentQueue );
 	// Beside the queue it describes, because that is the only place both are in scope.
 	m_graphicsQueueFamilyIndex = graphicsQueue;
 
@@ -1009,6 +1013,10 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	m_swapChain = swapChain;
 	m_swapChainExtent = swapChainExtent;
 	m_swapChainTransform = swapChainTransform;
+	if( m_swapChain != VK_NULL_HANDLE )
+	{
+		TrinityALImpl::FramePacer::OnSwapchain( m_physicalDevice, m_device, m_swapChain, m_presentParameters.outputWindow );
+	}
 	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
 	{
 		m_frameData[i] = frameData[i];
@@ -1178,6 +1186,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 
 	if( m_swapChain != VK_NULL_HANDLE )
 	{
+		TrinityALImpl::FramePacer::OnSwapchainDestroy( m_device, m_swapChain );
 		vkDestroySwapchainKHR( m_device, m_swapChain, nullptr );
 		m_swapChain = VK_NULL_HANDLE;
 	}
@@ -1220,6 +1229,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 
 	if( m_device != VK_NULL_HANDLE )
 	{
+		TrinityALImpl::FramePacer::OnDeviceDestroy( m_device );
 		vkDestroyDevice( m_device, nullptr );
 		m_device = VK_NULL_HANDLE;
 	}
@@ -1312,8 +1322,11 @@ ALResult Tr2PrimaryRenderContextAL::RebuildSwapChainVulkan( bool alreadyQuiesced
 	// retired.
 	if( oldSwapChain != VK_NULL_HANDLE )
 	{
+		TrinityALImpl::FramePacer::OnSwapchainDestroy( m_device, oldSwapChain );
 		vkDestroySwapchainKHR( m_device, oldSwapChain, nullptr );
 	}
+	// Swappy follows the new swapchain (it keys everything on the swapchain handle).
+	TrinityALImpl::FramePacer::OnSwapchain( m_physicalDevice, m_device, m_swapChain, m_presentParameters.outputWindow );
 
 	for( size_t i = 0; i < m_finishedRenderingSemaphores.size(); ++i )
 	{
@@ -1382,6 +1395,7 @@ ALResult Tr2PrimaryRenderContextAL::RecreateSurfaceVulkan()
 	// present-waited semaphores safe to destroy afterwards (RebuildSwapChainVulkan).
 	if( m_swapChain != VK_NULL_HANDLE )
 	{
+		TrinityALImpl::FramePacer::OnSwapchainDestroy( m_device, m_swapChain );
 		vkDestroySwapchainKHR( m_device, m_swapChain, nullptr );
 		m_swapChain = VK_NULL_HANDLE;
 	}
@@ -1437,12 +1451,49 @@ ALResult Tr2PrimaryRenderContextAL::SetPresentParameters( unsigned, const Tr2Pre
 	// discovered inside Present, where there is no caller to report to.
 	//
 	// The command buffer is mid-recording here, and RebuildSwapChainVulkan waits the device
-	// idle -- which is legal, but whatever was recorded for this frame is discarded along
-	// with the framebuffer it referenced. BeginFrame starts a clean one.
+	// idle. What was recorded for this frame is submitted first, not discarded: it is not only
+	// drawing into a back buffer that is about to go. Texture uploads and layout transitions
+	// are recorded into the frame's buffer too, and each texture's tracked layout says they
+	// ran. Discarding them left those textures UNDEFINED and empty for the life of the device
+	// while every later frame sampled them as SHADER_READ_ONLY (VUID-vkCmdDraw-None-09600).
+	// Turning an upscaler on resets the device during the first frames, while the scene's
+	// textures are still arriving: on the S23 the space background's came out black unless
+	// the validation layer slowed loading enough to move the uploads past the reset
+	// (prototype-frame-pacing H4). The swap chain and its images still exist here, so the
+	// buffer is legal to run; nothing is presented. BeginFrame starts a clean one below.
+	//
+	// Same window (a device reset, a resize): always submitted. A window that goes away or
+	// changes: when the frame recorded anything past BeginFrame (m_frameRecordedWork), since
+	// whatever it recorded the CPU side already counts as done; a frame holding only
+	// BeginFrame's own commands is dropped. In practice that means submitted: TriDevice
+	// presents and then records the next whole frame in the same pump (TriDeviceVulkan.cpp),
+	// so at a teardown between pumps the buffer holds a rendered, unpresented frame (its
+	// first command is the render job's Clear). Here the Android UI thread is waiting on this
+	// call inside surfaceDestroyed: on the S23 the wait is about 43 ms (p95 48, the gate is
+	// p95 50), against about 10 ms when the frame was dropped. Dropping it lost layout
+	// transitions and one-off GPU writes (prototype-frame-pacing review, plan A). Taking the
+	// wait out needs a separate upload buffer and a lazy acquire (the review's plans B and C).
 	//
 	// Guarded: a soak teardown can arrive after Present already ended the buffer, or after
 	// a previous SetPresentParameters dropped the surface. Ending an un-recording buffer
-	// is VUID-vkEndCommandBuffer-commandBuffer-00059.
+	// is VUID-vkEndCommandBuffer-commandBuffer-00059. Recording also means BeginFrame
+	// acquired an image, so the acquire semaphore FlushAndSyncVulkan waits on is signalled.
+	if( windowChanged && m_commandBufferRecording )
+	{
+		CCP_LOG( "SetPresentParameters: window changed; frame %s (first: %s %s)",
+			m_frameRecordedWork ? "carries work, submitted" : "empty, dropped",
+			m_frameWorkSource ? m_frameWorkSource : "-", m_frameWorkDetail.c_str() );
+	}
+	if( m_commandBufferRecording && ( !windowChanged || m_frameRecordedWork ) )
+	{
+		// Leaves the buffer recording again, empty; a failure (a lost device) leaves it
+		// either way for the old path below, which discards.
+		const ALResult flushed = FlushAndSyncVulkan();
+		if( FAILED( flushed ) )
+		{
+			CCP_AL_LOGWARN( "SetPresentParameters: could not submit the frame recorded so far; it is discarded" );
+		}
+	}
 	if( m_commandBufferRecording )
 	{
 		EndRenderPassVulkan();
@@ -1639,7 +1690,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateZeroImagesVulkan()
 	VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	dependencyInfo.imageMemoryBarrierCount = barrierCount;
 	dependencyInfo.pImageMemoryBarriers = barriers;
-	m_vkCmdPipelineBarrier2( commandBuffer, &dependencyInfo );
+	CmdPipelineBarrier2Vulkan( commandBuffer, &dependencyInfo );
 
 	const VkClearColorValue zero = {};
 	for( uint32_t b = 0; b < barrierCount; ++b )
@@ -1653,7 +1704,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateZeroImagesVulkan()
 		barriers[b].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 		barriers[b].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	}
-	m_vkCmdPipelineBarrier2( commandBuffer, &dependencyInfo );
+	CmdPipelineBarrier2Vulkan( commandBuffer, &dependencyInfo );
 	return SubmitSetupCommandsVulkan( commandBuffer );
 }
 
@@ -1823,6 +1874,7 @@ ALResult Tr2PrimaryRenderContextAL::Present()
 	// TRANSFER_DST_OPTIMAL as the source unconditionally, which was a lie in every frame
 	// that ended with a draw.
 	m_defaultBackBuffer.m_texture->TransitionVulkan( m_commandBuffer, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR );
+	TrinityALImpl::FramePacer::FrameTimerEnd( m_commandBuffer, m_frameIndex );
 
 	CR_RETURN_HR( Vk2Al( vkEndCommandBuffer( m_commandBuffer ) ) );
 	m_commandBufferRecording = false;
@@ -1895,7 +1947,7 @@ ALResult Tr2PrimaryRenderContextAL::Present()
 	VkResult presentResult = VK_SUCCESS;
 	if( submitResult == VK_SUCCESS )
 	{
-		presentResult = vkQueuePresentKHR( m_presentQueue, &presentInfo );
+		presentResult = TrinityALImpl::FramePacer::QueuePresent( m_presentQueue, &presentInfo );
 		if( presentResult == VK_ERROR_DEVICE_LOST )
 		{
 			return E_FAIL;
@@ -2007,6 +2059,7 @@ ALResult Tr2PrimaryRenderContextAL::FlushAndSyncVulkan()
 	};
 	CR_RETURN_HR( Vk2Al( vkBeginCommandBuffer( m_commandBuffer, &cmd_buffer_begin_info ) ) );
 	m_commandBufferRecording = true;
+	m_frameRecordedWork = false;
 
 	return S_OK;
 }
@@ -2218,6 +2271,7 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 
 	CR_RETURN_HR( Vk2Al( vkBeginCommandBuffer( m_commandBuffer, &cmd_buffer_begin_info ) ) );
 	m_commandBufferRecording = true;
+	TrinityALImpl::FramePacer::FrameTimerBegin( m_physicalDevice, m_device, m_commandBuffer, m_frameIndex );
 
 	// Straight to COLOR_ATTACHMENT_OPTIMAL, which is where SetPass wants it and where the
 	// render pass now declares both its initial and final layout. It used to land in
@@ -2226,6 +2280,10 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 	m_defaultBackBuffer.m_texture->TransitionVulkan( m_commandBuffer, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, ACQUIRE_WAIT_STAGE );
 
 	SetRenderTarget( m_defaultBackBuffer );
+
+	// Everything above is BeginFrame's own and is redone by the next one, so a frame that
+	// holds only this much can be dropped. See m_frameRecordedWork.
+	m_frameRecordedWork = false;
 
 	return S_OK;
 }
