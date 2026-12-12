@@ -158,13 +158,15 @@ TEST_F( ConstantBufferRename, TwoDrawsInOneFrameEachSeeTheirOwnConstants )
 // constant change a fresh descriptor set from the frame's pools, 1024 sets a pool; a frame that
 // needs more takes another pool. Until 2026-12 it had one pool for every frame in flight, which
 // it rebuilt on each program change, and once a frame ran it dry the bound set was rewritten,
-// so later draws read the wrong constants. Here 1,500 draws, all but the last on the left and
-// the last on the right, on one buffer: both halves have to be red, the left one drawn by sets
-// from the first pool and the right one by a set from a pool added in the same frame.
+// so every later draw read the constants of the frame's last draw. Here 1,500 draws on one
+// buffer, all on the left except draw 1,100, which is on the right; the last draw is on the
+// left. Both halves have to be red: the right one only from a set of a pool added in the same
+// frame. With the old rewrite, draw 1,100 would read the last draw's x and land on the left.
 TEST_F( ConstantBufferRename, MoreConstantSetsInOneFrameThanOnePoolHolds )
 {
 	ENSURE_GPU_OR_SKIP
 	const int DRAWS = 1500;
+	const int RIGHT_DRAW = 1100;  // past the first pool's 1024 sets, not the last draw
 
 	Tr2ShaderAL vs, ps;
 	ASSERT_HRESULT_SUCCEEDED( CreatePerObjectVS( vs, *renderContext ) );
@@ -208,7 +210,7 @@ TEST_F( ConstantBufferRename, MoreConstantSetsInOneFrameThanOnePoolHolds )
 		PerObjectData* data = nullptr;
 		ASSERT_HRESULT_SUCCEEDED( cb.Lock( reinterpret_cast<void**>( &data ), *renderContext ) );
 		ASSERT_NE( nullptr, data );
-		data->x = i == DRAWS - 1 ? 0.5f : -0.5f;
+		data->x = i == RIGHT_DRAW ? 0.5f : -0.5f;
 		data->y = 0.0f;
 		ASSERT_HRESULT_SUCCEEDED( cb.Unlock( *renderContext ) );
 		ASSERT_HRESULT_SUCCEEDED( renderContext->SetConstants( cb, VERTEX_SHADER, 0 ) );
@@ -228,7 +230,7 @@ TEST_F( ConstantBufferRename, MoreConstantSetsInOneFrameThanOnePoolHolds )
 	EXPECT_EQ( RED_ARGB, PixelAt( pixels, pitch, RT_WIDTH / 4, y ) )
 		<< "no draw landed on the left: the early draws did not see their own constants";
 	EXPECT_EQ( RED_ARGB, PixelAt( pixels, pitch, 3 * RT_WIDTH / 4, y ) )
-		<< "the LAST draw, past the first pool's sets, did not land at its own x";
+		<< "draw 1,100, past the first pool's sets, did not land at its own x";
 	rt.UnmapForReading( *renderContext );
 
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetConstants( Tr2ConstantBufferAL(), VERTEX_SHADER, 0 ) );

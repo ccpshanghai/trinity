@@ -278,8 +278,8 @@ TEST_F( Compute, CanDispatchCSGroups )
 // The Vulkan AL once cached a single compute pipeline for the last program dispatched and rebuilt
 // it whenever the program changed -- every frame in which SSAO alternates its programs, about a
 // quarter of the main thread in the S23's Combat scene. Now each program owns its pipeline; this
-// checks that alternating programs still binds the right one, and that a program made after
-// another was released does not pick up the released program's pipeline.
+// checks that alternating programs still binds the right one. The late program is a smoke check
+// that releasing a program (and its pipeline) mid-frame leaves the next dispatch working.
 TEST_F( Compute, AlternatingProgramsInOneFrameEachRunTheirOwnShader )
 {
 	ENSURE_GPU_OR_SKIP
