@@ -113,12 +113,46 @@ public:
 	// This is a full stall by design, as dx12's is. It is a readback path.
 	ALResult FlushAndSyncVulkan();
 
-	// True when the frame being recorded carries an upload from CPU memory (a texture's or a
-	// buffer's contents). The resource believes the upload ran, so a frame that carries one
+	// True when the frame being recorded holds anything beyond what BeginFrame put there
+	// (the acquire wait, the frame timer and the back buffer's barrier). Whatever was
+	// recorded, the CPU side already believes it ran: an upload's contents, a GPU-to-GPU copy
+	// whose source was freed (Tr2SuballocatedBuffer::Expand), a mip chain, a clear, a
+	// one-off bake, and every layout the texture trackers moved. So a frame with this set
 	// must not be dropped: SetPresentParameters submits it before it tears a surface down.
-	// Set by the upload paths in Tr2TextureALVulkan.cpp and Tr2BufferALVulkan.cpp (public
-	// for them); cleared wherever a recording starts empty.
-	bool m_frameHasUploads = false;
+	//
+	// It used to cover CPU uploads only, which left all of the above to be thrown away with
+	// the frame when the window went away (prototype-frame-pacing review, plan A). Set by
+	// every barrier on the frame's buffer (CmdPipelineBarrier2Vulkan), by SetPass, compute,
+	// clears and copies, and by the upload paths; cleared at the end of BeginFrame and when
+	// FlushAndSyncVulkan restarts the buffer empty. Public for the AL objects that record.
+	bool m_frameRecordedWork = false;
+
+	// What set m_frameRecordedWork first in this frame, for the teardown log line in
+	// SetPresentParameters: the recording function, and a resource name where there is one.
+	const char* m_frameWorkSource = nullptr;
+	std::string m_frameWorkDetail;
+
+	void NoteFrameWorkVulkan( const char* source, const char* detail = nullptr )
+	{
+		if( !m_frameRecordedWork )
+		{
+			m_frameRecordedWork = true;
+			m_frameWorkSource = source;
+			m_frameWorkDetail = detail ? detail : "";
+		}
+	}
+
+	// Every vkCmdPipelineBarrier2 in the backend goes through here, so that a barrier on the
+	// frame's command buffer marks the frame as carrying work (see m_frameRecordedWork). A
+	// one-off setup buffer is not the frame and leaves the flag alone.
+	void CmdPipelineBarrier2Vulkan( VkCommandBuffer commandBuffer, const VkDependencyInfo* dependencyInfo, const char* detail = nullptr, const char* source = __builtin_FUNCTION() )
+	{
+		if( commandBuffer == m_commandBuffer )
+		{
+			NoteFrameWorkVulkan( source, detail );
+		}
+		m_vkCmdPipelineBarrier2( commandBuffer, dependencyInfo );
+	}
 
 	// Frame numbering. dx12 and the stub backend both expose this pair, and everything in
 	// the AL that has to answer "has the GPU finished the work I recorded?" is written

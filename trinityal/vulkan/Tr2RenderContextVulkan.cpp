@@ -470,6 +470,11 @@ ALResult Tr2RenderContextAL::Clear(
 	uint32_t stencil,
 	uint32_t slot ) throw( )
 {
+	if( m_owner )
+	{
+		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
+	}
 	if( DrawLogEnabled() )
 	{
 		++g_drawLogClears;
@@ -1420,6 +1425,11 @@ namespace
 
 ALResult Tr2RenderContextAL::ClearUav( const Tr2TextureAL& rt, uint32_t mip, const float values[4] ) throw( )
 {
+	if( m_owner )
+	{
+		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
+	}
 	if( !rt.IsValid() )
 	{
 		return E_INVALIDARG;
@@ -1437,6 +1447,11 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2TextureAL& rt, uint32_t mip, con
 
 ALResult Tr2RenderContextAL::ClearUav( const Tr2TextureAL& rt, uint32_t mip, const uint32_t values[4] ) throw( )
 {
+	if( m_owner )
+	{
+		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
+	}
 	if( !rt.IsValid() )
 	{
 		return E_INVALIDARG;
@@ -1454,6 +1469,11 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2TextureAL& rt, uint32_t mip, con
 
 ALResult Tr2RenderContextAL::ClearUav( const Tr2BufferAL& buffer, const float values[4] ) throw( )
 {
+	if( m_owner )
+	{
+		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
+	}
 	if( !buffer.IsValid() )
 	{
 		return E_INVALIDARG;
@@ -1468,6 +1488,11 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2BufferAL& buffer, const float va
 
 ALResult Tr2RenderContextAL::ClearUav( const Tr2BufferAL& buffer, const uint32_t values[4] ) throw( )
 {
+	if( m_owner )
+	{
+		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
+	}
 	if( !buffer.IsValid() )
 	{
 		return E_INVALIDARG;
@@ -1493,6 +1518,11 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2BufferAL& buffer, const uint32_t
 // safe because Tr2BufferAL::Destroy hands its VkBuffer and memory to DestroyLaterVulkan.
 ALResult Tr2RenderContextAL::CopySubBuffer( Tr2BufferAL& dest, uint32_t destOffset, Tr2BufferAL& src, uint32_t offset, uint32_t length )
 {
+	if( m_owner )
+	{
+		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
+	}
 	if( !dest.IsValid() || !src.IsValid() )
 	{
 		return E_INVALIDARG;
@@ -1547,7 +1577,7 @@ ALResult Tr2RenderContextAL::CopySubBuffer( Tr2BufferAL& dest, uint32_t destOffs
 	VkDependencyInfo beforeInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	beforeInfo.bufferMemoryBarrierCount = 2;
 	beforeInfo.pBufferMemoryBarriers = before;
-	m_owner->m_vkCmdPipelineBarrier2( m_commandBuffer, &beforeInfo );
+	m_owner->CmdPipelineBarrier2Vulkan( m_commandBuffer, &beforeInfo );
 
 	const VkBufferCopy region = { srcStart, dstStart, length };
 	vkCmdCopyBuffer( m_commandBuffer, srcBuffer, dstBuffer, 1, &region );
@@ -1569,7 +1599,7 @@ ALResult Tr2RenderContextAL::CopySubBuffer( Tr2BufferAL& dest, uint32_t destOffs
 	VkDependencyInfo afterInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	afterInfo.bufferMemoryBarrierCount = 1;
 	afterInfo.pBufferMemoryBarriers = &after;
-	m_owner->m_vkCmdPipelineBarrier2( m_commandBuffer, &afterInfo );
+	m_owner->CmdPipelineBarrier2Vulkan( m_commandBuffer, &afterInfo );
 
 	return S_OK;
 }
@@ -1579,6 +1609,11 @@ ALResult Tr2RenderContextAL::SetPass()
 	if( !m_dirtyPass )
 	{
 		return S_OK;
+	}
+	if( m_owner )
+	{
+		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
 	}
 
 	// A pass can still be open: SetRenderTarget and SetViewport only mark the source
@@ -1984,6 +2019,11 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint 
 
 ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned groupDimY, unsigned groupDimZ ) throw( )
 {
+	if( m_owner )
+	{
+		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
+	}
 	auto* program = m_pipelineSource.m_shaderProgram.m_program.get();
 	if( !program || !program->m_pipelineLayout || program->m_shaderInfo.empty() )
 	{
@@ -2057,7 +2097,7 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 	VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	dependencyInfo.memoryBarrierCount = 1;
 	dependencyInfo.pMemoryBarriers = &memoryBarrier;
-	m_owner->m_vkCmdPipelineBarrier2( m_commandBuffer, &dependencyInfo );
+	m_owner->CmdPipelineBarrier2Vulkan( m_commandBuffer, &dependencyInfo );
 
 	vkCmdBindPipeline( m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_computePipeline );
 
@@ -2084,7 +2124,7 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 	vkCmdDispatch( m_commandBuffer, groupDimX, groupDimY, groupDimZ );
 
 	// And the other side: what this dispatch wrote is visible to whatever comes next.
-	m_owner->m_vkCmdPipelineBarrier2( m_commandBuffer, &dependencyInfo );
+	m_owner->CmdPipelineBarrier2Vulkan( m_commandBuffer, &dependencyInfo );
 
 	return S_OK;
 }

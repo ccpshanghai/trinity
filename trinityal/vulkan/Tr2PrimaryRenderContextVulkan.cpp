@@ -1444,17 +1444,28 @@ ALResult Tr2PrimaryRenderContextAL::SetPresentParameters( unsigned, const Tr2Pre
 	// buffer is legal to run; nothing is presented. BeginFrame starts a clean one below.
 	//
 	// Same window (a device reset, a resize): always submitted. A window that goes away or
-	// changes: only when the frame carries an upload (m_frameHasUploads). The submit waits
-	// for the GPU, and here the Android UI thread is waiting on this call inside
-	// surfaceDestroyed: unconditional, it took that wait from about 10 ms to about 43 ms on
-	// the S23 (the gate is p95 50 ms). The host holds frames from onPause on, so the frame
-	// recorded at that point is empty unless a load finished in between.
+	// changes: when the frame recorded anything past BeginFrame (m_frameRecordedWork), since
+	// whatever it recorded the CPU side already counts as done; a frame holding only
+	// BeginFrame's own commands is dropped. In practice that means submitted: TriDevice
+	// presents and then records the next whole frame in the same pump (TriDeviceVulkan.cpp),
+	// so at a teardown between pumps the buffer holds a rendered, unpresented frame (its
+	// first command is the render job's Clear). Here the Android UI thread is waiting on this
+	// call inside surfaceDestroyed: on the S23 the wait is about 43 ms (p95 48, the gate is
+	// p95 50), against about 10 ms when the frame was dropped. Dropping it lost layout
+	// transitions and one-off GPU writes (prototype-frame-pacing review, plan A). Taking the
+	// wait out needs a separate upload buffer and a lazy acquire (the review's plans B and C).
 	//
 	// Guarded: a soak teardown can arrive after Present already ended the buffer, or after
 	// a previous SetPresentParameters dropped the surface. Ending an un-recording buffer
 	// is VUID-vkEndCommandBuffer-commandBuffer-00059. Recording also means BeginFrame
 	// acquired an image, so the acquire semaphore FlushAndSyncVulkan waits on is signalled.
-	if( m_commandBufferRecording && ( !windowChanged || m_frameHasUploads ) )
+	if( windowChanged && m_commandBufferRecording )
+	{
+		CCP_LOG( "SetPresentParameters: window changed; frame %s (first: %s %s)",
+			m_frameRecordedWork ? "carries work, submitted" : "empty, dropped",
+			m_frameWorkSource ? m_frameWorkSource : "-", m_frameWorkDetail.c_str() );
+	}
+	if( m_commandBufferRecording && ( !windowChanged || m_frameRecordedWork ) )
 	{
 		// Leaves the buffer recording again, empty; a failure (a lost device) leaves it
 		// either way for the old path below, which discards.
@@ -1660,7 +1671,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateZeroImagesVulkan()
 	VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	dependencyInfo.imageMemoryBarrierCount = barrierCount;
 	dependencyInfo.pImageMemoryBarriers = barriers;
-	m_vkCmdPipelineBarrier2( commandBuffer, &dependencyInfo );
+	CmdPipelineBarrier2Vulkan( commandBuffer, &dependencyInfo );
 
 	const VkClearColorValue zero = {};
 	for( uint32_t b = 0; b < barrierCount; ++b )
@@ -1674,7 +1685,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateZeroImagesVulkan()
 		barriers[b].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 		barriers[b].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	}
-	m_vkCmdPipelineBarrier2( commandBuffer, &dependencyInfo );
+	CmdPipelineBarrier2Vulkan( commandBuffer, &dependencyInfo );
 	return SubmitSetupCommandsVulkan( commandBuffer );
 }
 
@@ -2029,7 +2040,7 @@ ALResult Tr2PrimaryRenderContextAL::FlushAndSyncVulkan()
 	};
 	CR_RETURN_HR( Vk2Al( vkBeginCommandBuffer( m_commandBuffer, &cmd_buffer_begin_info ) ) );
 	m_commandBufferRecording = true;
-	m_frameHasUploads = false;
+	m_frameRecordedWork = false;
 
 	return S_OK;
 }
@@ -2241,7 +2252,6 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 
 	CR_RETURN_HR( Vk2Al( vkBeginCommandBuffer( m_commandBuffer, &cmd_buffer_begin_info ) ) );
 	m_commandBufferRecording = true;
-	m_frameHasUploads = false;
 	TrinityALImpl::FramePacer::FrameTimerBegin( m_physicalDevice, m_device, m_commandBuffer, m_frameIndex );
 
 	// Straight to COLOR_ATTACHMENT_OPTIMAL, which is where SetPass wants it and where the
@@ -2251,6 +2261,10 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 	m_defaultBackBuffer.m_texture->TransitionVulkan( m_commandBuffer, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, ACQUIRE_WAIT_STAGE );
 
 	SetRenderTarget( m_defaultBackBuffer );
+
+	// Everything above is BeginFrame's own and is redone by the next one, so a frame that
+	// holds only this much can be dropped. See m_frameRecordedWork.
+	m_frameRecordedWork = false;
 
 	return S_OK;
 }
