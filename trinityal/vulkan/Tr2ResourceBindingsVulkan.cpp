@@ -32,10 +32,7 @@ const VkDescriptorPoolSize POOL_SIZES[] = {
 	{ VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, SETS_PER_POOL * 4 },
 };
 
-bool IsPoolExhausted( VkResult result )
-{
-	return result == VK_ERROR_OUT_OF_POOL_MEMORY || result == VK_ERROR_FRAGMENTED_POOL;
-}
+const Tr2DescriptorPoolGroups::PoolShape STANDARD_POOL = { SETS_PER_POOL, POOL_SIZES, uint32_t( sizeof( POOL_SIZES ) / sizeof( POOL_SIZES[0] ) ) };
 }
 
 // --------------------------------------------------------------------------------------
@@ -45,8 +42,7 @@ Tr2ResourceBindings::Tr2ResourceBindings() :
 	m_sealed( false ),
 	m_set( VK_NULL_HANDLE ),
 	m_setLayout( VK_NULL_HANDLE ),
-	m_setFrame( 0 ),
-	m_activeGroup( SIZE_MAX )
+	m_setFrame( 0 )
 {
 }
 
@@ -355,85 +351,13 @@ void Tr2ResourceBindings::TransitionImages( VkCommandBuffer commandBuffer )
 // --------------------------------------------------------------------------------------
 ALResult Tr2ResourceBindings::AllocateSet( Tr2PrimaryRenderContextAL& owner, VkDescriptorSetLayout layout, VkDescriptorSet& set ) throw()
 {
-	const uint64_t frame = owner.GetRecordingFrameNumber();
-	if( m_activeGroup == SIZE_MAX || m_poolGroups[m_activeGroup].frame != frame )
-	{
-		// A new frame is recording: take a group whose frame the GPU has finished, or start
-		// one. "Finished" is GetRenderedFrameNumber's answer -- every frame up to it is done --
-		// and 0 means nothing is known to be done yet, so nothing used is reset then.
-		const uint64_t rendered = owner.GetRenderedFrameNumber();
-		m_activeGroup = SIZE_MAX;
-		for( size_t i = 0; i < m_poolGroups.size(); ++i )
-		{
-			PoolGroup& group = m_poolGroups[i];
-			if( group.pools.empty() || ( rendered > 0 && group.frame <= rendered ) )
-			{
-				for( VkDescriptorPool pool : group.pools )
-				{
-					vkResetDescriptorPool( owner.m_device, pool, 0 );
-				}
-				group.current = 0;
-				m_activeGroup = i;
-				break;
-			}
-		}
-		if( m_activeGroup == SIZE_MAX )
-		{
-			m_poolGroups.emplace_back();
-			m_activeGroup = m_poolGroups.size() - 1;
-		}
-		m_poolGroups[m_activeGroup].frame = frame;
-	}
-
-	PoolGroup& group = m_poolGroups[m_activeGroup];
-	bool freshPoolFailed = false;
-	for( ;; )
-	{
-		bool fresh = false;
-		if( group.current == group.pools.size() )
-		{
-			VkDescriptorPoolCreateInfo poolInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-			if( freshPoolFailed )
-			{
-				// One set wanted more of some type than a whole standard pool holds. Give it a
-				// pool of its own, sized from the program.
-				poolInfo.maxSets = 1;
-				poolInfo.poolSizeCount = uint32_t( m_program->m_poolSizes.size() );
-				poolInfo.pPoolSizes = m_program->m_poolSizes.data();
-			}
-			else
-			{
-				poolInfo.maxSets = SETS_PER_POOL;
-				poolInfo.poolSizeCount = uint32_t( sizeof( POOL_SIZES ) / sizeof( POOL_SIZES[0] ) );
-				poolInfo.pPoolSizes = POOL_SIZES;
-			}
-			VkDescriptorPool pool = VK_NULL_HANDLE;
-			CR_RETURN_HR( Vk2Al( vkCreateDescriptorPool( owner.m_device, &poolInfo, nullptr, &pool ) ) );
-			group.pools.push_back( pool );
-			fresh = true;
-		}
-
-		VkDescriptorSetAllocateInfo allocateInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-		allocateInfo.descriptorPool = group.pools[group.current];
-		allocateInfo.descriptorSetCount = 1;
-		allocateInfo.pSetLayouts = &layout;
-		VkResult result = vkAllocateDescriptorSets( owner.m_device, &allocateInfo, &set );
-		if( result == VK_SUCCESS )
-		{
-			return S_OK;
-		}
-		if( !IsPoolExhausted( result ) )
-		{
-			return Vk2Al( result );
-		}
-		if( fresh && freshPoolFailed )
-		{
-			// Even a pool sized for exactly this program refused. Nothing more to try.
-			return Vk2Al( result );
-		}
-		freshPoolFailed = fresh;
-		++group.current;
-	}
+	// A set that wants more of some type than a whole standard pool holds gets a pool of its
+	// own, sized from the program.
+	Tr2DescriptorPoolGroups::PoolShape single;
+	single.maxSets = 1;
+	single.sizes = m_program->m_poolSizes.data();
+	single.sizeCount = uint32_t( m_program->m_poolSizes.size() );
+	return m_pools.Allocate( owner, layout, STANDARD_POOL, &single, set );
 }
 
 // --------------------------------------------------------------------------------------
@@ -672,15 +596,7 @@ ALResult Tr2ResourceBindings::Commit( Tr2PrimaryRenderContextAL& owner, VkComman
 // --------------------------------------------------------------------------------------
 void Tr2ResourceBindings::Release( Tr2PrimaryRenderContextAL& owner ) throw()
 {
-	for( auto& group : m_poolGroups )
-	{
-		for( VkDescriptorPool pool : group.pools )
-		{
-			owner.DestroyLaterVulkan( pool, vkDestroyDescriptorPool );
-		}
-	}
-	m_poolGroups.clear();
-	m_activeGroup = SIZE_MAX;
+	m_pools.Release( owner );
 	m_set = VK_NULL_HANDLE;
 	m_setLayout = VK_NULL_HANDLE;
 	m_setFrame = 0;

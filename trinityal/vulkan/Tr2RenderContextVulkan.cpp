@@ -205,13 +205,10 @@ Tr2RenderContextAL::Tr2RenderContextAL() throw( )
 	m_srgbWrite( false ),
 	m_renderingActive( false ),
 	m_commandBuffer( VK_NULL_HANDLE ),
-	m_constantPool( VK_NULL_HANDLE ),
 	m_constantSet( VK_NULL_HANDLE ),
+	m_constantSetFrame( 0 ),
 	m_boundConstantLayout( VK_NULL_HANDLE ),
 	m_constantsDirty( false ),
-	m_constantPoolLastUse( 0 ),
-	m_computePipeline( VK_NULL_HANDLE ),
-	m_computePipelineLayout( VK_NULL_HANDLE ),
 	m_primitiveToVertexCount( 0, 0 ),
 	m_topology( Tr2RenderContextEnum::TOP_TRIANGLES ),
 	m_separateAlphaBlend( false ),
@@ -331,22 +328,15 @@ void Tr2RenderContextAL::Destroy() throw( )
 	}
 	m_boundIndices = BoundIndexBuffer();
 
-	if( m_constantPool != VK_NULL_HANDLE )
+	if( m_owner )
 	{
-		m_owner->DestroyLaterVulkan( m_constantPool, vkDestroyDescriptorPool );
-		m_constantPool = VK_NULL_HANDLE;
+		m_constantPools.Release( *m_owner );
 	}
 	m_constantSet = VK_NULL_HANDLE;
+	m_constantSetFrame = 0;
 	m_boundConstantLayout = VK_NULL_HANDLE;
 	m_constantBuffers.clear();
 	m_constantsDirty = false;
-
-	if( m_computePipeline )
-	{
-		m_owner->DestroyLaterVulkan( m_computePipeline, vkDestroyPipeline );
-		m_computePipeline = VK_NULL_HANDLE;
-	}
-	m_computePipelineLayout = VK_NULL_HANDLE;
 }
 
 bool Tr2RenderContextAL::IsValid() const throw( )
@@ -687,15 +677,11 @@ ALResult Tr2RenderContextAL::SetShaderProgram( const Tr2ShaderProgramAL& shader 
 	m_bindings.SetProgram( shader.IsValid() ? shader.TrinityALImpl_GetObject() : nullptr );
 	if( !( m_pipelineSource.m_shaderProgram == shader ) )
 	{
-		// The constant descriptor set/pool belong to the old program's layout, which
+		// The constant descriptor set was allocated against the old program's layout, which
 		// is destroyed when the program is released (and the driver may reuse the
-		// handle). Invalidate them so the next SetPipeline reallocates against the
-		// new program's layout rather than comparing stale layout handles.
-		if( m_constantPool )
-		{
-			m_owner->DestroyLaterVulkan( m_constantPool, vkDestroyDescriptorPool );
-			m_constantPool = VK_NULL_HANDLE;
-		}
+		// handle). Invalidate it so the next bind allocates against the new program's
+		// layout rather than comparing stale layout handles. Only the set: the pools are
+		// not tied to a layout and stay (m_constantPools).
 		m_constantSet = VK_NULL_HANDLE;
 		m_boundConstantLayout = VK_NULL_HANDLE;
 		m_constantsDirty = true;
@@ -1838,25 +1824,8 @@ void Tr2RenderContextAL::EndRenderPassVulkan()
 	}
 }
 
-void Tr2RenderContextAL::ResetConstantPoolVulkan()
+void Tr2RenderContextAL::BeginFrameConstantsVulkan()
 {
-	if( m_constantPool == VK_NULL_HANDLE || !m_owner )
-	{
-		return;
-	}
-
-	// Waiting on this frame slot's fence proves the work from VIRTUAL_FRAMES ago is done,
-	// not that the last two frames are -- and they allocated from this same pool.
-	// vkResetDescriptorPool on a pool a live command buffer still references is
-	// VUID-vkResetDescriptorPool-descriptorPool-00313. The frame numbers added for
-	// Tr2FenceAL answer exactly this question, so ask them rather than adding a second
-	// mechanism. If the answer is no, the sets simply survive another frame.
-	if( m_owner->GetRenderedFrameNumber() < m_constantPoolLastUse )
-	{
-		return;
-	}
-
-	vkResetDescriptorPool( m_owner->m_device, m_constantPool, 0 );
 	m_constantSet = VK_NULL_HANDLE;
 	m_constantsDirty = true;
 }
@@ -1871,42 +1840,15 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint 
 	if( m_boundConstantLayout != program->m_constantLayout )
 	{
 		m_boundConstantLayout = program->m_constantLayout;
-		if( m_constantPool )
-		{
-			m_owner->DestroyLaterVulkan( m_constantPool, vkDestroyDescriptorPool );
-			m_constantPool = VK_NULL_HANDLE;
-		}
 		m_constantSet = VK_NULL_HANDLE;
 	}
-
+	if( m_constantSet && m_constantSetFrame != m_owner->GetRecordingFrameNumber() )
+	{
+		// Written in an earlier frame: its group may be reset while this frame is in flight.
+		m_constantSet = VK_NULL_HANDLE;
+	}
 	if( !m_constantSet )
 	{
-		if( !m_constantPool )
-		{
-			// One set per SetConstants that actually changes something, for a whole
-			// frame, so maxSets is a frame's budget rather than 1. The pool is reset in
-			// BeginFrame, after the frame fence has been waited on -- which is the only
-			// moment nothing in flight can still reference a set from it.
-			VkDescriptorPoolSize poolSize = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CONSTANT_SETS_PER_FRAME * 4 };
-			VkDescriptorPoolCreateInfo poolInfo = {
-				VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-				nullptr,
-				0,
-				CONSTANT_SETS_PER_FRAME,
-				1,
-				&poolSize
-			};
-			CR_RETURN_HR( Vk2Al( vkCreateDescriptorPool( m_owner->m_device, &poolInfo, nullptr, &m_constantPool ) ) );
-		}
-
-		VkDescriptorSetAllocateInfo allocateInfo = {
-			VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-			nullptr,
-			m_constantPool,
-			1,
-			&program->m_constantLayout
-		};
-		CR_RETURN_HR( Vk2Al( vkAllocateDescriptorSets( m_owner->m_device, &allocateInfo, &m_constantSet ) ) );
 		m_constantsDirty = true;
 	}
 
@@ -1938,30 +1880,31 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint 
 		// "destroyed or updated without UPDATE_AFTER_BIND" -- and every command recorded
 		// afterwards is rejected. Nothing reached this before, because it needs two draws
 		// with different constants in one frame, which needed depth states to get to.
-		VkDescriptorSetAllocateInfo reallocateInfo = {
-			VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-			nullptr,
-			m_constantPool,
-			1,
-			&program->m_constantLayout
-		};
+		// The pools grow by another CONSTANT_SETS_PER_POOL whenever the frame's group runs
+		// out, so this fails only when creating a pool or allocating from a fresh one does.
+		static const VkDescriptorPoolSize CONSTANT_POOL_SIZE = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CONSTANT_SETS_PER_POOL * 4 };
+		static const Tr2DescriptorPoolGroups::PoolShape CONSTANT_POOL = { CONSTANT_SETS_PER_POOL, &CONSTANT_POOL_SIZE, 1 };
 		VkDescriptorSet fresh = VK_NULL_HANDLE;
-		if( SUCCEEDED( Vk2Al( vkAllocateDescriptorSets( m_owner->m_device, &reallocateInfo, &fresh ) ) ) )
+		const HRESULT allocated = m_constantPools.Allocate( *m_owner, program->m_constantLayout, CONSTANT_POOL, nullptr, fresh );
+		if( SUCCEEDED( allocated ) )
 		{
 			m_constantSet = fresh;
-			m_constantPoolLastUse = m_owner->GetRecordingFrameNumber();
+			m_constantSetFrame = m_owner->GetRecordingFrameNumber();
 		}
-		else
+		else if( m_constantSet )
 		{
-			// If the pool is exhausted the old set is rewritten, which is what used to happen
-			// always. Better a validation error than a dropped draw -- and better still a
-			// line that says the budget above is too small, once.
+			// Then the bound set is rewritten, as it always was before. Better a validation
+			// error than a dropped draw -- and better still a line that says why, once.
 			static bool logged = false;
 			if( !logged )
 			{
 				logged = true;
-				CCP_AL_LOGERR( "constant descriptor pool exhausted (%u sets a frame); rewriting a bound set, and draws after it may read the wrong constants", CONSTANT_SETS_PER_FRAME );
+				CCP_AL_LOGERR( "constant descriptor set allocation failed (0x%08x); rewriting a bound set, and draws after it may read the wrong constants", unsigned( allocated ) );
 			}
+		}
+		else
+		{
+			return allocated;
 		}
 
 		std::vector<VkWriteDescriptorSet> writes;
@@ -2036,20 +1979,12 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 		return E_INVALIDCALL;
 	}
 
-	// The compute pipeline is determined by the shader module and pipeline layout,
-	// both owned by the program. Cache it keyed by the layout, invalidating on
-	// program change (the same handle-reuse concern as the constant descriptor set).
-	if( m_computePipelineLayout != program->m_pipelineLayout )
-	{
-		m_computePipelineLayout = program->m_pipelineLayout;
-		if( m_computePipeline )
-		{
-			m_owner->DestroyLaterVulkan( m_computePipeline, vkDestroyPipeline );
-			m_computePipeline = VK_NULL_HANDLE;
-		}
-	}
-
-	if( !m_computePipeline )
+	// The compute pipeline is determined by the shader module and pipeline layout, both owned
+	// by the program, so the program owns the pipeline too: made on its first dispatch and
+	// destroyed with it (Tr2ShaderProgramAL::Destroy). One pipeline cached here instead was
+	// rebuilt on every program switch -- every frame where SSAO alternates its programs, and
+	// about a quarter of the main thread in Combat on the S23 (prototype-profiling-tools).
+	if( !program->m_computePipeline )
 	{
 		VkComputePipelineCreateInfo pipelineInfo = {
 			VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
@@ -2060,14 +1995,15 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 			VK_NULL_HANDLE,
 			0
 		};
-		const VkResult created = vkCreateComputePipelines( m_owner->m_device, m_owner->m_pipelineCache, 1, &pipelineInfo, nullptr, &m_computePipeline );
+		VkPipeline pipeline = VK_NULL_HANDLE;
+		const VkResult created = vkCreateComputePipelines( m_owner->m_device, m_owner->m_pipelineCache, 1, &pipelineInfo, nullptr, &pipeline );
 		if( created != VK_SUCCESS )
 		{
 			CCP_AL_LOGWARN_LIMITED( "Vulkan: dispatch %ux%ux%u failed: vkCreateComputePipelines returned %d (program %p)",
 									groupDimX, groupDimY, groupDimZ, int( created ), static_cast<const void*>( program ) );
-			m_computePipeline = VK_NULL_HANDLE;
 		}
 		CR_RETURN_HR( Vk2Al( created ) );
+		program->m_computePipeline = pipeline;
 	}
 
 	// The draw path moves the resource set's images into the layouts its descriptors
@@ -2099,7 +2035,7 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 	dependencyInfo.pMemoryBarriers = &memoryBarrier;
 	m_owner->CmdPipelineBarrier2Vulkan( m_commandBuffer, &dependencyInfo );
 
-	vkCmdBindPipeline( m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, m_computePipeline );
+	vkCmdBindPipeline( m_commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, program->m_computePipeline );
 
 	if( m_bindings.GetProgram() )
 	{

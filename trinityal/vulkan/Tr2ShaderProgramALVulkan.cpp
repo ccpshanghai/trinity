@@ -81,6 +81,7 @@ namespace TrinityALImpl
 		m_resourceLayout( VK_NULL_HANDLE ),
 		m_constantLayout( VK_NULL_HANDLE ),
 		m_emptyLayout( VK_NULL_HANDLE ),
+		m_computePipeline( VK_NULL_HANDLE ),
 		m_pipelineLayout( VK_NULL_HANDLE )
 	{
 	}
@@ -290,6 +291,11 @@ namespace TrinityALImpl
 			m_owner->DestroyLaterVulkan( m_resourceLayout, vkDestroyDescriptorSetLayout );
 			m_owner->DestroyLaterVulkan( m_constantLayout, vkDestroyDescriptorSetLayout );
 			m_owner->DestroyLaterVulkan( m_emptyLayout, vkDestroyDescriptorSetLayout );
+			if( m_computePipeline )
+			{
+				m_owner->DestroyLaterVulkan( m_computePipeline, vkDestroyPipeline );
+				m_computePipeline = VK_NULL_HANDLE;
+			}
 			m_owner->DestroyLaterVulkan( m_pipelineLayout, vkDestroyPipelineLayout );
 			m_resourceLayout = VK_NULL_HANDLE;
 			m_constantLayout = VK_NULL_HANDLE;

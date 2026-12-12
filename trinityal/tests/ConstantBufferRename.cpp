@@ -153,3 +153,85 @@ TEST_F( ConstantBufferRename, TwoDrawsInOneFrameEachSeeTheirOwnConstants )
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
 }
+
+// More constant sets in one frame than one descriptor pool holds. The Vulkan AL gives every
+// constant change a fresh descriptor set from the frame's pools, 1024 sets a pool; a frame that
+// needs more takes another pool. Until 2026-12 it had one pool for every frame in flight, which
+// it rebuilt on each program change, and once a frame ran it dry the bound set was rewritten,
+// so later draws read the wrong constants. Here 1,500 draws, all but the last on the left and
+// the last on the right, on one buffer: both halves have to be red, the left one drawn by sets
+// from the first pool and the right one by a set from a pool added in the same frame.
+TEST_F( ConstantBufferRename, MoreConstantSetsInOneFrameThanOnePoolHolds )
+{
+	ENSURE_GPU_OR_SKIP
+	const int DRAWS = 1500;
+
+	Tr2ShaderAL vs, ps;
+	ASSERT_HRESULT_SUCCEEDED( CreatePerObjectVS( vs, *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( CreateConstantColorPSForRename( ps, *renderContext ) );
+	Tr2ShaderAL shaders[] = { vs, ps };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 2, *renderContext ) );
+
+	Tr2BufferAL vb;
+	ASSERT_HRESULT_SUCCEEDED( vb.Create( VB_STRIDE, sizeof( VERTICES ) / VB_STRIDE, Tr2GpuUsage::VERTEX_BUFFER,
+		Tr2CpuUsage::NONE, VERTICES, *renderContext ) );
+	Tr2VertexDefinition definition;
+	definition.Add( Tr2VertexDefinition::FLOAT32_3, Tr2VertexDefinition::POSITION );
+	Tr2VertexLayoutAL vertexLayout;
+	ASSERT_HRESULT_SUCCEEDED( vertexLayout.Create( definition, *renderContext ) );
+
+	Tr2ConstantBufferAL cb;
+	ASSERT_HRESULT_SUCCEEDED( cb.Create( sizeof( PerObjectData ), *renderContext ) );
+
+	Tr2TextureAL rt;
+	ASSERT_HRESULT_SUCCEEDED( rt.Create( Tr2BitmapDimensions( RT_WIDTH, RT_HEIGHT, 1, PIXEL_FORMAT_B8G8R8A8_UNORM ),
+		Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, *renderContext ) );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->BeginScene() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PushRenderTarget() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderTarget( rt ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PushDepthStencil() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetDepthStencil( Tr2TextureAL() ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetViewport( Tr2Viewport( RT_WIDTH, RT_HEIGHT ) ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->Clear( CLEARFLAGS_TARGET, CLEAR_ARGB, 1.0f ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, vb, 0, VB_STRIDE ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetVertexLayout( vertexLayout ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ZENABLE, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ALPHABLENDENABLE, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_CULLMODE, CULLMODE_NONE ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetTopology( TOP_TRIANGLES ) );
+
+	for( int i = 0; i < DRAWS; ++i )
+	{
+		PerObjectData* data = nullptr;
+		ASSERT_HRESULT_SUCCEEDED( cb.Lock( reinterpret_cast<void**>( &data ), *renderContext ) );
+		ASSERT_NE( nullptr, data );
+		data->x = i == DRAWS - 1 ? 0.5f : -0.5f;
+		data->y = 0.0f;
+		ASSERT_HRESULT_SUCCEEDED( cb.Unlock( *renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetConstants( cb, VERTEX_SHADER, 0 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->DrawPrimitive( 0, 1 ) );
+	}
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PopDepthStencil() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PopRenderTarget() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->EndScene() );
+
+	const void* mapped = nullptr;
+	uint32_t pitch = 0;
+	ASSERT_HRESULT_SUCCEEDED( rt.MapForReading( Tr2TextureSubresource( 0 ), mapped, pitch, *renderContext ) );
+	ASSERT_NE( nullptr, mapped );
+	const uint8_t* pixels = static_cast<const uint8_t*>( mapped );
+	const uint32_t y = RT_HEIGHT - 1;
+	EXPECT_EQ( RED_ARGB, PixelAt( pixels, pitch, RT_WIDTH / 4, y ) )
+		<< "no draw landed on the left: the early draws did not see their own constants";
+	EXPECT_EQ( RED_ARGB, PixelAt( pixels, pitch, 3 * RT_WIDTH / 4, y ) )
+		<< "the LAST draw, past the first pool's sets, did not land at its own x";
+	rt.UnmapForReading( *renderContext );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetConstants( Tr2ConstantBufferAL(), VERTEX_SHADER, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
+}

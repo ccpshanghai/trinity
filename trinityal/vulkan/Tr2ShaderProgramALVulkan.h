@@ -62,6 +62,12 @@ namespace TrinityALImpl
 		// VUID-vkDestroyDevice-device-05137 reported.
 		VkDescriptorSetLayout m_emptyLayout;
 
+		// The compute pipeline of a program with a compute stage, made by the render context on
+		// the program's first dispatch and destroyed with the program. mutable: programs are
+		// shared as const, and this is a cache of what the shader module and the pipeline
+		// layout above already determine. Dispatches are recorded on one thread.
+		mutable VkPipeline m_computePipeline;
+
 		//std::vector<VkDescriptorSetLayout> m_layouts;
 		Tr2PrimaryRenderContextAL* m_owner;
 
