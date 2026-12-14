@@ -722,17 +722,21 @@ std::pair<int, int> Tr2FontManager::LookupFaceIDAndGlyphIndex( const std::string
 
 	if( glyphIndex <= 0 )
 	{
-		for( const std::string& font : m_fallbackChain )
+		for( size_t i = 0; i < m_fallbackChain.size(); ++i )
 		{
-			const FaceID chainFace = GetFaceID( font.c_str() );
+			const FaceID chainFace = GetFaceID( m_fallbackChain[i].c_str() );
 			const int chainGlyph = LookupGlyphIndex( chainFace, charCode );
 			if( chainGlyph > 0 )
 			{
 				return std::make_pair( (int)chainFace, chainGlyph );
 			}
+			// Without a hit the first chain face's pair is the answer, as with the single fallback font.
+			if( i == 0 )
+			{
+				faceID = chainFace;
+				glyphIndex = chainGlyph;
+			}
 		}
-		faceID = GetFaceID( m_fallbackChain.front().c_str() );
-		glyphIndex = LookupGlyphIndex( faceID, charCode );
 	}
 
 	return std::make_pair( (int)faceID, glyphIndex );
