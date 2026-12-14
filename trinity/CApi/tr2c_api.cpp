@@ -1132,6 +1132,7 @@ const tr2c_api_v2 s_apiV2 = {
 	TR2C_SHIELD( TextHasGlyphs ),
 	TR2C_SHIELD( TextDraw2 ),
 	TR2C_SHIELD( TextureWrapNative ),
+	TR2C_SHIELD( FontSetFallback ),
 };
 }
 
