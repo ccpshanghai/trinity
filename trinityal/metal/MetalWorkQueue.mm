@@ -1314,6 +1314,18 @@ void MetalWorkQueue::ClearBuffer( id<MTLBuffer> buffer, const uint32_t values[4]
 	// TODO: Insert a resource barrier here, so the following render stage knows when clear is complete.
 }
 
+namespace
+{
+// A 2D thread group for a clear kernel: one SIMD group wide and as many rows as the pipeline allows,
+// capped at the 32x32 the clear used to dispatch unconditionally.
+MTLSize ClearThreadGroupSize( id<MTLComputePipelineState> pipelineState )
+{
+	NSUInteger simdWidth = std::max<NSUInteger>( pipelineState.threadExecutionWidth, 1 );
+	NSUInteger rows = std::clamp<NSUInteger>( pipelineState.maxTotalThreadsPerThreadgroup / simdWidth, 1, 32 );
+	return MTLSizeMake( std::min<NSUInteger>( simdWidth, 32 ), rows, 1 );
+}
+}
+
 void MetalWorkQueue::ClearTexture( id<MTLTexture> texture, uint32_t mipLevel, const float values[4] )
 {
 	CCP_ASSERT( m_isPrimary );
@@ -1323,14 +1335,8 @@ void MetalWorkQueue::ClearTexture( id<MTLTexture> texture, uint32_t mipLevel, co
 	CCP_ASSERT( mipLevel == 0 );
 	// CCP_ASSERT( texture.mipmapLevelCount > mipLevel );
 
-	// Proper thread group size is a multiple of threadExecutionWidth and less than maxTotalThreadsPerThreadgroup
-	// (both are preperties of MTLComputePipelineState).
-	MTLSize threadGroupSize = MTLSizeMake( 32, 32, 1 );
-
 	NSUInteger width = std::max<NSUInteger>( texture.width >> mipLevel, 1 );
 	NSUInteger height = std::max<NSUInteger>( texture.height >> mipLevel, 1 );
-	NSUInteger groupDimX = ( width + threadGroupSize.width - 1 ) / threadGroupSize.width;
-	NSUInteger groupDimY = ( height + threadGroupSize.height - 1 ) / threadGroupSize.height;
 
 	id<MTLFunction> oldComputeFunction = m_computeFunction;
 	m_computeFunction = m_clearTextureComputeFunctions[0];
@@ -1343,6 +1349,12 @@ void MetalWorkQueue::ClearTexture( id<MTLTexture> texture, uint32_t mipLevel, co
 		[computeEncoder setBytes:values length:4 * sizeof( *values ) atIndex:0];
 		[computeEncoder setTexture:texture atIndex:0];
 
+		// The thread group size comes from the pipeline: a fixed 32x32 (1024) exceeds the clear
+		// kernel's maxTotalThreadsPerThreadgroup on Apple M2 under macOS (832), and Metal then drops
+		// the dispatch and the rest of the command buffer (API Validation asserts on it).
+		MTLSize threadGroupSize = ClearThreadGroupSize( m_currentComputePipelineState );
+		NSUInteger groupDimX = ( width + threadGroupSize.width - 1 ) / threadGroupSize.width;
+		NSUInteger groupDimY = ( height + threadGroupSize.height - 1 ) / threadGroupSize.height;
 		[computeEncoder dispatchThreadgroups:MTLSizeMake( groupDimX, groupDimY, 1 )
 					   threadsPerThreadgroup:threadGroupSize];
 	}
@@ -1362,14 +1374,8 @@ void MetalWorkQueue::ClearTexture( id<MTLTexture> texture, uint32_t mipLevel, co
 	CCP_ASSERT( mipLevel == 0 );
 	// CCP_ASSERT( texture.mipmapLevelCount > mipLevel );
 
-	// Proper thread group size is a multiple of threadExecutionWidth and less than maxTotalThreadsPerThreadgroup
-	// (both are preperties of MTLComputePipelineState).
-	MTLSize threadGroupSize = MTLSizeMake( 32, 32, 1 );
-
 	NSUInteger width = std::max<NSUInteger>( texture.width >> mipLevel, 1 );
 	NSUInteger height = std::max<NSUInteger>( texture.height >> mipLevel, 1 );
-	NSUInteger groupDimX = ( width + threadGroupSize.width - 1 ) / threadGroupSize.width;
-	NSUInteger groupDimY = ( height + threadGroupSize.height - 1 ) / threadGroupSize.height;
 
 	id<MTLFunction> oldComputeFunction = m_computeFunction;
 	m_computeFunction = m_clearTextureComputeFunctions[1];
@@ -1382,6 +1388,12 @@ void MetalWorkQueue::ClearTexture( id<MTLTexture> texture, uint32_t mipLevel, co
 		[computeEncoder setBytes:values length:4 * sizeof( *values ) atIndex:0];
 		[computeEncoder setTexture:texture atIndex:0];
 
+		// The thread group size comes from the pipeline: a fixed 32x32 (1024) exceeds the clear
+		// kernel's maxTotalThreadsPerThreadgroup on Apple M2 under macOS (832), and Metal then drops
+		// the dispatch and the rest of the command buffer (API Validation asserts on it).
+		MTLSize threadGroupSize = ClearThreadGroupSize( m_currentComputePipelineState );
+		NSUInteger groupDimX = ( width + threadGroupSize.width - 1 ) / threadGroupSize.width;
+		NSUInteger groupDimY = ( height + threadGroupSize.height - 1 ) / threadGroupSize.height;
 		[computeEncoder dispatchThreadgroups:MTLSizeMake( groupDimX, groupDimY, 1 )
 					   threadsPerThreadgroup:threadGroupSize];
 	}
@@ -3273,6 +3285,12 @@ void MetalWorkQueue::DispatchRays( Tr2RtPipelineStateAL* pipeline,
 		[computeEncoder useResources:readResources.data() count:readResources.size() usage:MTLResourceUsageRead];
 		[computeEncoder useResources:writeResources.data() count:writeResources.size() usage:MTLResourceUsageWrite];
 		[computeEncoder setComputePipelineState:pipeline->GetRtPipeline( rayGenIndex )];
+		// The RT pipeline bypasses EmitComputePipelineState, so drop its cache: otherwise the next
+		// clear or dispatch on this encoder matches the stale hash, skips its own
+		// setComputePipelineState and runs this RayGen kernel instead (a second ClearUav in the same
+		// frame, Raytracing.CanRebuildShaderTableWithinFrame).
+		m_currentComputePipelineState = nil;
+		m_currentComputePipelineDescriptorHash = 0;
 
 		// Launch a rectangular grid of threads on the GPU to perform ray tracing, with one thread per
 		// pixel. The sample needs to align the number of threads to a multiple of the threadgroup
