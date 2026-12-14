@@ -235,12 +235,16 @@ Tr2FontMeasurer::FallbackFace* Tr2FontMeasurer::OpenFallbackFace( size_t index, 
 		fb.cmapIndex = FT_Get_Charmap_Index( ftFace->charmap );
 		fb.imgType.face_id = (FTC_FaceID)fb.face;
 		fb.imgType.flags = g_fontManager->GetLoadFlag();
-		// The font size when the face is first needed. SetFontSize does not change it, which keeps
-		// the default chain's text as EVE draws it.
-		fb.imgType.width = m_fontSize;
-		fb.imgType.height = m_fontSize;
 	}
-	return fb.opened ? &fb : nullptr;
+	if( !fb.opened )
+	{
+		return nullptr;
+	}
+	// The measurer's size can change between AddText calls (SetFontSize), so the size is set on
+	// every use: a fallback glyph is drawn and measured at the size of the text it stands in.
+	fb.imgType.width = m_fontSize;
+	fb.imgType.height = m_fontSize;
+	return &fb;
 }
 
 template <typename CharT>

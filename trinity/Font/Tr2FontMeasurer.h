@@ -142,8 +142,8 @@ protected:
 	// Drops the chain's faces and the current face when the font manager's chain changed since
 	// the last call, so text added next uses the new chain.
 	void SyncFallbackChain();
-	// The chain's face at index, opened on first use; null when it does not open (logged once, with
-	// fn naming the caller).
+	// The chain's face at index, opened on first use and set to the current font size; null when it
+	// does not open (logged once, with fn naming the caller).
 	FallbackFace* OpenFallbackFace( size_t index, const char* fn );
 
 	void NotifyListenersOfChange();
