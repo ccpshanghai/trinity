@@ -206,9 +206,9 @@ typedef struct tr2c_api_v2 {
      * empty or cannot be opened. U+25A1 from the first chain font that has it stands in for a glyph no
      * font has. count 0 restores the default chain, res:/ui/fonts/arialuni.ttf alone; paths and lens
      * may then be NULL. The paths are copied and not opened here: a font that does not open is logged
-     * and skipped when text first needs it. Affects text added after the call; text already added and
-     * text_has_glyphs (current font only) are unchanged, except a drop shadow: it is laid out again from
-     * the text's segments when first drawn after a change, and then takes the new chain. One chain per
+     * and skipped when text first needs it. Text and drop shadows laid out before the call keep their
+     * fonts. Only text added after the call, and a shadow laid out again because the text was added to
+     * or reset, take the new chain. text_has_glyphs (current font only) is unchanged. One chain per
      * process, shared with the engine's Python text (Tr2FontMeasurer, trinity.fontMan).
      * TR2C_E_INVALID_ARG for NULL paths or lens with count > 0, a NULL or empty path, or a path that
      * is not valid UTF-8 or holds U+0000. */
