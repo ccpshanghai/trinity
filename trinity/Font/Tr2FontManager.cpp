@@ -98,7 +98,9 @@ Tr2FontManager::Tr2FontManager( IRoot* lockobj ) :
 	m_sbitToCachedTextureMap( "Tr2FontManager/m_sbitToCachedTextureMap" ),
 	m_textureToSbitMap( "Tr2FontManager/m_textureToSbitMap" ),
 	m_totalGlyphsCachedSize( 0 ),
-	m_glyphCacheBudget( 512 * 1024 )
+	m_glyphCacheBudget( 512 * 1024 ),
+	m_fallbackChain{ TR2_FONT_FALLBACK },
+	m_fallbackGeneration( 1 )
 {
 	FT_Error err = FT_New_Library( &s_ft_memory, &m_ftLib );
 	if( err )
@@ -706,28 +708,68 @@ int Tr2FontManager::PyLookupKerningXP( int faceID, int charCode1, int charCode2 
 
 std::pair<int, int> Tr2FontManager::LookupFaceIDAndGlyphIndex( const std::string& faceName, int charCode )
 {
-	std::string faceNameUsed;
+	FaceID faceID = 0;
+	int glyphIndex = 0;
 	if( faceName.empty() )
 	{
-		faceNameUsed = TR2_FONT_FALLBACK;
 		CCP_LOGWARN( "trinity.fontMan.LookupGlyphIndex - no font given, using fallback font" );
 	}
 	else
 	{
-		faceNameUsed = faceName;
+		faceID = GetFaceID( faceName.c_str() );
+		glyphIndex = LookupGlyphIndex( faceID, charCode );
 	}
-
-	FaceID faceID = g_fontManager->GetFaceID( faceNameUsed.c_str() );
-
-	int glyphIndex = g_fontManager->LookupGlyphIndex( faceID, charCode );
 
 	if( glyphIndex <= 0 )
 	{
-		faceID = g_fontManager->GetFaceID( TR2_FONT_FALLBACK );
-		glyphIndex = g_fontManager->LookupGlyphIndex( faceID, charCode );
+		for( const std::string& font : m_fallbackChain )
+		{
+			const FaceID chainFace = GetFaceID( font.c_str() );
+			const int chainGlyph = LookupGlyphIndex( chainFace, charCode );
+			if( chainGlyph > 0 )
+			{
+				return std::make_pair( (int)chainFace, chainGlyph );
+			}
+		}
+		faceID = GetFaceID( m_fallbackChain.front().c_str() );
+		glyphIndex = LookupGlyphIndex( faceID, charCode );
 	}
 
 	return std::make_pair( (int)faceID, glyphIndex );
+}
+
+void Tr2FontManager::SetFallbackChain( const std::vector<std::string>& fonts )
+{
+	if( fonts.empty() )
+	{
+		m_fallbackChain.assign( 1, TR2_FONT_FALLBACK );
+	}
+	else
+	{
+		m_fallbackChain = fonts;
+	}
+	// 0 stays free for measurers that have not looked at the chain yet.
+	if( ++m_fallbackGeneration == 0 )
+	{
+		m_fallbackGeneration = 1;
+	}
+}
+
+FaceID Tr2FontManager::FirstFallbackFace( FT_Face* ftFace )
+{
+	for( const std::string& font : m_fallbackChain )
+	{
+		const FaceID face = GetFaceID( font.c_str() );
+		if( FT_Face ft = LookupFace( face ) )
+		{
+			if( ftFace )
+			{
+				*ftFace = ft;
+			}
+			return face;
+		}
+	}
+	return 0;
 }
 
 static unsigned long FileRead( FT_Stream stream, unsigned long offset, unsigned char* buffer, unsigned long count )

@@ -167,7 +167,9 @@ typedef struct tr2c_font_metrics2 {
 } tr2c_font_metrics2;
 
 /* Version 2 table: v1 with api_version = TR2C_API_VERSION_2 and struct_size = sizeof(tr2c_api_v2),
- * followed by the multi-style text, glyph coverage, shadow and native texture entries.
+ * followed by the multi-style text, glyph coverage, shadow, native texture and fallback font entries.
+ * Entries are only ever appended: an entry exists when struct_size reaches past it, so check
+ * struct_size >= offsetof(tr2c_api_v2, entry) + sizeof(void*) before calling a later one.
  *
  * Multi-style lines: a line is drawn as several segments, one text_add_line2 call each. The text object
  * keeps a current font (text_set_font), colour and letter space; each segment takes the values current
@@ -199,6 +201,17 @@ typedef struct tr2c_api_v2 {
      * wrapped target, so TR2C_TEXTURE_WRAP_FLIP_V (and any other bit) returns TR2C_E_INVALID_ARG; flip the
      * UVs drawn with the texture instead. Not a render target: TR2C_E_INVALID_ARG. Released with texture_release. */
     tr2c_status (*texture_wrap_native)(void* native, uint32_t flags, tr2c_texture** out);
+    /* Replaces the engine's fallback chain: the fonts (res paths, UTF-8, lens[k] bytes each) a glyph
+     * missing from a text's font is looked up in, in order, and the font a text uses when its font is
+     * empty or cannot be opened. U+25A1 from the first chain font that has it stands in for a glyph no
+     * font has. count 0 restores the default chain, res:/ui/fonts/arialuni.ttf alone; paths and lens
+     * may then be NULL. The paths are copied and not opened here: a font that does not open is logged
+     * and skipped when text first needs it. Affects text added after the call; text already added and
+     * text_has_glyphs (current font only) are unchanged. One chain per process, shared with the
+     * engine's Python text (Tr2FontMeasurer, trinity.fontMan).
+     * TR2C_E_INVALID_ARG for NULL paths or lens with count > 0, a NULL or empty path, or a path that
+     * is not valid UTF-8 or holds U+0000. */
+    tr2c_status (*font_set_fallback)(const char* const* paths, const uint32_t* lens, uint32_t count);
 } tr2c_api_v2;
 
 /* Reserved texture_wrap_native flag; the engine rejects it (see texture_wrap_native). */
