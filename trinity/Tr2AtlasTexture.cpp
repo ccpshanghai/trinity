@@ -191,15 +191,19 @@ BlueAsyncRes::LoadingResult Tr2AtlasTexture::DoLoad()
 
 	m_loadedBitmap.reset( CCP_NEW( "Tr2AtlasTexture::m_loadedBitmap" ) ImageIO::HostBitmap );
 
-	ImageIO::Result result = ImageIO::ReadImage( *m_dataStream, ImageIO::LoadParameters( m_path.c_str() ), *m_loadedBitmap );
+	const std::wstring decodeName = Tr2ImageIOHelpers::GetDecodeName( m_path, *m_dataStream );
+	ImageIO::Result result = ImageIO::ReadImage( *m_dataStream, ImageIO::LoadParameters( decodeName.c_str() ), *m_loadedBitmap );
 
 	if( result )
 	{
+		// Block-compressed (BC, ASTC) bitmaps do not convert and keep their format. With no atlas of
+		// that format, DoPrepare gives them a texture of their own.
 		m_loadedBitmap->ConvertFormat( PIXEL_FORMAT_B8G8R8A8_UNORM );
 	}
 	else
 	{
-		CCP_LOGWARN( "Tr2AtlasTexture: failed to load '%S' - %s", m_path.c_str(), result.GetErrorMessage().c_str() );
+		CCP_LOGWARN( "Tr2AtlasTexture: failed to load '%S' as %S - %s", m_path.c_str(),
+			std::wstring( Tr2ImageIOHelpers::GetFileExtension( decodeName ) ).c_str(), result.GetErrorMessage().c_str() );
 	}
 	return result ? LR_SUCCESS : LR_FAILED;
 }
