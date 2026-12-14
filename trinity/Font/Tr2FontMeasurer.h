@@ -48,7 +48,8 @@ public:
 	// in order. Returns the number written (at most cap).
 	uint32_t GetPendingAdvances( float* out, uint32_t cap ) const;
 	// Ascender (positive) and descender (negative) in px of the current font and size, looked up
-	// the same way AddText does (falls back to TR2_FONT_FALLBACK). False if no font is found.
+	// the same way AddText does (an empty font or one that does not open uses the first face of the
+	// font manager's fallback chain that opens). False if no font is found.
 	bool GetFontMetrics( int& ascender, int& descender ) const;
 	void SetCursorX( int x );
 	void SetLimit( int limit );
@@ -128,6 +129,23 @@ protected:
 	unsigned int AddTextImpl( const CharT* text, size_t count );
 	void DrawToBuffer( uint32_t destWidth, uint32_t destHeight, void* pData, uint32_t pitch );
 
+	// One face of the font manager's fallback chain, opened when a glyph lookup first reaches it.
+	struct FallbackFace
+	{
+		FaceID face = 0;
+		int cmapIndex = 0;
+		FTC_ImageTypeRec imgType = {};
+		bool tried = false;
+		bool opened = false;
+	};
+
+	// Drops the chain's faces and the current face when the font manager's chain changed since
+	// the last call, so text added next uses the new chain.
+	void SyncFallbackChain();
+	// The chain's face at index, opened on first use and set to the current font size; null when it
+	// does not open (logged once, with fn naming the caller).
+	FallbackFace* OpenFallbackFace( size_t index, const char* fn );
+
 	void NotifyListenersOfChange();
 	float CalcAlphaForHorizontal( float x );
 	float CalcAlphaForVertical( float y );
@@ -178,11 +196,10 @@ protected:
 	FT_Face m_currentFtFace;
 	FTC_ImageTypeRec m_imgType;
 
-	// Parameters for fallback font - only initialized when needed
-	FaceID m_fallbackFace;
-	FT_Face m_ftFallbackFace;
-	int m_fallbackCmapIndex;
-	FTC_ImageTypeRec m_imgTypeFallback;
+	// The fallback chain's faces, in chain order, opened only when needed
+	std::vector<FallbackFace> m_fallbackFaces;
+	// The font manager's fallback generation m_fallbackFaces belongs to; 0 before the first sync.
+	uint32_t m_fallbackGeneration;
 
 	struct Tr2Sprite2dD3DVertex* m_vertices;
 	unsigned int* m_indices;

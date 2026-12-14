@@ -12,6 +12,9 @@
 
 #include "Tr2DeviceResource.h"
 
+#include <string>
+#include <vector>
+
 BLUE_DECLARE_IVECTOR( IResFile );
 
 BLUE_DECLARE( Tr2FontManager );
@@ -20,6 +23,7 @@ BLUE_DECLARE( Tr2AtlasTexture );
 
 typedef uintptr_t FaceID;
 
+// The fallback chain's only face until SetFallbackChain replaces it.
 extern const char* TR2_FONT_FALLBACK;
 
 //////////////////////////////////////////////////////////////////////////
@@ -60,7 +64,33 @@ public:
 	// Returns glyph index, or -1 in case of error
 	int LookupGlyphIndex( const FaceID& faceID, int charCode );
 
+	// The face and glyph index of charCode in faceName, else in the first face of the fallback chain
+	// that has it. An empty faceName is looked up in the chain only. When no face has the glyph, the
+	// result is the chain's first face with its (non-positive) glyph index.
 	std::pair<int, int> LookupFaceIDAndGlyphIndex( const std::string& faceName, int charCode );
+
+	// Replaces the fallback chain: the fonts (res paths) a glyph missing from a measurer's font is
+	// looked up in, in order, and the font used when a measurer's font is empty or cannot be opened.
+	// An empty list restores the default chain, TR2_FONT_FALLBACK alone. Text added afterwards uses
+	// the new chain; text already added keeps its glyphs. Render thread only.
+	void SetFallbackChain( const std::vector<std::string>& fonts );
+
+	// The fallback chain's fonts, in order; never empty.
+	const std::vector<std::string>& GetFallbackChain() const
+	{
+		return m_fallbackChain;
+	}
+
+	// Changes on every SetFallbackChain call, so a measurer knows to reopen the chain's faces.
+	// Never 0.
+	uint32_t GetFallbackGeneration() const
+	{
+		return m_fallbackGeneration;
+	}
+
+	// The first face of the fallback chain that opens, or 0 when none does. ftFace, when not null,
+	// gets its FreeType face.
+	FaceID FirstFallbackFace( FT_Face* ftFace = nullptr );
 
 	// Returns kerning value for the glyph pair
 	FT_Pos LookupKerningXP( const FaceID& faceID, int leftIndex, int rightIndex );
@@ -158,6 +188,9 @@ private:
 	TextureToSbitMap_t m_textureToSbitMap;
 	size_t m_totalGlyphsCachedSize;
 	size_t m_glyphCacheBudget;
+
+	std::vector<std::string> m_fallbackChain;
+	uint32_t m_fallbackGeneration;
 };
 
 TYPEDEF_BLUECLASS( Tr2FontManager );
