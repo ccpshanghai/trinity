@@ -20,6 +20,10 @@ BLUE_REGISTER_RESOURCE_EXTENSION( L"pngatlas", CreateTr2AtlasTextureRes );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"jpgatlas", CreateTr2AtlasTextureRes );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"jpegatlas", CreateTr2AtlasTextureRes );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"ecsatlas", CreateTr2AtlasTextureRes );
+// The same image files TriTextureRes loads: UI paths can name .tga files, and the cook's .ktx2
+// files load under their own name as well as under an older name the load decodes by content.
+BLUE_REGISTER_RESOURCE_EXTENSION( L"tgaatlas", CreateTr2AtlasTextureRes );
+BLUE_REGISTER_RESOURCE_EXTENSION( L"ktx2atlas", CreateTr2AtlasTextureRes );
 
 #if BLUE_WITH_PYTHON
 static PyObject* PyLockBuffer( PyObject* self, PyObject* args )
