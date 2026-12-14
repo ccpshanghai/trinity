@@ -169,6 +169,7 @@ tr2c_status TextMetrics2( tr2c_text* t, tr2c_font_metrics2* out );
 tr2c_status TextHasGlyphs( tr2c_text* t, const uint32_t* cps, uint32_t count, uint8_t* out_mask );
 tr2c_status TextDraw2( tr2c_frame* f, tr2c_text* t, float r, float g, float b, float a,
 					   float sr, float sg, float sb, float sa, float sdx, float sdy );
+tr2c_status FontSetFallback( const char* const* paths, const uint32_t* lens, uint32_t count );
 }
 
 #endif // tr2c_internal_h

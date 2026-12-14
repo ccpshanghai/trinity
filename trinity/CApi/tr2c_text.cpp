@@ -109,18 +109,23 @@ uint32_t PackArgb( float r, float g, float b, float a )
 	return ( channel( a ) << 24 ) | ( channel( r ) << 16 ) | ( channel( g ) << 8 ) | channel( b );
 }
 
-// The face AddText draws with: the measurer's font, else TR2_FONT_FALLBACK when no font is set
-// or (with useFallback) when the font is not found. False when there is no face.
+// The face AddText draws with: the measurer's font, else the first face of the font manager's
+// fallback chain that opens when no font is set or (with useFallback) when the font is not found.
+// False when there is no face.
 bool LookupFace( const Tr2FontMeasurer& m, bool useFallback, FaceID& face, FT_Face& ftFace )
 {
 	const std::string font = m.GetFont();
-	face = g_fontManager->GetFaceID( font.empty() ? TR2_FONT_FALLBACK : font.c_str() );
-	ftFace = g_fontManager->LookupFace( face );
-	if( !ftFace && useFallback && !font.empty() )
+	if( !font.empty() )
 	{
-		face = g_fontManager->GetFaceID( TR2_FONT_FALLBACK );
+		face = g_fontManager->GetFaceID( font.c_str() );
 		ftFace = g_fontManager->LookupFace( face );
+		if( ftFace || !useFallback )
+		{
+			return ftFace != nullptr;
+		}
 	}
+	ftFace = nullptr;
+	face = g_fontManager->FirstFallbackFace( &ftFace );
 	return ftFace != nullptr;
 }
 
@@ -629,5 +634,34 @@ tr2c_status TextDraw2( tr2c_frame* f, tr2c_text* t, float r, float g, float b, f
 		std::fill( key.v + 4, key.v + 10, 0.0f );
 	}
 	return DrawText( "text_draw2", f, t, key, true );
+}
+
+tr2c_status FontSetFallback( const char* const* paths, const uint32_t* lens, uint32_t count )
+{
+	if( tr2c_status s = Guard( "font_set_fallback" ) )
+	{
+		return s;
+	}
+	if( count && ( !paths || !lens ) )
+	{
+		return Fail( TR2C_E_INVALID_ARG, "font_set_fallback: null paths or lens with count %u", count );
+	}
+	std::vector<std::string> fonts;
+	fonts.reserve( count );
+	for( uint32_t k = 0; k < count; ++k )
+	{
+		if( !paths[k] || !lens[k] )
+		{
+			return Fail( TR2C_E_INVALID_ARG, "font_set_fallback: path %u is null or empty", k );
+		}
+		// Rejects U+0000 too: the font manager keys faces by C string.
+		if( tr2c_status s = DecodeUtf8( "font_set_fallback", paths[k], lens[k], t_codepoints ) )
+		{
+			return s;
+		}
+		fonts.emplace_back( paths[k], lens[k] );
+	}
+	g_fontManager->SetFallbackChain( fonts );
+	return Ok();
 }
 }
