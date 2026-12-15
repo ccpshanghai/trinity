@@ -365,7 +365,9 @@ void ReplaceReferences( IRoot* root, const std::unordered_map<IRoot*, IRoot*>& r
 }
 
 // Puts the playback state that copying does not carry (curve sets, emitters, controllers and
-// particles) back to where a fresh copy starts.
+// particles) back to where a fresh copy starts. Runs after the persisted values were restored:
+// a particle system's maxParticleCount is then the template's, written raw, and its buffers are
+// rebuilt to match.
 void ResetRuntimeState( IRoot* object )
 {
 	if( TriCurveSetPtr curveSet = BlueCastPtr( object ) )
@@ -390,7 +392,7 @@ void ResetRuntimeState( IRoot* object )
 	}
 	else if( Tr2ParticleSystemPtr particleSystem = BlueCastPtr( object ) )
 	{
-		particleSystem->ClearParticles();
+		particleSystem->ResetForReuse();
 	}
 }
 
