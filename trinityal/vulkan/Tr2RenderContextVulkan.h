@@ -7,6 +7,8 @@
 
 #include <map>
 #include <memory>
+#include <unordered_map>
+#include <vector>
 
 #include "../Tr2HalHelperStructures.h"
 #include "../Tr2RenderContextEnum.h"
@@ -20,6 +22,15 @@
 #include "../include/Tr2RenderPassAL.h"
 #include "../include/upscaling/Tr2UpscalingAL.h"
 
+
+// True (default): the draw path skips work whose result it already has. A draw binds its pipeline
+// only after a state that is part of the pipeline changed, the pipeline is found by its full key, a
+// descriptor set with the same contents as one written earlier in the frame is bound again instead
+// of a new one, the command buffer's pool is reset once per frame, and a material uploads its
+// constants only when they changed. False restores doing all of it on every draw, for A/B runs; the
+// rendered image is the same either way. Read at every draw, so a change applies from the next one.
+// trinity exposes it as the setting vulkanBindingCache.
+extern bool g_bindingCacheVulkan;
 
 class Tr2ConstantBufferAL;
 class Tr2VertexLayoutAL;
@@ -441,10 +452,26 @@ private:
 	ALResult CreatePipeline( VkPipeline& pipeline );
 	// The device's pipeline for the current pipeline and attachment state, created and counted
 	// when the device has none yet.
-	ALResult FindOrCreatePipelineVulkan( VkPipeline& pipeline );
+	// With g_bindingCacheVulkan on, `keyBuilt` says m_pipelineKey already holds the current key.
+	ALResult FindOrCreatePipelineVulkan( VkPipeline& pipeline, bool keyBuilt = false );
 	// SetPipeline in prepare-only mode: the pipeline is created if missing, and nothing is bound
 	// or recorded.
 	ALResult PreparePipelineVulkan();
+	// Fills m_pipelineKey with the bytes that decide the graphics pipeline: the pipeline source
+	// with the streams the vertex layout does not read zeroed, the attachments, and the sRGB
+	// write mask.
+	void BuildPipelineKeyVulkan();
+	// Assigns `value` to a pipeline state field and marks the pipeline dirty when it differs,
+	// or always with g_bindingCacheVulkan off.
+	template <typename T>
+	void SetPipelineFieldVulkan( T& field, T value )
+	{
+		if( !g_bindingCacheVulkan || !( field == value ) )
+		{
+			field = value;
+			m_dirtyPso = true;
+		}
+	}
 
 	// One bit per colour slot where sRGB write is on AND the bound texture can honour
 	// it. SetPass picks the attachment view by it, CreatePipeline declares the
@@ -512,6 +539,25 @@ private:
 
 		size_t GetHash() const;
 	} m_renderPassSource;
+	// BuildPipelineKeyVulkan's output, kept so a lookup allocates nothing.
+	std::vector<uint8_t> m_pipelineKey;
+	// The key of the graphics pipeline the command buffer has bound, with g_bindingCacheVulkan
+	// on; empty when that is not known. A state that changes and changes back marks the
+	// pipeline dirty without changing the key, and then the bound pipeline is kept.
+	std::vector<uint8_t> m_boundPipelineKey;
+	// The program and vertex layout the bound key names by address, held so that neither address
+	// can be reused by another object while the key says it is bound.
+	Tr2ShaderProgramAL m_boundPipelineProgram;
+	Tr2VertexLayoutAL m_boundPipelineLayout;
+	// Marks the pipeline dirty and the bound one unknown: something other than SetPipeline may
+	// have bound another, or the command buffer is new.
+	void ForgetBoundPipelineVulkan()
+	{
+		m_dirtyPso = true;
+		m_boundPipelineKey.clear();
+		m_boundPipelineProgram = Tr2ShaderProgramAL();
+		m_boundPipelineLayout = Tr2VertexLayoutAL();
+	}
 	// The topology in the AL's own terms. m_pipelineSource.m_topology is the translated
 	// VkPrimitiveTopology, and Tr2DrawUPHelper needs the untranslated one to work out how
 	// many vertices a primitive count means.
@@ -569,10 +615,21 @@ private:
 public:
 	static const uint32_t CONSTANT_POOL_SLOTS_VULKAN = 3;
 private:
+	// A constant set written from a slot's pools, and where its contents key is in the slot's
+	// key store.
+	struct CachedConstantSetVulkan
+	{
+		VkDescriptorSet set = VK_NULL_HANDLE;
+		size_t keyOffset = 0;
+		size_t keyLength = 0;
+	};
 	struct ConstantPoolSlotVulkan
 	{
 		std::vector<VkDescriptorPool> pools;
 		size_t current = 0; // the pool new sets come from; earlier ones are full
+		// The sets written from these pools since their reset, by contents (g_bindingCacheVulkan).
+		std::unordered_map<uint64_t, CachedConstantSetVulkan> sets;
+		std::vector<uint64_t> keys;
 	};
 	ConstantPoolSlotVulkan m_constantPools[CONSTANT_POOL_SLOTS_VULKAN];
 	// A set from the current slot's pools, against `layout`.
@@ -587,6 +644,17 @@ protected:
 private:
 	VkDescriptorSet m_constantSet;
 	VkDescriptorSetLayout m_boundConstantLayout;
+	// Set 0's writes for the bound program, kept between draws so writing a set allocates
+	// nothing. The writes point into the buffer infos. m_constantKey is what identifies them:
+	// the layout, then per binding its number, buffer, offset and range.
+	std::vector<VkWriteDescriptorSet> m_constantWrites;
+	std::vector<VkDescriptorBufferInfo> m_constantBufferInfos;
+	std::vector<uint64_t> m_constantKey;
+	// Fills the scratch writes and the key above for `program`'s constant bindings, for a set
+	// not named yet, and records each binding's slot as written.
+	void ResolveConstantSetVulkan( const TrinityALImpl::Tr2ShaderProgramAL& program, VkDescriptorSetLayout layout );
+	// A set of the recording slot written with the constants in m_constantKey, or VK_NULL_HANDLE.
+	VkDescriptorSet FindCachedConstantSetVulkan( uint64_t keyHash ) const;
 
 public:
 	// If you need this, you're probably doing something wrong :P

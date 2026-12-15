@@ -46,6 +46,7 @@ extern size_t g_pipelineCacheBytesLoaded;
 
 uint32_t g_bufferRingSlotCapVulkan = 4096;
 bool g_bufferRingNoOverwriteVulkan = true;
+bool g_bindingCacheVulkan = true;
 
 namespace
 {
@@ -546,7 +547,6 @@ Tr2PrimaryRenderContextAL::Tr2PrimaryRenderContextAL()
 	m_graphicsQueueFamilyIndex( 0xffffffffu ),
 	m_surface( VK_NULL_HANDLE ),
 	m_swapChain( VK_NULL_HANDLE ),
-	m_commandPool( VK_NULL_HANDLE ),
 	m_currentImage( 0 ),
 	m_zeroBuffer( VK_NULL_HANDLE ),
 	m_zeroBufferMemory( VK_NULL_HANDLE ),
@@ -1091,18 +1091,30 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 		presentQueue
 	};
 
-	VkCommandPool commandPool = VK_NULL_HANDLE;
-	ON_BLOCK_EXIT( [=] {if( commandPool != VK_NULL_HANDLE ) vkDestroyCommandPool( device, commandPool, nullptr ); } );
-	CR_RETURN_HR( Vk2Al( vkCreateCommandPool( device, &cmd_pool_create_info, nullptr, &commandPool ) ) );
+	// One pool per frame slot, so BeginFrame can reset a slot's whole pool once its fence is
+	// waited on. RESET_COMMAND_BUFFER stays: FlushAndSyncVulkan begins the recording buffer
+	// again mid-frame, and with vulkanBindingCache off every frame resets its buffer that way.
+	VkCommandPool commandPools[VIRTUAL_FRAMES] = {};
+	ON_BLOCK_EXIT( [&] {
+		for( VkCommandPool pool : commandPools )
+		{
+			if( pool != VK_NULL_HANDLE )
+			{
+				vkDestroyCommandPool( device, pool, nullptr );
+			}
+		}
+	} );
 
 	FrameData frameData[VIRTUAL_FRAMES];
 
 	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
 	{
+		CR_RETURN_HR( Vk2Al( vkCreateCommandPool( device, &cmd_pool_create_info, nullptr, &commandPools[i] ) ) );
+		frameData[i].commandPool = commandPools[i];
 		VkCommandBufferAllocateInfo cmd_buffer_allocate_info = {
 			VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
 			nullptr,
-			commandPool,
+			commandPools[i],
 			VK_COMMAND_BUFFER_LEVEL_PRIMARY,
 			1
 		};
@@ -1255,7 +1267,6 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// So the draw log can say "backbuffer" for the one target the pool never named.
 	m_defaultBackBuffer.m_texture->SetName( "backbuffer" );
 
-	m_commandPool = commandPool;
 	m_frameIndex = 0;
 
 	device = VK_NULL_HANDLE;
@@ -1263,7 +1274,10 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	swapChain = VK_NULL_HANDLE;
 	backBuffers.clear();
 	finishedRenderingSemaphores.clear();
-	commandPool = VK_NULL_HANDLE;
+	for( VkCommandPool& pool : commandPools )
+	{
+		pool = VK_NULL_HANDLE;
+	}
 
 	m_owner = this;
 
@@ -1351,6 +1365,11 @@ void Tr2PrimaryRenderContextAL::Destroy()
 		vkDestroyPipeline( m_device, it->second, nullptr );
 	}
 	m_pipelines.clear();
+	for( auto& entry : m_pipelinesByKey )
+	{
+		vkDestroyPipeline( m_device, entry.second, nullptr );
+	}
+	m_pipelinesByKey.clear();
 
 	m_dummyTexture = Tr2TextureAL();
 	m_dummyTextureArray = Tr2TextureAL();
@@ -1375,8 +1394,13 @@ void Tr2PrimaryRenderContextAL::Destroy()
 	{
 		if( m_frameData[i].commandBuffer != VK_NULL_HANDLE )
 		{
-			vkFreeCommandBuffers( m_device, m_commandPool, 1, &m_frameData[i].commandBuffer );
+			vkFreeCommandBuffers( m_device, m_frameData[i].commandPool, 1, &m_frameData[i].commandBuffer );
 			m_frameData[i].commandBuffer = VK_NULL_HANDLE;
+		}
+		if( m_frameData[i].commandPool != VK_NULL_HANDLE )
+		{
+			vkDestroyCommandPool( m_device, m_frameData[i].commandPool, nullptr );
+			m_frameData[i].commandPool = VK_NULL_HANDLE;
 		}
 		if( m_frameData[i].fence != VK_NULL_HANDLE )
 		{
@@ -1403,11 +1427,6 @@ void Tr2PrimaryRenderContextAL::Destroy()
 	}
 	m_finishedRenderingSemaphores.clear();
 
-	if( m_commandPool != VK_NULL_HANDLE )
-	{
-		vkDestroyCommandPool( m_device, m_commandPool, nullptr );
-		m_commandPool = VK_NULL_HANDLE;
-	}
 
 	if( m_swapChain != VK_NULL_HANDLE )
 	{
@@ -1733,16 +1752,6 @@ VkImageView Tr2PrimaryRenderContextAL::GetDummyArrayImageViewVulkan() const
 // counted -- the one every frame of the samples is recorded on.
 namespace
 {
-uint32_t BindingStatsWindow()
-{
-	static const uint32_t frames = []{
-		const char* value = getenv( "TRINITY_BINDING_STATS" );
-		const long parsed = value ? strtol( value, nullptr, 10 ) : 0;
-		return parsed > 0 ? uint32_t( parsed ) : uint32_t( 0 );
-	}();
-	return frames;
-}
-
 template <typename T>
 T Percentile( std::vector<T> values, double fraction )
 {
@@ -1789,7 +1798,7 @@ ALResult Tr2PrimaryRenderContextAL::Present()
 		return E_INVALIDCALL;
 	}
 
-	if( const uint32_t window = BindingStatsWindow() )
+	if( const uint32_t window = TrinityALImpl::BindingStatsWindowVulkan() )
 	{
 		NoteBindingStats( TakeResourceBindingStatsVulkan(), window );
 	}
@@ -1996,6 +2005,8 @@ ALResult Tr2PrimaryRenderContextAL::FlushAndSyncVulkan()
 	};
 	CR_RETURN_HR( Vk2Al( vkBeginCommandBuffer( m_commandBuffer, &cmd_buffer_begin_info ) ) );
 	m_commandBufferRecording = true;
+	// The buffer was reset, and its bound pipeline with it.
+	InvalidateAfterExternalCommandsVulkan();
 
 	return S_OK;
 }
@@ -2435,6 +2446,14 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 	// presentation engine never made.
 	m_defaultBackBuffer.m_texture->SetLayoutVulkan( VK_IMAGE_LAYOUT_UNDEFINED );
 	m_commandBuffer = m_frameData[m_frameIndex].commandBuffer;
+	if( g_bindingCacheVulkan )
+	{
+		// The slot's fence was waited on above, so nothing from its pool is pending. One pool
+		// reset replaces the implicit reset vkBeginCommandBuffer does per buffer.
+		vkResetCommandPool( m_device, m_frameData[m_frameIndex].commandPool, 0 );
+	}
+	// A new command buffer has no pipeline bound.
+	InvalidateAfterExternalCommandsVulkan();
 
 	// Freshly signalled, and nothing has waited on it yet. See the member's comment.
 	m_acquireWaited = false;

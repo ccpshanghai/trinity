@@ -126,6 +126,14 @@ namespace TrinityALImpl
 	// the texture prints its layout discards and copies under the same switch, so one variable
 	// turns on everything that answers "what did this frame actually do".
 	bool DrawLogEnabledVulkan();
+	// TRINITY_BINDING_STATS=<frames>, read once: the window of frames the primary render context
+	// summarises the descriptor-set binding cost over, or 0 when the stats are off. The bindings
+	// time their set writes only while it is non-zero.
+	uint32_t BindingStatsWindowVulkan();
+
+	// A 64-bit hash of `size` bytes, for keys that are also compared in full: equal hashes do
+	// not prove equal keys.
+	uint64_t HashBytesVulkan( const void* data, size_t size );
 	const char* LayoutNameVulkan( VkImageLayout layout );
 
 	// TRINITY_DRAW_LOG=1 only. A 32x32 box at the centre of `image` is copied into a probe

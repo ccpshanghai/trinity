@@ -9,6 +9,47 @@
 #include "include/ITriEffectParameter.h"
 
 CCP_STATS_DECLARE( effectCBLocks, "Trinity/effectCBLocks", true, CST_COUNTER_LOW, "number of CB locks for effect parameters" );
+CCP_STATS_DECLARE( effectCBUnchanged, "Trinity/effectCBUnchanged", true, CST_COUNTER_LOW, "number of effect parameter uploads skipped because the constant buffer already held them" );
+
+namespace
+{
+// Whether a constant buffer may keep contents it was last written with. On Vulkan a buffer's
+// current slot holds them until its next Lock; the setting vulkanBindingCache turns it off.
+bool KeepUnchangedConstants()
+{
+#if TRINITY_PLATFORM == TRINITY_VULKAN
+	return g_bindingCacheVulkan;
+#else
+	return false;
+#endif
+}
+
+// Writes the stage's mirror into its constant buffer, unless the buffer already holds exactly
+// those bytes and the stage was not marked dirty.
+void UploadConstants( Tr2MaterialStageInput& input, const uint8_t* mirror, Tr2RenderContext& renderContext )
+{
+	auto& cb = input.m_constantBuffer;
+	const uint32_t size = cb.GetSize();
+	if( !input.m_constantBufferDirty && KeepUnchangedConstants() && input.m_uploadedConstants.size() == size &&
+		memcmp( input.m_uploadedConstants.data(), mirror, size ) == 0 )
+	{
+		CCP_STATS_INC( effectCBUnchanged );
+		return;
+	}
+	void* cbData = nullptr;
+	if( SUCCEEDED( cb.Lock( &cbData, renderContext ) ) && cbData )
+	{
+		CCP_STATS_INC( effectCBLocks );
+		memcpy( cbData, mirror, size );
+		cb.Unlock( renderContext );
+		input.m_uploadedConstants.assign( mirror, mirror + size );
+	}
+	else
+	{
+		input.m_uploadedConstants.clear();
+	}
+}
+}
 
 Tr2SharedConstantBuffers g_sharedConstantBuffers;
 
@@ -156,6 +197,7 @@ void Tr2MaterialStageInput::AllocateConstants( uint32_t size )
 {
 	g_sharedConstantBuffers.ReleaseBuffer( m_sharedBufferKey );
 	m_sharedBufferKey = Tr2SharedConstantBuffers::Key();
+	m_uploadedConstants.clear();
 
 	if( size )
 	{
@@ -187,6 +229,7 @@ void Tr2MaterialStageInput::GetSharedConstantBuffer( const void* contents, uint3
 
 	auto cb = g_sharedConstantBuffers.GetBuffer( contents, size );
 	m_constantBuffer = cb.second;
+	m_uploadedConstants.clear();
 	m_sharedBufferKey = cb.first;
 
 	m_constantMirror.clear();
@@ -290,13 +333,7 @@ void Tr2Material::UpdateConstants( Tr2RenderContextEnum::ShaderType shaderType, 
 					it.m_sourceValue->CopyValueToEffect( shaderType, dst, size, renderContext );
 				}
 
-				void* cbData = nullptr;
-				if( SUCCEEDED( cb.Lock( &cbData, renderContext ) ) && cbData )
-				{
-					CCP_STATS_INC( effectCBLocks );
-					memcpy( cbData, mirror, cb.GetSize() );
-					cb.Unlock( renderContext );
-				}
+				UploadConstants( input, mirror, renderContext );
 			}
 			input.m_constantBufferDirty = false;
 		}
@@ -462,12 +499,7 @@ void Tr2Material::ApplyConstantBuffers( uint32_t techniqueIndex, unsigned int pa
 							it.m_sourceValue->CopyValueToEffect( Tr2RenderContextEnum::ShaderType( i ), dst, size, renderContext );
 						}
 
-						void* cbData = nullptr;
-						if( SUCCEEDED( cb.Lock( &cbData, renderContext ) ) && cbData )
-						{
-							memcpy( cbData, mirror, cb.GetSize() );
-							cb.Unlock( renderContext );
-						}
+						UploadConstants( input, mirror, renderContext );
 					}
 					input.m_constantBufferDirty = false;
 				}

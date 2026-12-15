@@ -14,6 +14,11 @@
 #include "../Tr2AdapterStructures.h"
 #include "Tr2MemoryBlocksVulkan.h"
 
+#include <functional>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
 // The most slots a constant-buffer or renaming vertex/index-buffer ring grows to; at the cap a
 // busy slot is waited for or spilled (Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan).
 // Default 4096; values below 1 count as 1. Read at every Lock and MapForWriting, so a change
@@ -324,7 +329,7 @@ public:
 	// The graphics pipelines the device holds, whoever created them.
 	size_t GetGraphicsPipelineCountVulkan() const
 	{
-		return m_pipelines.size();
+		return m_pipelines.size() + m_pipelinesByKey.size();
 	}
 
 	// The device's minUniformBufferOffsetAlignment, for a constant buffer that hands out
@@ -369,6 +374,8 @@ private:
 	struct FrameData 
 	{
 		VkCommandBuffer commandBuffer;
+		// The pool commandBuffer comes from, the slot's own.
+		VkCommandPool commandPool = VK_NULL_HANDLE;
 		VkSemaphore imageAvailableSemaphore;
 		VkFence fence;
 		std::vector<PendingDestroy> pendingDestroys;
@@ -587,8 +594,6 @@ private:
 	// VK_ERROR_DEVICE_LOST.
 	std::vector<VkSemaphore> m_finishedRenderingSemaphores;
 
-	VkCommandPool m_commandPool;
-
 	VkBuffer m_zeroBuffer;
 	VkDeviceMemory m_zeroBufferMemory;
 public:
@@ -691,8 +696,20 @@ public:
 	// size_t, not unsigned: the key is the size_t composite of two GetHash() results
 	// built in Tr2RenderContextVulkan.cpp's SetPipeline, so a 32-bit key truncated it
 	// on both insert and lookup -- a collision between two different pipelines, not
-	// just a warning. Only ever iterated for destruction, never serialized.
+	// just a warning. Only ever iterated for destruction, never serialized. Used with
+	// g_bindingCacheVulkan off; two pipelines whose hashes collide share an entry.
 	std::map<size_t, VkPipeline> m_pipelines;
+
+	// The graphics pipelines found with g_bindingCacheVulkan on, by their full key (the render
+	// context's BuildPipelineKeyVulkan), so a hash collision cannot return another pipeline.
+	struct PipelineKeyHashVulkan
+	{
+		size_t operator()( const std::vector<uint8_t>& key ) const
+		{
+			return std::hash<std::string_view>()( std::string_view( reinterpret_cast<const char*>( key.data() ), key.size() ) );
+		}
+	};
+	std::unordered_map<std::vector<uint8_t>, VkPipeline, PipelineKeyHashVulkan> m_pipelinesByKey;
 };
 
 #endif
