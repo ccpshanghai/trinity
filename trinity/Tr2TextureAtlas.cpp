@@ -165,7 +165,19 @@ bool Tr2TextureAtlas::DoPrepare( Tr2AtlasTexture* tex )
 	tex->m_textureWidth = m_width;
 	tex->m_textureHeight = m_height;
 
-	Tr2ImageIOHelpers::CopyToTexture( *tex->m_loadedBitmap, m_texture, area->rect.left, area->rect.top, m_margin, renderContext );
+	if( !Tr2ImageIOHelpers::CopyToTexture( *tex->m_loadedBitmap, m_texture, area->rect.left, area->rect.top, m_margin, renderContext ) )
+	{
+		// The region was never written, so sampling it would draw nothing. Give the area back
+		// and let the caller make the texture stand-alone. CopyToTexture has logged the reason.
+		CCP_LOGWARN( "Tr2TextureAtlas: could not copy '%S' into the atlas; it gets a texture of its own", tex->m_path.c_str() );
+		tex->m_atlasArea = NULL;
+		area->tex = NULL;
+		area->type = Tr2TextureAtlasArea::FREE;
+		m_freeTexels += ( area->rect.bottom - area->rect.top ) * ( area->rect.right - area->rect.left );
+		FreeArea( area );
+		UpdateFreeMaxima();
+		return false;
+	}
 
 	if( m_hasMipMaps )
 	{

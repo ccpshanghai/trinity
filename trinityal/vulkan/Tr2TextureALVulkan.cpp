@@ -976,12 +976,19 @@ namespace TrinityALImpl
 			return;
 		}
 		vkUnmapMemory( m_owner->m_device, m_mapMemory );
+		CopyFromStagingVulkan( m_mapBuffer, m_mapMemory, m_mapRegion, renderContext );
+		m_mapBuffer = VK_NULL_HANDLE;
+		m_mapMemory = VK_NULL_HANDLE;
+		m_mapIsWrite = false;
+	}
 
+	void Tr2TextureAL::CopyFromStagingVulkan( VkBuffer buffer, VkDeviceMemory memory, const Tr2TextureSubresource& region, Tr2RenderContextAL& renderContext )
+	{
 		VkOffset3D offset;
 		VkExtent3D extent;
 		uint32_t pitch = 0;
 		VkDeviceSize size = 0;
-		DescribeMappedRegion( m_mapRegion, m_desc, offset, extent, pitch, size );
+		DescribeMappedRegion( region, m_desc, offset, extent, pitch, size );
 
 		const VkImageLayout restore = GetLayoutVulkan();
 		renderContext.EndRenderPassVulkan();
@@ -992,11 +999,11 @@ namespace TrinityALImpl
 			0,
 			0,
 			0,
-			{ GetAspectMaskVulkan( m_format ), m_mapRegion.m_startMipLevel, m_mapRegion.m_startFace, 1 },
+			{ GetAspectMaskVulkan( m_format ), region.m_startMipLevel, region.m_startFace, 1 },
 			offset,
 			extent
 		};
-		vkCmdCopyBufferToImage( renderContext.m_commandBuffer, m_mapBuffer, m_images[m_currentIndex], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy );
+		vkCmdCopyBufferToImage( renderContext.m_commandBuffer, buffer, m_images[m_currentIndex], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy );
 
 		// Back to where it was, so that a texture being sampled every frame does not have
 		// to wait for SetPass to notice. UNDEFINED means it had never been used, and
@@ -1006,11 +1013,103 @@ namespace TrinityALImpl
 			TransitionVulkan( renderContext.m_commandBuffer, restore );
 		}
 
-		m_owner->DestroyLaterVulkan( m_mapBuffer, &vkDestroyBuffer );
-		m_owner->DestroyLaterVulkan( m_mapMemory, &vkFreeMemory );
-		m_mapBuffer = VK_NULL_HANDLE;
-		m_mapMemory = VK_NULL_HANDLE;
-		m_mapIsWrite = false;
+		m_owner->DestroyLaterVulkan( buffer, &vkDestroyBuffer );
+		m_owner->DestroyLaterVulkan( memory, &vkFreeMemory );
+	}
+
+	ALResult Tr2TextureAL::UpdateSubresource( const Tr2TextureSubresource& region, const void* source, uint32_t pitch, uint32_t slicePitch, Tr2RenderContextAL& renderContext )
+	{
+		// The same refusals as the other backends: a WRITE_OFTEN texture is written through
+		// MapForWriting, and an immutable one not at all.
+		if( HasFlag( m_cpuUsage, Tr2CpuUsage::WRITE_OFTEN ) )
+		{
+			return E_INVALIDCALL;
+		}
+		if( !HasFlag( m_cpuUsage, Tr2CpuUsage::WRITE ) && !IsWritable( m_gpuUsage ) )
+		{
+			return E_INVALIDCALL;
+		}
+		if( !IsValid() || !m_owner || m_currentIndex >= m_images.size() )
+		{
+			return E_INVALIDCALL;
+		}
+		if( !source || !region.IsValidForBitmap( m_desc ) || !region.IsSingleSubresource() )
+		{
+			return E_INVALIDARG;
+		}
+
+		const Tr2RenderContextEnum::PixelFormat format = m_desc.GetFormat();
+		const bool isCompressed = Tr2RenderContextEnum::IsCompressedFormat( format );
+		const uint32_t blockWidth = isCompressed ? Tr2RenderContextEnum::GetBlockWidth( format ) : 1u;
+		const uint32_t blockHeight = isCompressed ? Tr2RenderContextEnum::GetBlockHeight( format ) : 1u;
+		if( isCompressed && region.HasBox() )
+		{
+			// vkCmdCopyBufferToImage addresses whole blocks: the image offset has to be a multiple
+			// of the block extent, and the copy extent one too unless it reaches the mip's edge.
+			const uint32_t mipWidth = m_desc.GetMipWidth( region.m_startMipLevel );
+			const uint32_t mipHeight = m_desc.GetMipHeight( region.m_startMipLevel );
+			if( region.m_box.left % blockWidth || region.m_box.top % blockHeight
+				|| ( region.m_box.right % blockWidth && region.m_box.right != mipWidth )
+				|| ( region.m_box.bottom % blockHeight && region.m_box.bottom != mipHeight ) )
+			{
+				return E_INVALIDARG;
+			}
+		}
+
+		VkOffset3D offset;
+		VkExtent3D extent;
+		uint32_t stagingPitch = 0;
+		VkDeviceSize size = 0;
+		DescribeMappedRegion( region, m_desc, offset, extent, stagingPitch, size );
+		if( size == 0 )
+		{
+			return S_OK;
+		}
+
+		const uint32_t rows = Tr2RenderContextEnum::GetBlockCount( extent.height, blockHeight );
+		if( ( rows > 1 && pitch < stagingPitch ) || ( extent.depth > 1 && slicePitch < uint64_t( pitch ) * rows ) )
+		{
+			return E_INVALIDARG;
+		}
+
+		VkBuffer buffer = VK_NULL_HANDLE;
+		VkDeviceMemory memory = VK_NULL_HANDLE;
+		CR_RETURN_HR( CreateBuffer(
+			buffer,
+			memory,
+			size_t( size ),
+			VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+			VkMemoryPropertyFlagBits( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ),
+			*m_owner ) );
+
+		void* mapped = nullptr;
+		const ALResult mappedResult = Vk2Al( vkMapMemory( m_owner->m_device, memory, 0, VK_WHOLE_SIZE, 0, &mapped ) );
+		if( FAILED( mappedResult ) )
+		{
+			m_owner->DestroyLaterVulkan( buffer, &vkDestroyBuffer );
+			m_owner->DestroyLaterVulkan( memory, &vkFreeMemory );
+			return mappedResult;
+		}
+
+		// Row by row, because the source rows are `pitch` apart and the staging buffer is
+		// tightly packed. HOST_COHERENT, so no flush.
+		uint8_t* destination = static_cast<uint8_t*>( mapped );
+		const uint8_t* slice = static_cast<const uint8_t*>( source );
+		for( uint32_t z = 0; z < extent.depth; ++z )
+		{
+			const uint8_t* row = slice;
+			for( uint32_t y = 0; y < rows; ++y )
+			{
+				memcpy( destination, row, stagingPitch );
+				destination += stagingPitch;
+				row += pitch;
+			}
+			slice += slicePitch;
+		}
+		vkUnmapMemory( m_owner->m_device, memory );
+
+		CopyFromStagingVulkan( buffer, memory, region, renderContext );
+		return S_OK;
 	}
 
 	ALResult Tr2TextureAL::CopySubresourceRegion( const Tr2TextureSubresource& destSubresource, Tr2TextureAL& source, const Tr2TextureSubresource& sourceSubresource, Tr2RenderContextAL& renderContext )
