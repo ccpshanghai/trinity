@@ -17,6 +17,10 @@
 #include "UtilitiesVulkan.h"
 #include "VkResult.h"
 #include "ALLog.h"
+#include "../ALTelemetry.h"
+
+// Counts set 0 and set 1 allocations, the render context's constant sets included.
+CCP_STATS_DECLARE( descriptorSetsAllocated, "Trinity/AL/descriptorSetsAllocated", true, CST_COUNTER_LOW, "Descriptor sets allocated per frame." );
 
 namespace
 {
@@ -365,6 +369,7 @@ void Tr2ResourceBindings::TransitionImages( VkCommandBuffer commandBuffer )
 // --------------------------------------------------------------------------------------
 ALResult Tr2ResourceBindings::AllocateSet( Tr2PrimaryRenderContextAL& owner, VkDescriptorSetLayout layout, VkDescriptorSet& set ) throw()
 {
+	TRINITYAL_ZONE( "AllocateResourceSet" );
 	const uint64_t frame = owner.GetRecordingFrameNumber();
 	if( m_activeGroup == SIZE_MAX || m_poolGroups[m_activeGroup].frame != frame )
 	{
@@ -438,6 +443,7 @@ ALResult Tr2ResourceBindings::AllocateSet( Tr2PrimaryRenderContextAL& owner, VkD
 		VkResult result = vkAllocateDescriptorSets( owner.m_device, &allocateInfo, &set );
 		if( result == VK_SUCCESS )
 		{
+			CCP_STATS_INC( descriptorSetsAllocated );
 			return S_OK;
 		}
 		if( !IsPoolExhausted( result ) )
@@ -457,6 +463,7 @@ ALResult Tr2ResourceBindings::AllocateSet( Tr2PrimaryRenderContextAL& owner, VkD
 // --------------------------------------------------------------------------------------
 ALResult Tr2ResourceBindings::WriteSet( Tr2PrimaryRenderContextAL& owner, VkDescriptorSet set ) throw()
 {
+	TRINITYAL_ZONE( "WriteResourceSet" );
 	const auto& inputs = m_program->m_registerInput;
 
 	// Every write keeps a pointer into these vectors, so they are reserved for every

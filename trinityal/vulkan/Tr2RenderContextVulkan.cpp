@@ -16,6 +16,7 @@
 #include "UtilitiesVulkan.h"
 #include "VkResult.h"
 #include "ALLog.h"
+#include "../ALTelemetry.h"
 #include "../include/Tr2RtTopLevelAccelerationStructureAL.h"
 #include "../include/Tr2RtShaderTableAL.h"
 #include "Tr2RtPipelineStateALVulkan.h"
@@ -29,6 +30,11 @@ bool g_gatherPipelineStatistics = false;
 // so it is the AL's to provide. The draws below feed it: a declared counter nobody adds to
 // reads a confident zero, which is worse than no counter at all.
 CCP_STATS_DECLARE( vertexCount, "Trinity/AL/vertexCount", true, CST_COUNTER_HIGH, "Vertex count in DrawPrimitive calls." );
+// The same name the other backends give their draw counter, so readers that look it up by name
+// (TriStepRenderFps) find it here too. Indirect draws count once per call.
+CCP_STATS_DECLARE( sceneDrawcallCount, "Trinity/AL/sceneDrawcallCount", true, CST_COUNTER_LOW, "Number of DrawPrimitive calls." );
+CCP_STATS_DECLARE( pipelineLookups, "Trinity/AL/pipelineLookups", true, CST_COUNTER_LOW, "Graphics pipeline lookups (pipeline key hashed and searched) per frame." );
+CCP_STATS_DECLARED_ELSEWHERE( descriptorSetsAllocated );
 
 // TRINITY_DRAW_LOG=1: one line per EndScene naming what was submitted since the last one.
 //
@@ -1299,6 +1305,7 @@ ALResult Tr2RenderContextAL::DrawIndexedPrimitive(
 
 	auto vc = m_primitiveToVertexCount.first * primitiveCount + m_primitiveToVertexCount.second;
 	CCP_STATS_ADD( vertexCount, vc );
+	CCP_STATS_INC( sceneDrawcallCount );
 	CountDrawForLogVulkan( vc );
 
 	// startIndex is firstIndex and minimumIndex is vertexOffset. Both were passed as zero here,
@@ -1329,6 +1336,7 @@ ALResult Tr2RenderContextAL::DrawPrimitive( uint32_t startVertex, uint32_t primi
 
 	auto vc = m_primitiveToVertexCount.first * primitiveCount + m_primitiveToVertexCount.second;
 	CCP_STATS_ADD( vertexCount, vc );
+	CCP_STATS_INC( sceneDrawcallCount );
 	CountDrawForLogVulkan( vc );
 
 	// firstVertex, for the same reason as startIndex above; dx12 passes it to DrawInstanced.
@@ -1350,6 +1358,7 @@ ALResult Tr2RenderContextAL::DrawIndexedInstanced(
 
 	auto vc = m_primitiveToVertexCount.first * primitiveCount + m_primitiveToVertexCount.second;
 	CCP_STATS_ADD( vertexCount, vc * numInstances );
+	CCP_STATS_INC( sceneDrawcallCount );
 	CountDrawForLogVulkan( vc * numInstances );
 
 	vkCmdDrawIndexed(
@@ -1376,6 +1385,7 @@ ALResult Tr2RenderContextAL::DrawIndexedInstanced(
 	}
 
 	CCP_STATS_ADD( vertexCount, indexCountPerInstance * instanceCount );
+	CCP_STATS_INC( sceneDrawcallCount );
 	CountDrawForLogVulkan( uint64_t( indexCountPerInstance ) * instanceCount );
 
 	vkCmdDrawIndexed(
@@ -1401,6 +1411,7 @@ ALResult Tr2RenderContextAL::DrawInstanced(
 	}
 
 	CCP_STATS_ADD( vertexCount, vertexCountPerInstance * instanceCount );
+	CCP_STATS_INC( sceneDrawcallCount );
 	CountDrawForLogVulkan( uint64_t( vertexCountPerInstance ) * instanceCount );
 
 	vkCmdDraw(
@@ -1426,6 +1437,7 @@ ALResult Tr2RenderContextAL::DrawInstancedIndirect( Tr2BufferAL& params, uint32_
 
 	// drawCount 1, so the stride is never read; passing 0 for it is the documented way of
 	// saying so rather than an oversight.
+	CCP_STATS_INC( sceneDrawcallCount );
 	vkCmdDrawIndirect( m_commandBuffer, params.m_buffer->GetBufferVulkan(), offset, 1, 0 );
 	return S_OK;
 }
@@ -1442,6 +1454,7 @@ ALResult Tr2RenderContextAL::DrawIndexedInstancedIndirect( Tr2BufferAL& params, 
 		return S_OK;
 	}
 
+	CCP_STATS_INC( sceneDrawcallCount );
 	vkCmdDrawIndexedIndirect( m_commandBuffer, params.m_buffer->GetBufferVulkan(), offset, 1, 0 );
 	return S_OK;
 }
@@ -1745,6 +1758,7 @@ ALResult Tr2RenderContextAL::SetPipeline()
 	{
 		return S_OK;
 	}
+	TRINITYAL_ZONE( "SetPipeline" );
 
 	// The attachments are part of the key, not just the pipeline state. A pipeline is
 	// created against specific attachment formats -- VkPipelineRenderingCreateInfo under
@@ -1770,6 +1784,8 @@ ALResult Tr2RenderContextAL::SetPipeline()
 
 ALResult Tr2RenderContextAL::FindOrCreatePipelineVulkan( VkPipeline& pipeline )
 {
+	CCP_STATS_INC( pipelineLookups );
+	Tr2TelemetryZoneAL keyZone( "PipelineKey", __FILE__, __LINE__ );
 	// A stream the vertex layout does not read keeps the stride of whatever draw bound it last,
 	// and CreatePipeline ignores it. Left in the key, it gave one pipeline several keys depending
 	// on the draws before it, so a pipeline created ahead of time was not found by the real draw.
@@ -1795,6 +1811,8 @@ ALResult Tr2RenderContextAL::FindOrCreatePipelineVulkan( VkPipeline& pipeline )
 		pipeline = found->second;
 		return S_OK;
 	}
+	// The key zone ends here: a pipeline creation is a cost of its own, not the lookup's.
+	keyZone.End();
 	FORWARD_HR( CreatePipeline( pipeline ) );
 	m_owner->m_pipelines[hash] = pipeline;
 	m_owner->CountPipelineCreationVulkan( Tr2PrimaryRenderContextAL::PIPELINE_GRAPHICS, m_prepareOnly );
@@ -1950,6 +1968,7 @@ void Tr2RenderContextAL::ResetConstantPoolVulkan()
 
 ALResult Tr2RenderContextAL::AllocateConstantSetVulkan( VkDescriptorSetLayout layout, VkDescriptorSet& set )
 {
+	TRINITYAL_ZONE( "AllocateConstantSet" );
 	set = VK_NULL_HANDLE;
 	ConstantPoolSlotVulkan& slot = m_constantPools[m_owner->GetFrameSlotVulkan() % CONSTANT_POOL_SLOTS_VULKAN];
 	for( ;; )
@@ -1972,6 +1991,10 @@ ALResult Tr2RenderContextAL::AllocateConstantSetVulkan( VkDescriptorSetLayout la
 			&layout
 		};
 		const VkResult allocated = vkAllocateDescriptorSets( m_owner->m_device, &allocateInfo, &set );
+		if( allocated == VK_SUCCESS )
+		{
+			CCP_STATS_INC( descriptorSetsAllocated );
+		}
 		if( ( allocated != VK_ERROR_OUT_OF_POOL_MEMORY && allocated != VK_ERROR_FRAGMENTED_POOL ) || created )
 		{
 			// An empty pool that cannot hold one set never will; no endless chain of them.
@@ -2024,6 +2047,7 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 	{
 		return S_OK;
 	}
+	TRINITYAL_ZONE( "BindConstantBuffers" );
 	const VkDescriptorSetLayout constantLayout = program->m_constantLayout;
 	if( m_boundConstantLayout != constantLayout )
 	{
@@ -2089,6 +2113,7 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 			}
 		}
 
+		TRINITYAL_ZONE( "WriteConstantSet" );
 		std::vector<VkWriteDescriptorSet> writes;
 		std::vector<VkDescriptorBufferInfo> bufferInfos;
 		writes.reserve( m_constantBuffers.size() );

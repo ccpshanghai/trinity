@@ -272,6 +272,7 @@ void Tr2Material::UpdateConstants( Tr2RenderContextEnum::ShaderType shaderType, 
 	{
 		if( input.m_constantBufferDirty || hasReroutables || !input.m_shaderParameters.empty() )
 		{
+			TRINITY_STATS_ZONE( "Tr2Material::UpdateConstants" );
 			uint8_t* const mirror = reinterpret_cast<uint8_t*>( input.m_constantMirror.get() );
 			if( mirror )
 			{
@@ -292,6 +293,7 @@ void Tr2Material::UpdateConstants( Tr2RenderContextEnum::ShaderType shaderType, 
 				void* cbData = nullptr;
 				if( SUCCEEDED( cb.Lock( &cbData, renderContext ) ) && cbData )
 				{
+					CCP_STATS_INC( effectCBLocks );
 					memcpy( cbData, mirror, cb.GetSize() );
 					cb.Unlock( renderContext );
 				}
