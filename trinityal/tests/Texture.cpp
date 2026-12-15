@@ -7,6 +7,7 @@
 #include "../metal/MetalUtils.h"
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 using namespace Tr2RenderContextEnum;
 
@@ -339,5 +340,138 @@ TEST_F( Texture, CompressedCubeTextureDecompressesEachFaceFromItsOwnSource )
 	{
 		EXPECT_EQ( textureData[face].m_sysMem, consumedSources[face] ) << "face " << face;
 	}
+}
+#endif
+
+namespace
+{
+// A BGRA8 texel that encodes its position and a tag, so a read-back names what went wrong.
+uint32_t TaggedTexel( uint32_t x, uint32_t y, uint32_t tag )
+{
+	return 0xff000000u | ( tag << 16 ) | ( y << 8 ) | x;
+}
+
+// Fills `width` x `height` texels at `pitch` bytes per row; the padding past each row holds a
+// value no texel has, so an upload that reads it shows up in the texture.
+std::vector<uint8_t> TaggedRows( uint32_t width, uint32_t height, uint32_t pitch, uint32_t tag )
+{
+	std::vector<uint8_t> rows( size_t( pitch ) * height, 0xcd );
+	for( uint32_t y = 0; y < height; ++y )
+	{
+		for( uint32_t x = 0; x < width; ++x )
+		{
+			const uint32_t texel = TaggedTexel( x, y, tag );
+			memcpy( &rows[size_t( y ) * pitch + x * 4], &texel, 4 );
+		}
+	}
+	return rows;
+}
+
+uint32_t ReadTexel( const void* data, uint32_t pitch, uint32_t x, uint32_t y )
+{
+	uint32_t texel;
+	memcpy( &texel, static_cast<const uint8_t*>( data ) + size_t( y ) * pitch + x * 4, 4 );
+	return texel;
+}
+}
+
+// The texture atlas packs every small UI image into one texture with UpdateSubresource, at an
+// offset and from a source whose pitch is not the region's width. The flags are the atlas's own.
+TEST_F( Texture, UpdateSubresourceWritesTheBoxFromAPitchedSource )
+{
+	ENSURE_GPU_OR_SKIP
+	const uint32_t width = 32;
+	const uint32_t height = 16;
+	Tr2TextureAL tex;
+	ASSERT_HRESULT_SUCCEEDED( tex.Create( Tr2BitmapDimensions( width, height, 2, PIXEL_FORMAT_B8G8R8A8_UNORM ),
+										  Tr2GpuUsage::SHADER_RESOURCE, Tr2CpuUsage::READ | Tr2CpuUsage::WRITE, *renderContext ) );
+
+	const uint32_t backgroundTag = 1;
+	const auto background = TaggedRows( width, height, width * 4 + 12, backgroundTag );
+	ASSERT_HRESULT_SUCCEEDED( tex.UpdateSubresource( Tr2TextureSubresource( 0 ), background.data(), width * 4 + 12, 0, *renderContext ) );
+
+	const uint32_t left = 5, top = 3, boxWidth = 8, boxHeight = 6;
+	const uint32_t boxTag = 2;
+	const auto box = TaggedRows( boxWidth, boxHeight, boxWidth * 4 + 20, boxTag );
+	ASSERT_HRESULT_SUCCEEDED( tex.UpdateSubresource( Tr2TextureSubresource( 0 ).SetRect( left, top, left + boxWidth, top + boxHeight ),
+													 box.data(), boxWidth * 4 + 20, 0, *renderContext ) );
+
+	const uint32_t mipTag = 3;
+	const auto mip = TaggedRows( width / 2, height / 2, width / 2 * 4, mipTag );
+	ASSERT_HRESULT_SUCCEEDED( tex.UpdateSubresource( Tr2TextureSubresource( 1 ), mip.data(), width / 2 * 4, 0, *renderContext ) );
+
+	const void* data = nullptr;
+	uint32_t pitch = 0;
+	ASSERT_HRESULT_SUCCEEDED( tex.MapForReading( Tr2TextureSubresource( 0 ), data, pitch, *renderContext ) );
+	uint32_t wrong = 0;
+	for( uint32_t y = 0; y < height; ++y )
+	{
+		for( uint32_t x = 0; x < width; ++x )
+		{
+			const bool inBox = x >= left && x < left + boxWidth && y >= top && y < top + boxHeight;
+			const uint32_t expected = inBox ? TaggedTexel( x - left, y - top, boxTag ) : TaggedTexel( x, y, backgroundTag );
+			const uint32_t actual = ReadTexel( data, pitch, x, y );
+			if( actual != expected && wrong++ < 4 )
+			{
+				ADD_FAILURE() << "mip 0 texel (" << x << ", " << y << "): " << std::hex << actual << " instead of " << expected;
+			}
+		}
+	}
+	tex.UnmapForReading( *renderContext );
+	EXPECT_EQ( 0u, wrong );
+
+	ASSERT_HRESULT_SUCCEEDED( tex.MapForReading( Tr2TextureSubresource( 1 ), data, pitch, *renderContext ) );
+	wrong = 0;
+	for( uint32_t y = 0; y < height / 2; ++y )
+	{
+		for( uint32_t x = 0; x < width / 2; ++x )
+		{
+			wrong += ReadTexel( data, pitch, x, y ) != TaggedTexel( x, y, mipTag );
+		}
+	}
+	tex.UnmapForReading( *renderContext );
+	EXPECT_EQ( 0u, wrong );
+}
+
+TEST_F( Texture, UpdateSubresourceRefusesARegionOutsideTheMip )
+{
+	ENSURE_GPU_OR_SKIP
+	Tr2TextureAL tex;
+	ASSERT_HRESULT_SUCCEEDED( tex.Create( Tr2BitmapDimensions( 16, 16, 1, PIXEL_FORMAT_B8G8R8A8_UNORM ),
+										  Tr2GpuUsage::SHADER_RESOURCE, Tr2CpuUsage::READ | Tr2CpuUsage::WRITE, *renderContext ) );
+	const auto rows = TaggedRows( 8, 8, 8 * 4, 1 );
+	EXPECT_HRESULT_FAILED( tex.UpdateSubresource( Tr2TextureSubresource( 0 ).SetRect( 12, 12, 20, 20 ), rows.data(), 8 * 4, 0, *renderContext ) );
+}
+
+#if ( TRINITY_PLATFORM == TRINITY_VULKAN )
+// One 4x4 block written into the second block column and row of a BC1 texture, then read back
+// as raw blocks.
+TEST_F( Texture, UpdateSubresourceWritesWholeCompressedBlocks )
+{
+	ENSURE_GPU_OR_SKIP
+	const uint32_t blocks = 4;
+	std::vector<uint64_t> zero( blocks * blocks, 0 );
+	Tr2SubresourceData initial = { zero.data(), blocks * 8, blocks * blocks * 8 };
+	Tr2TextureAL tex;
+	ASSERT_HRESULT_SUCCEEDED( tex.Create( Tr2BitmapDimensions( blocks * 4, blocks * 4, 1, PIXEL_FORMAT_BC1_UNORM ),
+										  Tr2GpuUsage::SHADER_RESOURCE, Tr2CpuUsage::READ | Tr2CpuUsage::WRITE, &initial, *renderContext ) );
+
+	const uint64_t block = 0x0123456789abcdefull;
+	ASSERT_HRESULT_SUCCEEDED( tex.UpdateSubresource( Tr2TextureSubresource( 0 ).SetRect( 4, 4, 8, 8 ), &block, 8, 0, *renderContext ) );
+	EXPECT_HRESULT_FAILED( tex.UpdateSubresource( Tr2TextureSubresource( 0 ).SetRect( 2, 4, 6, 8 ), &block, 8, 0, *renderContext ) );
+
+	const void* data = nullptr;
+	uint32_t pitch = 0;
+	ASSERT_HRESULT_SUCCEEDED( tex.MapForReading( Tr2TextureSubresource( 0 ), data, pitch, *renderContext ) );
+	for( uint32_t y = 0; y < blocks; ++y )
+	{
+		for( uint32_t x = 0; x < blocks; ++x )
+		{
+			uint64_t actual;
+			memcpy( &actual, static_cast<const uint8_t*>( data ) + size_t( y ) * pitch + x * 8, 8 );
+			EXPECT_EQ( x == 1 && y == 1 ? block : 0ull, actual ) << "block (" << x << ", " << y << ")";
+		}
+	}
+	tex.UnmapForReading( *renderContext );
 }
 #endif
