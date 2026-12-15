@@ -87,10 +87,13 @@ namespace TrinityALImpl
 		ALResult MapForWriting( const Tr2TextureSubresource& region, void*& data, uint32_t& pitch, Tr2RenderContextAL& renderContext );
 		void UnmapForWriting( Tr2RenderContextAL& renderContext );
 
-		ALResult UpdateSubresource( const Tr2TextureSubresource& region, const void* source, uint32_t pitch, uint32_t slicePitch, Tr2RenderContextAL& renderContext )
-		{
-			return E_NOTIMPL;
-		}
+		// Records an upload of `source` into one mip of one face or array layer, through a
+		// staging buffer of its own, so it works while a map of the same texture is open.
+		// `pitch` is the byte distance between source rows (block rows for a compressed
+		// format); `slicePitch` the distance between depth slices, read only when the
+		// region is deeper than one slice. A compressed region must start on a block
+		// boundary and end on one or at the mip's edge.
+		ALResult UpdateSubresource( const Tr2TextureSubresource& region, const void* source, uint32_t pitch, uint32_t slicePitch, Tr2RenderContextAL& renderContext );
 		ALResult CopySubresourceRegion( const Tr2TextureSubresource& destSubresource, Tr2TextureAL& source, const Tr2TextureSubresource& sourceSubresource, Tr2RenderContextAL& renderContext );
 		ALResult GenerateMipMaps( Tr2RenderContextAL& renderContext );
 		ALResult Resolve( Tr2TextureAL& destination, Tr2RenderContextAL& renderContext );
@@ -189,6 +192,11 @@ namespace TrinityALImpl
 		uint32_t GetUavIndexInHeap( uint32_t mip ) const;
 
 	private:
+		// Records the copy of a tightly packed, already unmapped staging buffer into `region`,
+		// leaving the image in the layout it had (or TRANSFER_DST if it had none). Takes
+		// ownership of the buffer and its memory and destroys them once the frame retires.
+		void CopyFromStagingVulkan( VkBuffer buffer, VkDeviceMemory memory, const Tr2TextureSubresource& region, Tr2RenderContextAL& renderContext );
+
 		std::vector<VkImage> m_images;
 		std::vector<VkImageView> m_imageViews;
 
