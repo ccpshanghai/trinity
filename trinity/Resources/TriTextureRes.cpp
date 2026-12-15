@@ -44,6 +44,9 @@ IBlueResource* CreateTextureResource( const wchar_t* name )
 }
 
 BLUE_REGISTER_RESOURCE_EXTENSION( L"dds", CreateTextureResource );
+// A .ktx2 path loads as itself: imageio reads KTX2 by extension, and OpenTextureStream
+// substitutes only for a .dds path.
+BLUE_REGISTER_RESOURCE_EXTENSION( L"ktx2", CreateTextureResource );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"png", CreateTextureResource );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"sdd", CreateTextureResource );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"tga", CreateTextureResource );
@@ -180,7 +183,7 @@ unsigned TriTextureRes::ComputeMipSkipCount()
 
 void TriTextureRes::RasterizeProceduralTexture( const wchar_t* data, void ( *Rastrization )( const std::string_view&, ImageIO::HostBitmap& ) )
 {
-	CCP_STATS_ZONE( __FUNCTION__ );
+	TRINITY_STATS_ZONE( __FUNCTION__ );
 
 	m_isGood = false;
 	m_isPrepared = false;
@@ -568,10 +571,92 @@ static bool IsTga( const wchar_t* filename )
 	return false;
 }
 
+namespace
+{
+
+// Desktop only: the mobile builds substitute unconditionally (GetSubstituteKtx2ForDds).
+std::atomic<bool> s_substituteKtx2ForDds( false );
+
+// "….dds" -> "….ktx2", or false when the path is not a .dds at all.
+//
+// Case-insensitive on the extension, because the .red files are EVE's content and the shipped
+// closure is lowercase by convention rather than by rule -- the staging tool had to match
+// case-insensitively for the same reason.
+bool SubstituteKtx2ForDdsInPath( const std::wstring& path, std::wstring& substituted )
+{
+	if( path.size() < 4 )
+	{
+		return false;
+	}
+	const wchar_t* ext = path.c_str() + path.size() - 4;
+	const bool isDds = ext[0] == L'.' && ( ext[1] == L'd' || ext[1] == L'D' ) &&
+		( ext[2] == L'd' || ext[2] == L'D' ) && ( ext[3] == L's' || ext[3] == L'S' );
+	if( !isDds )
+	{
+		return false;
+	}
+	substituted.assign( path, 0, path.size() - 4 );
+	substituted += L".ktx2";
+	return true;
+}
+
+} // namespace
+
+void TriTextureRes::SetSubstituteKtx2ForDds( bool substitute )
+{
+	s_substituteKtx2ForDds = substitute;
+}
+
+bool TriTextureRes::GetSubstituteKtx2ForDds()
+{
+#if TRINITY_TEXTURES_KTX2_ONLY
+	return true;
+#else
+	return s_substituteKtx2ForDds;
+#endif
+}
+
+bool TriTextureRes::OpenTextureStream( const std::wstring& path, IBlueStreamPtr& stream, std::wstring& actualPath )
+{
+	actualPath.clear();
+	stream = nullptr;
+
+	// The query string is the resource's, not the file's: BlueAsyncRes::DoOpenStream opens the
+	// part before the '?', and so does this, for the .dds and for its .ktx2 alike.
+	const auto query = path.find( L'?' );
+	const std::wstring file = query == std::wstring::npos ? path : path.substr( 0, query );
+
+	std::wstring substituted;
+	if( GetSubstituteKtx2ForDds() && SubstituteKtx2ForDdsInPath( file, substituted ) )
+	{
+		// GetStreamFromPathW answering no IS the existence check -- one filesystem hit rather
+		// than a FileExists followed by an open.
+		if( BePaths->GetStreamFromPathW( substituted.c_str(), &stream ) )
+		{
+			actualPath = std::move( substituted );
+			return true;
+		}
+		stream = nullptr;
+#if TRINITY_TEXTURES_KTX2_ONLY
+		CCP_LOGERR( "Texture '%S' not loaded: '%S' is missing. The mobile packages carry textures "
+					"as .ktx2 only and nothing falls back to the .dds.",
+			path.c_str(), substituted.c_str() );
+		return false;
+#endif
+	}
+	return BePaths->GetStreamFromPathW( file.c_str(), &stream );
+}
+
+// Called on background thread
+bool TriTextureRes::DoOpenStream()
+{
+	return OpenTextureStream( m_path, m_dataStream, m_actualPath );
+}
+
 // Called on background thread
 BlueAsyncRes::LoadingResult TriTextureRes::DoLoad()
 {
-	CCP_STATS_ZONE( __FUNCTION__ );
+	TRINITY_STATS_ZONE( __FUNCTION__ );
 
 	BeTimer t;
 
@@ -608,7 +693,9 @@ BlueAsyncRes::LoadingResult TriTextureRes::DoLoad()
 
 	ImageIO::Result result;
 	auto mipSkip = m_requestedLoadMip + ComputeMipSkipCount();
-	ImageIO::LoadParameters params( m_path.c_str(), mipSkip, m_mipLevelMaxCount );
+	// The opened path, not the requested one: imageio dispatches on the extension.
+	const std::wstring& loadedPath = m_actualPath.empty() ? m_path : m_actualPath;
+	ImageIO::LoadParameters params( loadedPath.c_str(), mipSkip, m_mipLevelMaxCount );
 	result = ImageIO::ReadImage( *m_dataStream, params, *m_loadedBitmap, &m_metadata );
 
 	if( !result )
@@ -661,7 +748,7 @@ BlueAsyncRes::LoadingResult TriTextureRes::DoLoad()
 // Called on main thread
 bool TriTextureRes::DoPrepare()
 {
-	CCP_STATS_ZONE( __FUNCTION__ );
+	TRINITY_STATS_ZONE( __FUNCTION__ );
 
 	if( m_lodEnabled )
 	{
@@ -776,7 +863,7 @@ void TriTextureRes::ProcessLodRequest( const Tr2TextureLodUpdateRequest& request
 {
 	if( request.cachedInRam )
 	{
-		CCP_STATS_ZONE( "CreateTexture" );
+		TRINITY_STATS_ZONE( "CreateTexture" );
 
 		USE_MAIN_THREAD_RENDER_CONTEXT();
 

@@ -10,6 +10,21 @@
 #include "Tr2DepthStencil.h"
 #include "Tr2LoadPrepareFence.h"
 
+#if defined( __APPLE__ )
+#include <TargetConditionals.h>
+#endif
+
+// The mobile packages (Android, iOS device and simulator) carry textures as ASTC or uncompressed
+// KTX2 only, never as .dds. On those builds a .dds path always loads its .ktx2 sibling, a missing
+// sibling is an error rather than a reason to open the .dds, and a device that cannot sample
+// ASTC is refused (TriDevice). Desktop builds keep the .dds as the texture and use the .ktx2 only
+// where the backend samples ASTC.
+#if defined( __ANDROID__ ) || ( defined( __APPLE__ ) && TARGET_OS_IPHONE )
+#define TRINITY_TEXTURES_KTX2_ONLY 1
+#else
+#define TRINITY_TEXTURES_KTX2_ONLY 0
+#endif
+
 class Tr2RenderTarget;
 class Tr2ImageHandler;
 class Tr2TextureLodManager;
@@ -201,6 +216,43 @@ protected:
 	virtual LoadingResult DoLoad();
 	virtual bool DoPrepare();
 	virtual void CleanupLoadData();
+
+	// A .dds path opens its .ktx2 sibling instead (spec O3, D7): always on the mobile builds
+	// (TRINITY_TEXTURES_KTX2_ONLY), and on desktop when the backend samples ASTC and the sibling
+	// exists. The .red files name every texture as .dds and are EVE's own committed content, so
+	// the path cannot be rewritten at its source; DDS also cannot carry ASTC, which is why there
+	// is a second container at all.
+	//
+	// The shape is Blue's, not invented here: BlueFileUtil's SubstituteBlackForRedInFilename is
+	// driven by BeResMan->GetSubstituteBlackForRed() and IBluePaths documents FileExists honouring
+	// it. Same layer, same kind of preference, one extension instead of another.
+	virtual bool DoOpenStream();
+
+public:
+	// Desktop: set once, from the render context's capability, when the device comes up -- not
+	// queried per load. DoOpenStream runs on a loader thread and GetCaps() is main-thread-only,
+	// so a live query here would be a thread violation dressed as a capability check. On the
+	// mobile builds the substitution is always on and Set does nothing.
+	static void SetSubstituteKtx2ForDds( bool substitute );
+	static bool GetSubstituteKtx2ForDds();
+
+	// Opens the stream a texture loads from, for every resource that loads a texture through
+	// ImageIO: `path` (without its query string, as BlueAsyncRes::DoOpenStream opens it), or its
+	// .ktx2 sibling when `path` is a .dds and the substitution is on. `actualPath` names the
+	// .ktx2 when that is what was opened and is empty otherwise.
+	//
+	// When the substitution is on and the .ktx2 is missing: the mobile builds log an error naming
+	// the .ktx2 and return false (their packages hold no .dds, and nothing falls back to one);
+	// desktop opens the .dds. Tr2LightProfileRes (the IES lookups, R16F) loads through ImageIO
+	// without being a TriTextureRes, so it calls this rather than repeating the rule.
+	static bool OpenTextureStream( const std::wstring& path, IBlueStreamPtr& stream, std::wstring& actualPath );
+
+private:
+	// The path actually opened. Empty unless the substitution above found a .ktx2, in which case
+	// it is what LoadParameters must carry: imageio picks its handler by extension, so loading a
+	// .ktx2 stream under a .dds name would hand ASTC blocks to the DDS parser. m_path stays the
+	// requested name, which is what the resource is keyed and logged by.
+	std::wstring m_actualPath;
 
 private:
 	// These member variables and functions exist to support async texture saving;

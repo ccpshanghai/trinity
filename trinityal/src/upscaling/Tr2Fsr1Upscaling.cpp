@@ -4,6 +4,9 @@
 
 #include "StdAfx.h"
 #include "include/upscaling/Tr2Fsr1Upscaling.h"
+#if TRINITY_PLATFORM == TRINITY_VULKAN || TRINITY_PLATFORM == TRINITY_METAL
+#include "include/upscaling/Tr2SimpleUpscaling.h"
+#endif
 #include "Tr2TextureAL.h"
 
 #define A_CPU
@@ -16,6 +19,9 @@ const uint8_t SHADER_BYTECODE[] = {
 
 #if TRINITY_PLATFORM == TRINITY_METAL
 #include "include/upscaling/Fsr1Metal.h"
+#elif TRINITY_PLATFORM == TRINITY_VULKAN
+// SPIR-V from shaders/Fsr1Easu.csh (prototype-frame-pacing); same constants and dispatch.
+#include "include/upscaling/Fsr1Vulkan.h"
 #else
 #include "include/upscaling/Fsr1DX.h"
 #endif
@@ -104,8 +110,11 @@ Tr2Fsr1UpscalingContext::Tr2Fsr1UpscalingContext( Tr2UpscalingAL::Setting settin
 		CCP_LOGERR( "Invalid upscaling setting applied: %d. Upscaling amount will be forced to 1.0", int( setting ) );
 	}
 
+	m_upscaling = Tr2UpscalingAL::ApplyRenderScale( m_upscaling );
 	m_renderWidth = Tr2UpscalingAL::ConvertDisplaySizeToRenderSize( m_displayWidth, m_upscaling );
 	m_renderHeight = Tr2UpscalingAL::ConvertDisplaySizeToRenderSize( m_displayHeight, m_upscaling );
+	CCP_LOGNOTICE( "Tr2Upscaling: FSR1 render %ux%u display %ux%u (amount %.3f, scale %.3f)", m_renderWidth, m_renderHeight,
+		m_displayWidth, m_displayHeight, m_upscaling, 1.0f / m_upscaling );
 
 	//Load the upscaling shader program
 	auto signature = Tr2ShaderSignatureAL()
@@ -180,17 +189,14 @@ Tr2UpscalingAL::Result Tr2Fsr1UpscalingContext::Dispatch( Tr2UpscalingAL::Dispat
 
 	GPU_REGION_AL( renderContext, "FSR1 Upscaling" );
 
+#if TRINITY_PLATFORM == TRINITY_VULKAN || TRINITY_PLATFORM == TRINITY_METAL
+	UpscaleGpuTiming timing( m_gpuTimer, m_gpuTimerIssued, renderContext );
+#endif
 	renderContext.SetShaderProgram( m_easuProgram );
 
-	Tr2ResourceSetDescriptionAL desc( m_easuProgram );
-	desc.SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, FSR1::SRV_REGISTER_INDEX, *dispatchParameters.input );
-	desc.SetUav( Tr2RenderContextEnum::COMPUTE_SHADER, FSR1::UAV_REGISTER_INDEX, *dispatchParameters.output );
-	desc.SetSampler( Tr2RenderContextEnum::COMPUTE_SHADER, 0, m_sampler );
-
-	Tr2ResourceSetAL resourceSet;
-	resourceSet.Create( desc, m_easuProgram, m_params.renderContext.GetPrimaryRenderContext() );
-
-	renderContext.SetResourceSet( resourceSet );
+	renderContext.SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, FSR1::SRV_REGISTER_INDEX, *dispatchParameters.input );
+	renderContext.SetUav( Tr2RenderContextEnum::COMPUTE_SHADER, FSR1::UAV_REGISTER_INDEX, *dispatchParameters.output );
+	renderContext.SetSampler( Tr2RenderContextEnum::COMPUTE_SHADER, 0, m_sampler );
 
 	renderContext.SetConstants( m_constantBuffer, Tr2RenderContextEnum::COMPUTE_SHADER, 0 );
 
