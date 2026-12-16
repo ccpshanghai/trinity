@@ -10,6 +10,8 @@
 #include <algorithm>
 #include "../ALLog.h"
 
+CCP_STATS_DECLARE( constantUploads, "Trinity/AL/constantUploads", true, CST_COUNTER_LOW, "Constant buffer locks per frame; each fills a ring slot." );
+
 namespace TrinityALImpl
 {
 
@@ -137,6 +139,7 @@ namespace TrinityALImpl
 			m_slot = next;
 		}
 		m_slotFrame[m_slot] = m_owner->GetRecordingFrameNumber();
+		CCP_STATS_INC( constantUploads );
 		*data = m_range.mapped + GetOffsetVulkan();
 		return S_OK;
 	}

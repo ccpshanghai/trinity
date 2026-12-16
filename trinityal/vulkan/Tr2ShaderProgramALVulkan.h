@@ -71,10 +71,22 @@ namespace TrinityALImpl
 	private:
 		// Set 0 and set 1 layouts from their bindings, and the pipeline layout over them; the
 		// common tail of Create and CreateRtGlobalVulkan.
+		// With `constantPath` DYNAMIC_WHERE_FIT, set 0 is UNIFORM_BUFFER_DYNAMIC when
+		// DynamicConstantsUnfitVulkan finds nothing against it.
+		enum class ConstantPathVulkan
+		{
+			STATIC,
+			DYNAMIC_WHERE_FIT,
+		};
 		ALResult CreateLayoutsVulkan( const std::vector<VkDescriptorSetLayoutBinding>& resourceSetBindings,
-									  const std::vector<VkDescriptorSetLayoutBinding>& constantBindings,
+									  std::vector<VkDescriptorSetLayoutBinding> constantBindings,
 									  const std::map<VkDescriptorType, uint32_t>& poolCounts,
+									  ConstantPathVulkan constantPath,
 									  Tr2PrimaryRenderContextAL& renderContext );
+		// Why set 0 of `constantBindings` cannot be UNIFORM_BUFFER_DYNAMIC on this device, or null
+		// when it can.
+		static const char* DynamicConstantsUnfitVulkan( const std::vector<VkDescriptorSetLayoutBinding>& constantBindings,
+														const Tr2PrimaryRenderContextAL& renderContext );
 
 		VkPipelineLayout m_pipelineLayout;
 
@@ -87,11 +99,16 @@ namespace TrinityALImpl
 		VkDescriptorSetLayout m_resourceLayout;
 		VkDescriptorSetLayout m_constantLayout;
 
-		// The binding numbers m_constantLayout declares. BindConstantBuffers writes one
-		// descriptor per constant buffer the caller has set, and a caller sets whatever it
-		// has -- writing to a binding the layout does not declare is
-		// VUID-VkWriteDescriptorSet-dstBinding-00315, so the writer has to be able to ask.
+		// The binding numbers m_constantLayout declares. A caller sets whatever constant buffers
+		// it has, and writing to a binding the layout does not declare is
+		// VUID-VkWriteDescriptorSet-dstBinding-00315. With static constants BindConstantBuffers
+		// writes only the set buffers whose binding is in here. With m_dynamicConstants it writes
+		// every binding in here and fills an unset one with the placeholder buffer.
 		std::set<uint32_t> m_constantBindings;
+
+		// m_constantLayout declares every binding UNIFORM_BUFFER_DYNAMIC. BindConstantBuffers then
+		// writes every binding and passes each buffer's slot as a dynamic offset.
+		bool m_dynamicConstants = false;
 
 		// Set 0 still has to exist in the pipeline layout when the program has resources but
 		// no constants, so Create makes an empty one to occupy it. It is an ordinary device
