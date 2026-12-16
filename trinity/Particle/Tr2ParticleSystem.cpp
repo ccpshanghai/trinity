@@ -11,6 +11,8 @@
 #include "Tr2VertexDefinitionUtilities.h"
 #include "TriFrustum.h"
 
+#include <atomic>
+
 using namespace Tr2RenderContextEnum;
 
 int Tr2ParticleSystem::s_totalParticleCount = 0;
@@ -23,6 +25,9 @@ TRI_REGISTER_SETTING( "cpuMaxParticleCount", s_maxParticleCount );
 CCP_STATS_DECLARE( statTotalParticleCount, "Trinity/totalParticleCount", false, CST_COUNTER_HIGH, "Tr2ParticleSystem particles allocated (not necessarily drawn/updated)" );
 CCP_STATS_DECLARE( statAliveParticleCount, "Trinity/aliveParticleCount", true, CST_COUNTER_HIGH, "Tr2ParticleSystem particles alive (not necessarily drawn/updated)" );
 CCP_STATS_DECLARE( statUpdatedParticleCount, "Trinity/updatedParticleCount", true, CST_COUNTER_HIGH, "Tr2ParticleSystem particles updated last frame" );
+CCP_STATS_DECLARE( statParticleBudget, "Trinity/particleBudget", false, CST_COUNTER_HIGH, "CPU particle budget (setting cpuMaxParticleCount) that totalParticleCount fills; dynamic systems get no buffers past it" );
+CCP_STATS_DECLARE( statParticleBudgetRefusals, "Trinity/particleBudgetRefusals", false, CST_COUNTER_LOW, "Dynamic particle systems left without buffers because the CPU particle budget was full, since start" );
+CCP_STATS_DECLARE( statUnbufferedInsertsRefused, "Trinity/unbufferedInsertsRefused", false, CST_COUNTER_LOW, "Particles refused because their system's maxParticleCount exceeds its buffers, since start" );
 
 CcpAtomic<uint32_t> s_aliveParticleCount( 0 );
 CcpAtomic<uint32_t> s_updatedParticleCount( 0 );
@@ -39,6 +44,7 @@ Tr2ParticleSystem::Tr2ParticleSystem( IRoot* lockobj ) :
 	m_declarationHash( 0 ),
 	m_indexes( nullptr ),
 	m_maxParticleCount( 0 ),
+	m_bufferedCount( 0 ),
 	m_originalMaxParticles( 0 ),
 	m_aliveCount( 0 ),
 	m_bufferDirty( true ),
@@ -349,7 +355,7 @@ Tr2BufferAL* Tr2ParticleSystem::GetGpuBuffer( unsigned bufferIndex )
 // --------------------------------------------------------------------------------------
 void Tr2ParticleSystem::DestroyBuffers()
 {
-	if( !m_buffers[0] )
+	if( !m_bufferedCount )
 	{
 		return;
 	}
@@ -360,13 +366,10 @@ void Tr2ParticleSystem::DestroyBuffers()
 		m_indexes = nullptr;
 	}
 
-	if( m_buffers[0] )
+	for( unsigned i = 0; i < Tr2ParticleElementData::COUNT; ++i )
 	{
-		for( unsigned i = 0; i < Tr2ParticleElementData::COUNT; ++i )
-		{
-			CCP_ALIGNED_FREE( m_buffers[i] );
-			m_buffers[i] = nullptr;
-		}
+		CCP_ALIGNED_FREE( m_buffers[i] );
+		m_buffers[i] = nullptr;
 	}
 
 	m_vertexBuffer = Tr2BufferAL();
@@ -374,7 +377,10 @@ void Tr2ParticleSystem::DestroyBuffers()
 	m_aliveCount = 0;
 	s_updatedParticleCount = m_aliveCount;
 
-	s_totalParticleCount -= m_maxParticleCount;
+	// What BuildBuffers added, not m_maxParticleCount: a raw write of that member must not move
+	// the budget.
+	s_totalParticleCount -= m_bufferedCount;
+	m_bufferedCount = 0;
 	CCP_STATS_SET( statTotalParticleCount, s_totalParticleCount );
 }
 
@@ -396,12 +402,14 @@ void Tr2ParticleSystem::BuildBuffers()
 
 	int totalParticleCount = s_totalParticleCount + m_maxParticleCount;
 
+	CCP_STATS_SET( statParticleBudget, s_maxParticleCount );
 	// only dynamic system are being capped!
 	if( IsDynamic() )
 	{
 		if( totalParticleCount >= int( s_maxParticleCount ) )
 		{
 			m_maxParticleCount = 0;
+			CCP_STATS_INC( statParticleBudgetRefusals );
 			return;
 		}
 	}
@@ -422,6 +430,7 @@ void Tr2ParticleSystem::BuildBuffers()
 	{
 		CreateVertexBuffer();
 	}
+	m_bufferedCount = m_maxParticleCount;
 	s_totalParticleCount = totalParticleCount;
 	CCP_STATS_SET( statTotalParticleCount, s_totalParticleCount );
 }
@@ -1288,7 +1297,7 @@ unsigned Tr2ParticleSystem::GetElementDeclarationHash() const
 //		to particle buffers.
 // Return Value:
 //   true If particle was inserted
-//   false If the system is full
+//   false If the system is full, or its buffers hold fewer particles than maxParticleCount
 // --------------------------------------------------------------------------------------
 bool Tr2ParticleSystem::InsertParticle( float** particle )
 {
@@ -1299,20 +1308,47 @@ bool Tr2ParticleSystem::InsertParticle( float** particle )
 
 	if( m_aliveCount < m_maxParticleCount )
 	{
-		for( unsigned i = 0; i < Tr2ParticleElementData::COUNT; ++i )
+		if( m_aliveCount >= m_bufferedCount )
 		{
-			particle[i] = m_buffers[i] + m_aliveCount * m_vertexSizes[i];
+			RefuseUnbufferedParticle();
 		}
-		m_aliveCount++;
-		m_peakAliveCount = std::max( m_peakAliveCount, m_aliveCount );
-		m_bufferDirty = true;
-		return true;
+		else
+		{
+			for( unsigned i = 0; i < Tr2ParticleElementData::COUNT; ++i )
+			{
+				particle[i] = m_buffers[i] + m_aliveCount * m_vertexSizes[i];
+			}
+			m_aliveCount++;
+			m_peakAliveCount = std::max( m_peakAliveCount, m_aliveCount );
+			m_bufferDirty = true;
+			return true;
+		}
 	}
 	if( m_insertDeleteMutex )
 	{
 		m_insertDeleteMutex->Release();
 	}
 	return false;
+}
+
+// --------------------------------------------------------------------------------------
+// Description:
+//   Counts a particle InsertParticle refused because the buffers hold fewer particles than
+//   maxParticleCount (none, when the budget refused them). Writing it would go past the
+//   buffers. Logs the first such system of the process only: an emitter retries every frame.
+// --------------------------------------------------------------------------------------
+void Tr2ParticleSystem::RefuseUnbufferedParticle() const
+{
+	CCP_STATS_INC( statUnbufferedInsertsRefused );
+	static std::atomic<bool> s_logged( false );
+	if( !s_logged.exchange( true, std::memory_order_relaxed ) )
+	{
+		CCP_LOGWARN(
+			"Tr2ParticleSystem '%s' has maxParticleCount %u but buffers for %u particles; its particles are refused (logged once)",
+			m_name.c_str(),
+			m_maxParticleCount,
+			m_bufferedCount );
+	}
 }
 
 // --------------------------------------------------------------------------------------
@@ -1360,6 +1396,18 @@ bool Tr2ParticleSystem::IsDynamic() const
 void Tr2ParticleSystem::ClearParticles()
 {
 	m_aliveCount = 0;
+}
+
+void Tr2ParticleSystem::ResetForReuse()
+{
+	if( m_maxParticleCount != m_bufferedCount )
+	{
+		DestroyBuffers();
+		BuildBuffers();
+		// As Initialize does for a fresh copy, so LOD scales from the count the buffers got.
+		m_originalMaxParticles = m_maxParticleCount;
+	}
+	ClearParticles();
 }
 
 // --------------------------------------------------------------------------------------

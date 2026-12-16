@@ -7,6 +7,9 @@
 // reached, into the main thread queue. This way we can track if all the
 // resources that started loading before this fence is put, have finished
 // loading and preparing.
+// A new fence is reached and queues nothing until Put. The statistic
+// Trinity/loadPrepareFenceCallbacksQueued counts the callbacks fences queue,
+// Trinity/loadPrepareFencesReached the times a fence is reached through them.
 class Tr2LoadPrepareFence
 {
 public:
@@ -19,6 +22,7 @@ public:
 	void Cancel();
 
 private:
+	void QueueLoadFinished();
 	static void StaticResourceLoadFinished( void* pContext );
 	static void StaticResourcePrepFinished( void* pContext );
 

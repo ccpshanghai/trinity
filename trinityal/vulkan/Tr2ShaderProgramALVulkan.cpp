@@ -11,6 +11,8 @@
 #include "UtilitiesVulkan.h"
 #include "ALLog.h"
 
+#include <atomic>
+
 
 using namespace Tr2RenderContextEnum;
 
@@ -68,6 +70,37 @@ namespace
 	// sixteen expected numbers that would keep passing while the formula drifted.
 	// That header carries the full rationale (four HLSL classes vs. six descriptor
 	// kinds; why b and u can share block 0; what Tasks 4e and 4f got wrong).
+}
+
+CCP_STATS_DECLARE( constantProgramsDynamic, "Trinity/AL/constantProgramsDynamic", false, CST_COUNTER_LOW, "Shader programs created with set 0 UNIFORM_BUFFER_DYNAMIC." );
+CCP_STATS_DECLARE( constantProgramsStatic, "Trinity/AL/constantProgramsStatic", false, CST_COUNTER_LOW, "Shader programs with constants created with set 0 UNIFORM_BUFFER." );
+
+namespace
+{
+	std::atomic<uint32_t> s_constantProgramsDynamic( 0 );
+	std::atomic<uint32_t> s_constantProgramsStatic( 0 );
+	std::atomic<bool> s_staticReasonLogged( false );
+
+	// Counts a program with constants by its set-0 path. The log names the counts whenever their
+	// sum reaches a power of two, so a device log carries a running tally without a line per
+	// program; the first program kept on UNIFORM_BUFFER while dynamic constants are on is named
+	// with its reason.
+	void CountConstantPathVulkan( bool dynamic, uint32_t bindings, const char* unfit, const Tr2PrimaryRenderContextAL& renderContext )
+	{
+		const uint32_t dynamicCount = dynamic ? ++s_constantProgramsDynamic : s_constantProgramsDynamic.load();
+		const uint32_t staticCount = dynamic ? s_constantProgramsStatic.load() : ++s_constantProgramsStatic;
+		CCP_STATS_SET( constantProgramsDynamic, dynamicCount );
+		CCP_STATS_SET( constantProgramsStatic, staticCount );
+		if( !dynamic && renderContext.DynamicConstantsEnabledVulkan() && !s_staticReasonLogged.exchange( true ) )
+		{
+			CCP_AL_LOGNOTICE( "vulkan: a program with %u constant bindings keeps set 0 UNIFORM_BUFFER: %s", bindings, unfit );
+		}
+		const uint32_t total = dynamicCount + staticCount;
+		if( ( total & ( total - 1 ) ) == 0 )
+		{
+			CCP_AL_LOGNOTICE( "vulkan: set 0 programs: %u UNIFORM_BUFFER_DYNAMIC, %u UNIFORM_BUFFER", dynamicCount, staticCount );
+		}
+	}
 }
 
 namespace TrinityALImpl
@@ -200,7 +233,7 @@ namespace TrinityALImpl
 			}
 		}
 
-		FORWARD_HR( CreateLayoutsVulkan( resourceSetBindings, constantBindings, poolCounts, renderContext ) );
+		FORWARD_HR( CreateLayoutsVulkan( resourceSetBindings, constantBindings, poolCounts, ConstantPathVulkan::DYNAMIC_WHERE_FIT, renderContext ) );
 		m_owner = &renderContext;
 
 		m_registerMap = Tr2RegisterMapAL( shaders, count );
@@ -209,9 +242,52 @@ namespace TrinityALImpl
 	}
 
 
+	const char* Tr2ShaderProgramAL::DynamicConstantsUnfitVulkan( const std::vector<VkDescriptorSetLayoutBinding>& constantBindings,
+																  const Tr2PrimaryRenderContextAL& renderContext )
+	{
+		if( !renderContext.DynamicConstantsEnabledVulkan() )
+		{
+			return "dynamic constants are off";
+		}
+		const VkPhysicalDeviceLimits& limits = renderContext.m_physicalDeviceProperties.limits;
+		std::set<uint32_t> numbers;
+		std::map<VkShaderStageFlags, uint32_t> perStage;
+		for( auto& binding : constantBindings )
+		{
+			// A dynamic offset per array element is legal, but nothing binds a constant-buffer
+			// array element by element, so such a program keeps the path it was written for.
+			if( binding.descriptorCount != 1 )
+			{
+				return "a constant-buffer array";
+			}
+			if( !numbers.insert( binding.binding ).second )
+			{
+				return "a binding number declared twice";
+			}
+			++perStage[binding.stageFlags];
+		}
+		if( constantBindings.size() > renderContext.GetDynamicConstantLimitVulkan() )
+		{
+			return "more bindings than the dynamic limit";
+		}
+		if( constantBindings.size() > limits.maxDescriptorSetUniformBuffers )
+		{
+			return "more bindings than maxDescriptorSetUniformBuffers";
+		}
+		for( auto& stage : perStage )
+		{
+			if( stage.second > limits.maxPerStageDescriptorUniformBuffers )
+			{
+				return "more bindings in one stage than maxPerStageDescriptorUniformBuffers";
+			}
+		}
+		return nullptr;
+	}
+
 	ALResult Tr2ShaderProgramAL::CreateLayoutsVulkan( const std::vector<VkDescriptorSetLayoutBinding>& resourceSetBindings,
-													  const std::vector<VkDescriptorSetLayoutBinding>& constantBindings,
+													  std::vector<VkDescriptorSetLayoutBinding> constantBindings,
 													  const std::map<VkDescriptorType, uint32_t>& poolCounts,
+													  ConstantPathVulkan constantPath,
 													  Tr2PrimaryRenderContextAL& renderContext )
 	{
 		if( !resourceSetBindings.empty() )
@@ -228,9 +304,16 @@ namespace TrinityALImpl
 
 		if( !constantBindings.empty() )
 		{
+			const char* unfit = constantPath == ConstantPathVulkan::STATIC ? "the ray tracing global input" : DynamicConstantsUnfitVulkan( constantBindings, renderContext );
+			m_dynamicConstants = unfit == nullptr;
+			CountConstantPathVulkan( m_dynamicConstants, uint32_t( constantBindings.size() ), unfit, renderContext );
 			for( auto it = begin( constantBindings ); it != end( constantBindings ); ++it )
 			{
 				m_constantBindings.insert( it->binding );
+				if( m_dynamicConstants )
+				{
+					it->descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+				}
 			}
 
 			VkDescriptorSetLayoutCreateInfo layoutInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0 };
@@ -355,7 +438,9 @@ namespace TrinityALImpl
 			}
 		}
 
-		FORWARD_HR( CreateLayoutsVulkan( resourceSetBindings, constantBindings, poolCounts, renderContext ) );
+		// The ray tracing global input is bound with the constants of every ray tracing stage at
+		// once and keeps set 0 UNIFORM_BUFFER.
+		FORWARD_HR( CreateLayoutsVulkan( resourceSetBindings, constantBindings, poolCounts, ConstantPathVulkan::STATIC, renderContext ) );
 
 		m_registerMap = Tr2RegisterMapAL( &bindingStage, &signature, 1 );
 		return S_OK;
@@ -378,6 +463,7 @@ namespace TrinityALImpl
 			m_resourceLayout = VK_NULL_HANDLE;
 			m_constantLayout = VK_NULL_HANDLE;
 			m_constantBindings.clear();
+			m_dynamicConstants = false;
 			m_emptyLayout = VK_NULL_HANDLE;
 			m_pipelineLayout = VK_NULL_HANDLE;
 			m_owner = nullptr;
