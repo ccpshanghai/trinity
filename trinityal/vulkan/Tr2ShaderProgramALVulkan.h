@@ -99,10 +99,11 @@ namespace TrinityALImpl
 		VkDescriptorSetLayout m_resourceLayout;
 		VkDescriptorSetLayout m_constantLayout;
 
-		// The binding numbers m_constantLayout declares. BindConstantBuffers writes one
-		// descriptor per constant buffer the caller has set, and a caller sets whatever it
-		// has -- writing to a binding the layout does not declare is
-		// VUID-VkWriteDescriptorSet-dstBinding-00315, so the writer has to be able to ask.
+		// The binding numbers m_constantLayout declares. A caller sets whatever constant buffers
+		// it has, and writing to a binding the layout does not declare is
+		// VUID-VkWriteDescriptorSet-dstBinding-00315. With static constants BindConstantBuffers
+		// writes only the set buffers whose binding is in here. With m_dynamicConstants it writes
+		// every binding in here and fills an unset one with the placeholder buffer.
 		std::set<uint32_t> m_constantBindings;
 
 		// m_constantLayout declares every binding UNIFORM_BUFFER_DYNAMIC. BindConstantBuffers then
