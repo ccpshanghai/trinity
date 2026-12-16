@@ -238,6 +238,10 @@ TRI_REGISTER_SETTING( "vulkanRenameSlotCap", g_bufferRingSlotCapVulkan );
 TRI_REGISTER_SETTING( "vulkanBufferRingNoOverwrite", g_bufferRingNoOverwriteVulkan );
 // The Vulkan AL's buffer memory switch (Tr2MemoryBlocksVulkan.h), read at every buffer creation.
 TRI_REGISTER_SETTING( "vulkanSubAllocation", g_subAllocationVulkan );
+// The Vulkan AL's draw-path caches (Tr2RenderContextVulkan.h), read at every draw.
+TRI_REGISTER_SETTING( "vulkanBindingCache", g_bindingCacheVulkan );
+// Set 0 as UNIFORM_BUFFER_DYNAMIC (Tr2RenderContextVulkan.h), read once at device creation.
+TRI_REGISTER_SETTING( "vulkanDynamicConstants", g_dynamicConstantsVulkan );
 #endif
 
 // False turns EveSpaceSceneRenderDriver.Prewarm and TriDevice.ReserveBufferRings into no-ops, for A/B runs.

@@ -6,6 +6,8 @@
 
 #include "UtilitiesVulkan.h"
 #include <string>
+#include <string_view>
+#include <functional>
 #include <algorithm>
 #include "ALResult.h"
 #include "Tr2PrimaryRenderContextVulkan.h"
@@ -289,6 +291,21 @@ namespace TrinityALImpl
 			return value && value[0] == '1';
 		}();
 		return enabled;
+	}
+
+	uint32_t BindingStatsWindowVulkan()
+	{
+		static const uint32_t frames = []{
+			const char* value = getenv( "TRINITY_BINDING_STATS" );
+			const long parsed = value ? strtol( value, nullptr, 10 ) : 0;
+			return parsed > 0 ? uint32_t( parsed ) : uint32_t( 0 );
+		}();
+		return frames;
+	}
+
+	uint64_t HashBytesVulkan( const void* data, size_t size )
+	{
+		return uint64_t( std::hash<std::string_view>()( std::string_view( static_cast<const char*>( data ), size ) ) );
 	}
 
 	namespace

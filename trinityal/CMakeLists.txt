@@ -45,6 +45,7 @@ set(PUBLIC_AL_HEADER_FILES
 
 set(_SOURCES
     ALLog.h
+    ALTelemetry.h
     ALResult.cpp
     ALResult.h
     BcDecompress.cpp

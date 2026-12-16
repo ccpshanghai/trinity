@@ -17,6 +17,11 @@
 #include "UtilitiesVulkan.h"
 #include "VkResult.h"
 #include "ALLog.h"
+#include "../ALTelemetry.h"
+
+// Counts commits of set 0 and set 1 that bound a set written earlier in the frame with the same
+// descriptors instead of allocating one (vulkanBindingCache).
+CCP_STATS_DECLARE( descriptorSetsReused, "Trinity/AL/descriptorSetsReused", true, CST_COUNTER_LOW, "Descriptor sets bound again by their contents per frame." );
 
 namespace
 {
@@ -362,6 +367,7 @@ void Tr2ResourceBindings::TransitionImages( VkCommandBuffer commandBuffer )
 // --------------------------------------------------------------------------------------
 ALResult Tr2ResourceBindings::AllocateSet( Tr2PrimaryRenderContextAL& owner, VkDescriptorSetLayout layout, VkDescriptorSet& set ) throw()
 {
+	TRINITYAL_ZONE( "AllocateResourceSet" );
 	// A set that wants more of some type than a whole standard pool holds gets a pool of its
 	// own, sized from the program.
 	Tr2DescriptorPoolGroups::PoolShape single;
@@ -375,7 +381,7 @@ ALResult Tr2ResourceBindings::AllocateSet( Tr2PrimaryRenderContextAL& owner, VkD
 }
 
 // --------------------------------------------------------------------------------------
-ALResult Tr2ResourceBindings::WriteSet( Tr2PrimaryRenderContextAL& owner, VkDescriptorSet set ) throw()
+void Tr2ResourceBindings::ResolveSet( Tr2PrimaryRenderContextAL& owner, VkDescriptorSetLayout layout ) throw()
 {
 	const auto& inputs = m_program->m_registerInput;
 
@@ -386,19 +392,26 @@ ALResult Tr2ResourceBindings::WriteSet( Tr2PrimaryRenderContextAL& owner, VkDesc
 	{
 		descriptorTotal += input.arrayCount ? input.arrayCount : 1;
 	}
-	std::vector<VkWriteDescriptorSet> writes;
+	std::vector<VkWriteDescriptorSet>& writes = m_writes;
+	std::vector<VkDescriptorImageInfo>& imageInfos = m_imageInfos;
+	std::vector<VkDescriptorBufferInfo>& bufferInfos = m_bufferInfos;
+	std::vector<VkBufferView>& texelViews = m_texelViews;
+	std::vector<VkAccelerationStructureKHR>& accelerationStructures = m_accelerationStructures;
+	std::vector<VkWriteDescriptorSetAccelerationStructureKHR>& accelerationStructureWrites = m_accelerationStructureWrites;
+	writes.clear();
+	imageInfos.clear();
+	bufferInfos.clear();
+	texelViews.clear();
+	accelerationStructures.clear();
+	accelerationStructureWrites.clear();
 	writes.reserve( inputs.size() );
-	std::vector<VkDescriptorImageInfo> imageInfos;
 	imageInfos.reserve( descriptorTotal );
-	std::vector<VkDescriptorBufferInfo> bufferInfos;
 	bufferInfos.reserve( descriptorTotal );
-	std::vector<VkBufferView> texelViews;
 	texelViews.reserve( descriptorTotal );
-	std::vector<VkAccelerationStructureKHR> accelerationStructures;
 	accelerationStructures.reserve( descriptorTotal );
-	std::vector<VkWriteDescriptorSetAccelerationStructureKHR> accelerationStructureWrites;
 	accelerationStructureWrites.reserve( inputs.size() );
-
+	m_key.clear();
+	m_key.push_back( uint64_t( layout ) );
 	const bool haveDummySampler = owner.m_dummySampler != VK_NULL_HANDLE;
 
 	for( const auto& input : inputs )
@@ -567,7 +580,8 @@ ALResult Tr2ResourceBindings::WriteSet( Tr2PrimaryRenderContextAL& owner, VkDesc
 		}
 
 		VkWriteDescriptorSet write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-		write.dstSet = set;
+		// Named by WriteSet, once the set is known.
+		write.dstSet = VK_NULL_HANDLE;
 		write.dstBinding = input.binding;
 		write.dstArrayElement = 0;
 		write.descriptorCount = count;
@@ -594,14 +608,53 @@ ALResult Tr2ResourceBindings::WriteSet( Tr2PrimaryRenderContextAL& owner, VkDesc
 			break;
 		}
 		writes.push_back( write );
-		m_stats.descriptorsWritten += count;
-	}
 
-	if( !writes.empty() )
-	{
-		vkUpdateDescriptorSets( owner.m_device, uint32_t( writes.size() ), writes.data(), 0, nullptr );
+		// The key holds what the descriptors name, so two writes of the same handles match.
+		m_key.push_back( uint64_t( write.dstBinding ) | ( uint64_t( write.descriptorType ) << 32 ) );
+		m_key.push_back( count );
+		for( uint32_t k = 0; k < count; ++k )
+		{
+			switch( type )
+			{
+			case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+			case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+				m_key.push_back( uint64_t( texelViews[texelFirst + k] ) );
+				break;
+			case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
+				const VkDescriptorBufferInfo& info = bufferInfos[bufferFirst + k];
+				m_key.push_back( uint64_t( info.buffer ) );
+				m_key.push_back( uint64_t( info.offset ) );
+				m_key.push_back( uint64_t( info.range ) );
+				break;
+			}
+			case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
+				m_key.push_back( uint64_t( accelerationStructures[accelerationStructureFirst + k] ) );
+				break;
+			default: {
+				const VkDescriptorImageInfo& info = imageInfos[imageFirst + k];
+				m_key.push_back( uint64_t( info.sampler ) );
+				m_key.push_back( uint64_t( info.imageView ) );
+				m_key.push_back( uint64_t( info.imageLayout ) );
+				break;
+			}
+			}
+		}
 	}
-	return S_OK;
+}
+
+// --------------------------------------------------------------------------------------
+void Tr2ResourceBindings::WriteSet( Tr2PrimaryRenderContextAL& owner, VkDescriptorSet set ) throw()
+{
+	TRINITYAL_ZONE( "WriteResourceSet" );
+	for( auto& write : m_writes )
+	{
+		write.dstSet = set;
+		m_stats.descriptorsWritten += write.descriptorCount;
+	}
+	if( !m_writes.empty() )
+	{
+		vkUpdateDescriptorSets( owner.m_device, uint32_t( m_writes.size() ), m_writes.data(), 0, nullptr );
+	}
 }
 
 // --------------------------------------------------------------------------------------
@@ -629,16 +682,40 @@ ALResult Tr2ResourceBindings::Commit( Tr2PrimaryRenderContextAL& owner, VkComman
 	}
 	else
 	{
-		const auto start = std::chrono::steady_clock::now();
+		// The clock costs a measurable share of a commit on a phone, so it runs only for the stats.
+		const bool timed = TrinityALImpl::BindingStatsWindowVulkan() != 0;
+		const auto start = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+		ResolveSet( owner, layout );
 		VkDescriptorSet set = VK_NULL_HANDLE;
-		CR_RETURN_HR( AllocateSet( owner, layout, set ) );
-		CR_RETURN_HR( WriteSet( owner, set ) );
+		uint64_t keyHash = 0;
+		if( g_bindingCacheVulkan )
+		{
+			keyHash = TrinityALImpl::HashBytesVulkan( m_key.data(), m_key.size() * sizeof( uint64_t ) );
+			set = m_pools.Find( owner, m_key, keyHash );
+		}
+		if( set != VK_NULL_HANDLE )
+		{
+			++m_stats.setsReused;
+			CCP_STATS_INC( descriptorSetsReused );
+		}
+		else
+		{
+			CR_RETURN_HR( AllocateSet( owner, layout, set ) );
+			WriteSet( owner, set );
+			++m_stats.setsWritten;
+			if( g_bindingCacheVulkan )
+			{
+				m_pools.Remember( m_key, keyHash, set );
+			}
+		}
 		m_set = set;
 		m_setLayout = layout;
 		m_setFrame = frame;
-		++m_stats.setsWritten;
-		m_stats.writeNanoseconds += uint64_t(
-			std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now() - start ).count() );
+		if( timed )
+		{
+			m_stats.writeNanoseconds += uint64_t(
+				std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now() - start ).count() );
+		}
 	}
 
 	// Bound on every commit, reused or not: the bind point may differ (a draw after a

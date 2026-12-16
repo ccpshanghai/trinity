@@ -4,6 +4,8 @@
 
 #include "Tr2EffectDescription.h"
 
+#include <vector>
+
 BLUE_DECLARE( Tr2Shader );
 BLUE_DECLARE_INTERFACE( ITriEffectTextureParameter );
 BLUE_DECLARE_INTERFACE( ITr2EffectValue );
@@ -97,6 +99,9 @@ struct Tr2MaterialStageInput
 	Tr2EffectParamVector m_uavs;
 	Tr2ConstantBufferAL m_constantBuffer;
 	CcpMallocBuffer m_constantMirror;
+	// A copy of what m_constantBuffer's current contents were written from, so an unchanged
+	// mirror can keep them instead of being uploaded again. Empty when they are unknown.
+	std::vector<uint8_t> m_uploadedConstants;
 	bool m_constantBufferDirty;
 	Tr2SharedConstantBuffers::Key m_sharedBufferKey;
 	//Tr2SamplerOverrideDataVector m_samplers;

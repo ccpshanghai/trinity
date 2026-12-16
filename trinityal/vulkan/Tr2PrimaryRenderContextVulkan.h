@@ -16,6 +16,11 @@
 #include "RecordingPointVulkan.h"
 #include "Tr2MemoryBlocksVulkan.h"
 
+#include <functional>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
 // The most slots a constant-buffer or renaming vertex/index-buffer ring grows to; at the cap a
 // busy slot is waited for or spilled (Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan).
 // Default 4096; values below 1 count as 1. Read at every Lock and MapForWriting, so a change
@@ -153,6 +158,30 @@ public:
 	}
 
 	VkBuffer GetZeroBufferVulkan() const;
+
+	// Whether programs created on this device may declare set 0 UNIFORM_BUFFER_DYNAMIC
+	// (g_dynamicConstantsVulkan), fixed when the device is created.
+	bool DynamicConstantsEnabledVulkan() const
+	{
+		return m_dynamicConstantsVulkan;
+	}
+	// The most set-0 bindings a dynamic program may have: the device's
+	// maxDescriptorSetUniformBuffersDynamic, lowered by TRINITY_VULKAN_DYNAMIC_CONSTANTS_LIMIT
+	// when that is set, so that a desktop run can send some programs down the UNIFORM_BUFFER path.
+	uint32_t GetDynamicConstantLimitVulkan() const
+	{
+		return m_dynamicConstantLimitVulkan;
+	}
+	// A zero-filled uniform buffer of GetConstantPlaceholderRangeVulkan() bytes, which a dynamic
+	// set 0 names at every binding the caller has not set. Null when dynamic constants are off.
+	VkBuffer GetConstantPlaceholderVulkan() const
+	{
+		return m_constantPlaceholder;
+	}
+	VkDeviceSize GetConstantPlaceholderRangeVulkan() const
+	{
+		return m_constantPlaceholderRange;
+	}
 
 	// `size` bytes of host-visible, persistently mapped upload memory that stays valid until
 	// this frame's fence has passed -- the source side of every synchronized MapForWriting
@@ -379,7 +408,7 @@ public:
 	// The graphics pipelines the device holds, whoever created them.
 	size_t GetGraphicsPipelineCountVulkan() const
 	{
-		return m_pipelines.size();
+		return m_pipelines.size() + m_pipelinesByKey.size();
 	}
 
 	// The device's minUniformBufferOffsetAlignment, for a constant buffer that hands out
@@ -424,6 +453,8 @@ private:
 	struct FrameData 
 	{
 		VkCommandBuffer commandBuffer;
+		// The pool commandBuffer comes from, the slot's own.
+		VkCommandPool commandPool = VK_NULL_HANDLE;
 		VkSemaphore imageAvailableSemaphore;
 		VkFence fence;
 		std::vector<PendingDestroy> pendingDestroys;
@@ -642,10 +673,17 @@ private:
 	// VK_ERROR_DEVICE_LOST.
 	std::vector<VkSemaphore> m_finishedRenderingSemaphores;
 
-	VkCommandPool m_commandPool;
-
 	VkBuffer m_zeroBuffer;
 	VkDeviceMemory m_zeroBufferMemory;
+	bool m_dynamicConstantsVulkan = false;
+	uint32_t m_dynamicConstantLimitVulkan = 0;
+	VkBuffer m_constantPlaceholder = VK_NULL_HANDLE;
+	VkDeviceMemory m_constantPlaceholderMemory = VK_NULL_HANDLE;
+	VkDeviceSize m_constantPlaceholderRange = 0;
+	// Reads the setting and its overrides, and logs them with the device's uniform buffer limits.
+	void ChooseDynamicConstantsVulkan();
+	// Creates the placeholder buffer when dynamic constants are on; turns them off if it cannot.
+	void CreateConstantPlaceholderVulkan();
 public:
 	VkDevice m_device;
 	VkPhysicalDevice m_physicalDevice;
@@ -785,8 +823,20 @@ public:
 	// size_t, not unsigned: the key is the size_t composite of two GetHash() results
 	// built in Tr2RenderContextVulkan.cpp's SetPipeline, so a 32-bit key truncated it
 	// on both insert and lookup -- a collision between two different pipelines, not
-	// just a warning. Only ever iterated for destruction, never serialized.
+	// just a warning. Only ever iterated for destruction, never serialized. Used with
+	// g_bindingCacheVulkan off; two pipelines whose hashes collide share an entry.
 	std::map<size_t, VkPipeline> m_pipelines;
+
+	// The graphics pipelines found with g_bindingCacheVulkan on, by their full key (the render
+	// context's BuildPipelineKeyVulkan), so a hash collision cannot return another pipeline.
+	struct PipelineKeyHashVulkan
+	{
+		size_t operator()( const std::vector<uint8_t>& key ) const
+		{
+			return std::hash<std::string_view>()( std::string_view( reinterpret_cast<const char*>( key.data() ), key.size() ) );
+		}
+	};
+	std::unordered_map<std::vector<uint8_t>, VkPipeline, PipelineKeyHashVulkan> m_pipelinesByKey;
 };
 
 #endif

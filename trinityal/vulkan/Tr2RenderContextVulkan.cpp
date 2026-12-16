@@ -14,8 +14,10 @@
 #include "Tr2ShaderBindingABIVulkan.h"
 #include "Tr2VideoAdapterInfoALVulkan.h"
 #include "UtilitiesVulkan.h"
+#include <algorithm>
 #include "VkResult.h"
 #include "ALLog.h"
+#include "../ALTelemetry.h"
 #include "../include/Tr2RtTopLevelAccelerationStructureAL.h"
 #include "../include/Tr2RtShaderTableAL.h"
 #include "Tr2RtPipelineStateALVulkan.h"
@@ -29,6 +31,12 @@ bool g_gatherPipelineStatistics = false;
 // so it is the AL's to provide. The draws below feed it: a declared counter nobody adds to
 // reads a confident zero, which is worse than no counter at all.
 CCP_STATS_DECLARE( vertexCount, "Trinity/AL/vertexCount", true, CST_COUNTER_HIGH, "Vertex count in DrawPrimitive calls." );
+// The same name the other backends give their draw counter, so readers that look it up by name
+// (TriStepRenderFps) find it here too. Indirect draws count once per call.
+CCP_STATS_DECLARE( sceneDrawcallCount, "Trinity/AL/sceneDrawcallCount", true, CST_COUNTER_LOW, "Number of DrawPrimitive calls." );
+CCP_STATS_DECLARE( pipelineLookups, "Trinity/AL/pipelineLookups", true, CST_COUNTER_LOW, "Graphics pipeline lookups (pipeline key hashed and searched) per frame." );
+CCP_STATS_DECLARED_ELSEWHERE( descriptorSetsReused );
+CCP_STATS_DECLARE( constantSetsAllocated, "Trinity/AL/constantSetsAllocated", true, CST_COUNTER_LOW, "Descriptor sets 0 (constant buffers) allocated per frame." );
 
 // TRINITY_DRAW_LOG=1: one line per EndScene naming what was submitted since the last one.
 //
@@ -302,6 +310,7 @@ void Tr2RenderContextAL::Destroy() throw( )
 	}
 	m_rtPipelineSource.reset();
 	m_asBatch = AccelerationStructureBatchVulkan();
+	ForgetBoundPipelineVulkan();
 	m_pipelineSource.m_shaderProgram = Tr2ShaderProgramAL();
 	m_drawUPHelper.Destroy();
 
@@ -573,7 +582,8 @@ ALResult Tr2RenderContextAL::SetStreamSource( uint32_t stream, const Tr2BufferAL
 		m_boundStreams[stream] = BoundVertexStream();
 		return S_OK;
 	}
-	m_pipelineSource.m_streams[stream].stride = stride;
+	// The stride is part of the pipeline: a stream bound with another stride needs another one.
+	SetPipelineFieldVulkan( m_pipelineSource.m_streams[stream].stride, stride );
 	// Plus the slot the buffer's contents are in now -- 0 for a buffer that does not rename.
 	deviceOffset += buffer.m_buffer->GetOffsetVulkan();
 	vkCmdBindVertexBuffers( m_commandBuffer, stream, 1, &buffer.m_buffer->m_buffer, &deviceOffset );
@@ -763,14 +773,21 @@ ALResult Tr2RenderContextAL::SetConstants( const Tr2ConstantBufferAL& buffer, Tr
 
 	if( !buffer.IsValid() )
 	{
-		m_constantBuffers.erase( binding );
+		if( m_constantBuffers.erase( binding ) || !g_bindingCacheVulkan )
+		{
+			m_constantsDirty = true;
+		}
+		return S_OK;
 	}
-	else
+	ConstantBinding& bound = m_constantBuffers[binding];
+	if( g_bindingCacheVulkan && bound.buffer == buffer.m_buffer )
 	{
-		ConstantBinding& bound = m_constantBuffers[binding];
-		bound.buffer = buffer.m_buffer;
-		bound.writtenBuffer = VK_NULL_HANDLE;
+		// The same buffer again. BindConstantBuffers compares its slot with the one the set
+		// names, so a Lock since the last draw is still noticed.
+		return S_OK;
 	}
+	bound.buffer = buffer.m_buffer;
+	bound.writtenBuffer = VK_NULL_HANDLE;
 	m_constantsDirty = true;
 	return S_OK;
 }
@@ -836,12 +853,10 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 	switch( state )
 	{
 	case Tr2RenderContextEnum::RS_ZENABLE:
-		m_pipelineSource.m_depthStencilState.depthTestEnable = value != 0;
-		m_dirtyPso = true;
+		SetPipelineFieldVulkan( m_pipelineSource.m_depthStencilState.depthTestEnable, VkBool32( value != 0 ) );
 		return S_OK;
 	case Tr2RenderContextEnum::RS_ZWRITEENABLE:
-		m_pipelineSource.m_depthStencilState.depthWriteEnable = value != 0;
-		m_dirtyPso = true;
+		SetPipelineFieldVulkan( m_pipelineSource.m_depthStencilState.depthWriteEnable, VkBool32( value != 0 ) );
 		return S_OK;
 	case Tr2RenderContextEnum::RS_ZFUNC:
 		// Tr2RenderContextEnum's comparisons are the D3D ones, numbered from 1;
@@ -851,20 +866,17 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 		{
 			return E_INVALIDARG;
 		}
-		m_pipelineSource.m_depthStencilState.depthCompareOp = VkCompareOp( value - 1 );
-		m_dirtyPso = true;
+		SetPipelineFieldVulkan( m_pipelineSource.m_depthStencilState.depthCompareOp, VkCompareOp( value - 1 ) );
 		return S_OK;
 	case Tr2RenderContextEnum::RS_CULLMODE:
-		m_pipelineSource.m_rasterizationState.cullMode =
-			CullOverride() >= 0 ? VkCullModeFlags( CullOverride() ) : VkCullModeFlags( value - 1 );
-		m_dirtyPso = true;
+		SetPipelineFieldVulkan( m_pipelineSource.m_rasterizationState.cullMode,
+			CullOverride() >= 0 ? VkCullModeFlags( CullOverride() ) : VkCullModeFlags( value - 1 ) );
 		return S_OK;
 	case Tr2RenderContextEnum::RS_ALPHABLENDENABLE:
-		m_pipelineSource.m_attachmentBlend[0].blendEnable = value != 0;
-		m_pipelineSource.m_attachmentBlend[1].blendEnable = value != 0;
-		m_pipelineSource.m_attachmentBlend[2].blendEnable = value != 0;
-		m_pipelineSource.m_attachmentBlend[3].blendEnable = value != 0;
-		m_dirtyPso = true;
+		for( uint32_t i = 0; i < RENDER_TARGET_COUNT; ++i )
+		{
+			SetPipelineFieldVulkan( m_pipelineSource.m_attachmentBlend[i].blendEnable, VkBool32( value != 0 ) );
+		}
 		return S_OK;
 
 	// The blend factors and the operation apply to every attachment, which is what
@@ -895,18 +907,17 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 			VkPipelineColorBlendAttachmentState& blend = m_pipelineSource.m_attachmentBlend[i];
 			if( isAlphaState )
 			{
-				( isSource ? blend.srcAlphaBlendFactor : blend.dstAlphaBlendFactor ) = factor;
+				SetPipelineFieldVulkan( isSource ? blend.srcAlphaBlendFactor : blend.dstAlphaBlendFactor, factor );
 			}
 			else
 			{
-				( isSource ? blend.srcColorBlendFactor : blend.dstColorBlendFactor ) = factor;
+				SetPipelineFieldVulkan( isSource ? blend.srcColorBlendFactor : blend.dstColorBlendFactor, factor );
 				if( !m_separateAlphaBlend )
 				{
-					( isSource ? blend.srcAlphaBlendFactor : blend.dstAlphaBlendFactor ) = AlphaFactorFor( factor );
+					SetPipelineFieldVulkan( isSource ? blend.srcAlphaBlendFactor : blend.dstAlphaBlendFactor, AlphaFactorFor( factor ) );
 				}
 			}
 		}
-		m_dirtyPso = true;
 		return S_OK;
 	}
 
@@ -924,18 +935,17 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 			VkPipelineColorBlendAttachmentState& blend = m_pipelineSource.m_attachmentBlend[i];
 			if( isAlphaState )
 			{
-				blend.alphaBlendOp = op;
+				SetPipelineFieldVulkan( blend.alphaBlendOp, op );
 			}
 			else
 			{
-				blend.colorBlendOp = op;
+				SetPipelineFieldVulkan( blend.colorBlendOp, op );
 				if( !m_separateAlphaBlend )
 				{
-					blend.alphaBlendOp = op;
+					SetPipelineFieldVulkan( blend.alphaBlendOp, op );
 				}
 			}
 		}
-		m_dirtyPso = true;
 		return S_OK;
 	}
 
@@ -945,9 +955,8 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 		// reason.
 		for( uint32_t i = 0; i < RENDER_TARGET_COUNT; ++i )
 		{
-			m_pipelineSource.m_attachmentBlend[i].colorWriteMask = value & 0xf;
+			SetPipelineFieldVulkan( m_pipelineSource.m_attachmentBlend[i].colorWriteMask, VkColorComponentFlags( value & 0xf ) );
 		}
-		m_dirtyPso = true;
 		return S_OK;
 	case Tr2RenderContextEnum::RS_SRGBWRITEENABLE:
 		// Honest degradation, not a stub (section 24e): without
@@ -1302,6 +1311,7 @@ ALResult Tr2RenderContextAL::DrawIndexedPrimitive(
 
 	auto vc = m_primitiveToVertexCount.first * primitiveCount + m_primitiveToVertexCount.second;
 	CCP_STATS_ADD( vertexCount, vc );
+	CCP_STATS_INC( sceneDrawcallCount );
 	CountDrawForLogVulkan( vc );
 
 	// startIndex is firstIndex and minimumIndex is vertexOffset. Both were passed as zero here,
@@ -1332,6 +1342,7 @@ ALResult Tr2RenderContextAL::DrawPrimitive( uint32_t startVertex, uint32_t primi
 
 	auto vc = m_primitiveToVertexCount.first * primitiveCount + m_primitiveToVertexCount.second;
 	CCP_STATS_ADD( vertexCount, vc );
+	CCP_STATS_INC( sceneDrawcallCount );
 	CountDrawForLogVulkan( vc );
 
 	// firstVertex, for the same reason as startIndex above; dx12 passes it to DrawInstanced.
@@ -1353,6 +1364,7 @@ ALResult Tr2RenderContextAL::DrawIndexedInstanced(
 
 	auto vc = m_primitiveToVertexCount.first * primitiveCount + m_primitiveToVertexCount.second;
 	CCP_STATS_ADD( vertexCount, vc * numInstances );
+	CCP_STATS_INC( sceneDrawcallCount );
 	CountDrawForLogVulkan( vc * numInstances );
 
 	vkCmdDrawIndexed(
@@ -1379,6 +1391,7 @@ ALResult Tr2RenderContextAL::DrawIndexedInstanced(
 	}
 
 	CCP_STATS_ADD( vertexCount, indexCountPerInstance * instanceCount );
+	CCP_STATS_INC( sceneDrawcallCount );
 	CountDrawForLogVulkan( uint64_t( indexCountPerInstance ) * instanceCount );
 
 	vkCmdDrawIndexed(
@@ -1404,6 +1417,7 @@ ALResult Tr2RenderContextAL::DrawInstanced(
 	}
 
 	CCP_STATS_ADD( vertexCount, vertexCountPerInstance * instanceCount );
+	CCP_STATS_INC( sceneDrawcallCount );
 	CountDrawForLogVulkan( uint64_t( vertexCountPerInstance ) * instanceCount );
 
 	vkCmdDraw(
@@ -1429,6 +1443,7 @@ ALResult Tr2RenderContextAL::DrawInstancedIndirect( Tr2BufferAL& params, uint32_
 
 	// drawCount 1, so the stride is never read; passing 0 for it is the documented way of
 	// saying so rather than an oversight.
+	CCP_STATS_INC( sceneDrawcallCount );
 	vkCmdDrawIndirect( m_commandBuffer, params.m_buffer->GetBufferVulkan(), offset, 1, 0 );
 	return S_OK;
 }
@@ -1445,6 +1460,7 @@ ALResult Tr2RenderContextAL::DrawIndexedInstancedIndirect( Tr2BufferAL& params, 
 		return S_OK;
 	}
 
+	CCP_STATS_INC( sceneDrawcallCount );
 	vkCmdDrawIndexedIndirect( m_commandBuffer, params.m_buffer->GetBufferVulkan(), offset, 1, 0 );
 	return S_OK;
 }
@@ -1872,27 +1888,44 @@ ALResult Tr2RenderContextAL::SetPipeline()
 		EndRenderPassVulkan();
 	}
 
-	// Before the dirty-PSO early return: a buffer can move without anything else changing.
+	// On every draw, whether or not the pipeline is bound again: a buffer can move without
+	// anything else changing.
 	RebindMovedBuffersVulkan();
 
 	if( m_dirtyPass )
 	{
 		SetPass();
 	}
-	if( !m_dirtyPso )
+	// With g_bindingCacheVulkan off the flag is never cleared, so every draw looks its pipeline up.
+	if( m_dirtyPso && g_bindingCacheVulkan )
 	{
-		return S_OK;
+		BuildPipelineKeyVulkan();
+		if( m_pipelineKey == m_boundPipelineKey )
+		{
+			m_dirtyPso = false;
+		}
 	}
+	if( m_dirtyPso )
+	{
+		TRINITYAL_ZONE( "SetPipeline" );
 
-	// The attachments are part of the key, not just the pipeline state. A pipeline is
-	// created against specific attachment formats -- VkPipelineRenderingCreateInfo under
-	// dynamic rendering (VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08911 and
-	// friends) exactly as VkRenderPass compatibility was before -- and PipelineSource does
-	// not describe the attachments at all. Without this, the first pipeline built for a
-	// colour-only pass was handed straight back for a pass that also had depth.
-	VkPipeline pipeline;
-	FORWARD_HR( FindOrCreatePipelineVulkan( pipeline ) );
-	vkCmdBindPipeline( m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
+		// The attachments are part of the key, not just the pipeline state. A pipeline is
+		// created against specific attachment formats -- VkPipelineRenderingCreateInfo under
+		// dynamic rendering (VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08911 and
+		// friends) exactly as VkRenderPass compatibility was before -- and PipelineSource does
+		// not describe the attachments at all. Without this, the first pipeline built for a
+		// colour-only pass was handed straight back for a pass that also had depth.
+		VkPipeline pipeline;
+		FORWARD_HR( FindOrCreatePipelineVulkan( pipeline, g_bindingCacheVulkan ) );
+		vkCmdBindPipeline( m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
+		if( g_bindingCacheVulkan )
+		{
+			m_boundPipelineKey = m_pipelineKey;
+			m_boundPipelineProgram = m_pipelineSource.m_shaderProgram;
+			m_boundPipelineLayout = m_pipelineSource.m_layout;
+			m_dirtyPso = false;
+		}
+	}
 
 	// Descriptor set 1: whatever SetSrv/SetUav/SetSampler put in the current program's slots,
 	// written into a fresh set if anything changed since the last draw. Unbound 2D texture and
@@ -1906,8 +1939,46 @@ ALResult Tr2RenderContextAL::SetPipeline()
 	return S_OK;
 }
 
-ALResult Tr2RenderContextAL::FindOrCreatePipelineVulkan( VkPipeline& pipeline )
+void Tr2RenderContextAL::BuildPipelineKeyVulkan()
 {
+	const uint32_t usedStreams = m_pipelineSource.m_layout.m_layout ? m_pipelineSource.m_layout.m_layout->m_streamCount : 0;
+	const uint32_t srgbMask = SrgbWriteMaskVulkan();
+	m_pipelineKey.resize( sizeof( PipelineSource ) + sizeof( RenderPassSource ) + sizeof( srgbMask ) );
+	uint8_t* key = m_pipelineKey.data();
+	memcpy( key, &m_pipelineSource, sizeof( PipelineSource ) );
+	// A stream the vertex layout does not read is zeroed, for the reason FindOrCreatePipelineVulkan gives.
+	const uint8_t* const sourceBytes = reinterpret_cast<const uint8_t*>( &m_pipelineSource );
+	for( uint32_t i = usedStreams; i < MAX_VERTEX_STREAMS; ++i )
+	{
+		const size_t offset = size_t( reinterpret_cast<const uint8_t*>( &m_pipelineSource.m_streams[i] ) - sourceBytes );
+		memset( key + offset, 0, sizeof( VkVertexInputBindingDescription ) );
+	}
+	memcpy( key + sizeof( PipelineSource ), &m_renderPassSource, sizeof( RenderPassSource ) );
+	memcpy( key + sizeof( PipelineSource ) + sizeof( RenderPassSource ), &srgbMask, sizeof( srgbMask ) );
+}
+
+ALResult Tr2RenderContextAL::FindOrCreatePipelineVulkan( VkPipeline& pipeline, bool keyBuilt )
+{
+	CCP_STATS_INC( pipelineLookups );
+	Tr2TelemetryZoneAL keyZone( "PipelineKey", __FILE__, __LINE__ );
+	if( g_bindingCacheVulkan )
+	{
+		if( !keyBuilt )
+		{
+			BuildPipelineKeyVulkan();
+		}
+		auto found = m_owner->m_pipelinesByKey.find( m_pipelineKey );
+		if( found != m_owner->m_pipelinesByKey.end() )
+		{
+			pipeline = found->second;
+			return S_OK;
+		}
+		keyZone.End();
+		FORWARD_HR( CreatePipeline( pipeline ) );
+		m_owner->m_pipelinesByKey.emplace( m_pipelineKey, pipeline );
+		m_owner->CountPipelineCreationVulkan( Tr2PrimaryRenderContextAL::PIPELINE_GRAPHICS, m_prepareOnly );
+		return S_OK;
+	}
 	// A stream the vertex layout does not read keeps the stride of whatever draw bound it last,
 	// and CreatePipeline ignores it. Left in the key, it gave one pipeline several keys depending
 	// on the draws before it, so a pipeline created ahead of time was not found by the real draw.
@@ -1933,6 +2004,8 @@ ALResult Tr2RenderContextAL::FindOrCreatePipelineVulkan( VkPipeline& pipeline )
 		pipeline = found->second;
 		return S_OK;
 	}
+	// The key zone ends here: a pipeline creation is a cost of its own, not the lookup's.
+	keyZone.End();
 	FORWARD_HR( CreatePipeline( pipeline ) );
 	m_owner->m_pipelines[hash] = pipeline;
 	m_owner->CountPipelineCreationVulkan( Tr2PrimaryRenderContextAL::PIPELINE_GRAPHICS, m_prepareOnly );
@@ -1970,7 +2043,7 @@ void Tr2RenderContextAL::SetPrepareOnlyVulkan( bool prepareOnly )
 	else
 	{
 		m_dirtyPass = true;
-		m_dirtyPso = true;
+		ForgetBoundPipelineVulkan();
 	}
 	m_prepareOnly = prepareOnly;
 }
@@ -2001,7 +2074,7 @@ void Tr2RenderContextAL::AdoptExternalLayoutVulkan( const Tr2TextureAL& texture,
 void Tr2RenderContextAL::InvalidateAfterExternalCommandsVulkan()
 {
 	m_dirtyPass = true;
-	m_dirtyPso = true;
+	ForgetBoundPipelineVulkan();
 }
 
 void Tr2RenderContextAL::EndRenderPassVulkan()
@@ -2023,8 +2096,12 @@ void Tr2RenderContextAL::BeginFrameConstantsVulkan()
 
 const Tr2DescriptorPoolGroups::PoolShape& Tr2RenderContextAL::GetConstantPoolShapeVulkan()
 {
-	static const VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CONSTANT_SETS_PER_POOL * 4 };
-	static const Tr2DescriptorPoolGroups::PoolShape shape = { CONSTANT_SETS_PER_POOL, &size, 1 };
+	// Either descriptor type gets the full budget, because one frame may draw programs of both.
+	static const VkDescriptorPoolSize sizes[] = {
+		{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CONSTANT_SETS_PER_POOL * 4 },
+		{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, CONSTANT_SETS_PER_POOL * 4 },
+	};
+	static const Tr2DescriptorPoolGroups::PoolShape shape = { CONSTANT_SETS_PER_POOL, sizes, uint32_t( sizeof( sizes ) / sizeof( sizes[0] ) ) };
 	return shape;
 }
 
@@ -2037,15 +2114,114 @@ ALResult Tr2RenderContextAL::ReserveConstantPoolsVulkan( uint32_t pools )
 	return m_constantPools.Reserve( *m_owner, GetConstantPoolShapeVulkan(), Tr2PrimaryRenderContextAL::VIRTUAL_FRAMES, pools );
 }
 
+void Tr2RenderContextAL::ResolveConstantSetVulkan( const TrinityALImpl::Tr2ShaderProgramAL& program, VkDescriptorSetLayout layout )
+{
+	// Every write keeps a pointer into the buffer infos, so they are reserved up front: a
+	// reallocation would move them under a live pointer.
+	m_constantWrites.clear();
+	m_constantBufferInfos.clear();
+	m_constantWrites.reserve( m_constantBuffers.size() );
+	m_constantBufferInfos.reserve( m_constantBuffers.size() );
+	m_constantKey.clear();
+	m_constantKey.push_back( uint64_t( layout ) );
+	for( auto it = begin( m_constantBuffers ); it != end( m_constantBuffers ); ++it )
+	{
+		// Only the bindings this program's layout declares. m_constantBuffers holds
+		// whatever the caller has set, which outlives any one shader program, and
+		// writing a descriptor to a binding the layout does not have is
+		// VUID-VkWriteDescriptorSet-dstBinding-00315.
+		if( program.m_constantBindings.find( it->first ) == program.m_constantBindings.end() )
+		{
+			continue;
+		}
+		// The slot the buffer's contents are in NOW, and only as far as they reach: a
+		// range of VK_WHOLE_SIZE from a slot's offset would run into the next slot.
+		ConstantBinding& bound = it->second;
+		bound.writtenBuffer = bound.buffer->GetBufferVulkan();
+		bound.writtenOffset = bound.buffer->GetOffsetVulkan();
+		bound.writtenRange = bound.buffer->GetSize();
+		VkDescriptorBufferInfo bufferInfo = { bound.writtenBuffer, bound.writtenOffset, bound.writtenRange };
+		m_constantBufferInfos.push_back( bufferInfo );
+		VkWriteDescriptorSet write = {
+			VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+			nullptr,
+			VK_NULL_HANDLE, // named once the set is known
+			it->first,
+			0,
+			1,
+			VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+			nullptr,
+			&m_constantBufferInfos.back(),
+			nullptr
+		};
+		m_constantWrites.push_back( write );
+		m_constantKey.push_back( it->first );
+		m_constantKey.push_back( uint64_t( bound.writtenBuffer ) );
+		m_constantKey.push_back( uint64_t( bound.writtenOffset ) );
+		m_constantKey.push_back( uint64_t( bound.writtenRange ) );
+	}
+}
+
+void Tr2RenderContextAL::ResolveDynamicConstantSetVulkan( const TrinityALImpl::Tr2ShaderProgramAL& program, VkDescriptorSetLayout layout )
+{
+	// Reserved up front for the same reason as in ResolveConstantSetVulkan.
+	m_constantWrites.clear();
+	m_constantBufferInfos.clear();
+	m_constantWrites.reserve( program.m_constantBindings.size() );
+	m_constantBufferInfos.reserve( program.m_constantBindings.size() );
+	m_constantKey.clear();
+	m_constantKey.push_back( uint64_t( layout ) );
+	// A dynamic binding needs its offset at every bind whether or not a shader reads it, so the
+	// set leaves none undefined. The placeholder stands in for a buffer the caller has not set.
+	VkDescriptorBufferInfo placeholder = { m_owner->GetConstantPlaceholderVulkan(), 0, m_owner->GetConstantPlaceholderRangeVulkan() };
+	for( uint32_t number : program.m_constantBindings )
+	{
+		VkDescriptorBufferInfo bufferInfo = placeholder;
+		auto found = m_constantBuffers.find( number );
+		if( found != m_constantBuffers.end() )
+		{
+			// The whole of one slot from offset 0; the slot itself is the dynamic offset.
+			ConstantBinding& bound = found->second;
+			bound.writtenBuffer = bound.buffer->GetBufferVulkan();
+			bound.writtenOffset = 0;
+			bound.writtenRange = bound.buffer->GetSize();
+			bufferInfo = { bound.writtenBuffer, 0, bound.writtenRange };
+		}
+		m_constantBufferInfos.push_back( bufferInfo );
+		VkWriteDescriptorSet write = {
+			VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+			nullptr,
+			VK_NULL_HANDLE, // named once the set is known
+			number,
+			0,
+			1,
+			VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+			nullptr,
+			&m_constantBufferInfos.back(),
+			nullptr
+		};
+		m_constantWrites.push_back( write );
+		m_constantKey.push_back( uint64_t( bufferInfo.buffer ) );
+		m_constantKey.push_back( uint64_t( bufferInfo.range ) );
+	}
+}
+
 ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint, const TrinityALImpl::Tr2ShaderProgramAL* program )
 {
 	if( !program || !program->m_constantLayout || m_constantBuffers.empty() )
 	{
 		return S_OK;
 	}
-	if( m_boundConstantLayout != program->m_constantLayout )
+	TRINITYAL_ZONE( "BindConstantBuffers" );
+	const VkDescriptorSetLayout constantLayout = program->m_constantLayout;
+	const bool dynamic = program->m_dynamicConstants;
+	// A dynamic set is looked up by its buffers whatever g_bindingCacheVulkan says: finding it
+	// again is the point of declaring it dynamic.
+	const bool cacheSets = g_bindingCacheVulkan || dynamic;
+	if( m_boundConstantLayout != constantLayout )
 	{
-		m_boundConstantLayout = program->m_constantLayout;
+		// A set is only legal with its own layout; the pools serve any constant layout.
+		m_boundConstantLayout = constantLayout;
 		m_constantSet = VK_NULL_HANDLE;
 	}
 	if( m_constantSet && m_constantSetFrame != m_owner->GetRecordingFrameNumber() )
@@ -2061,7 +2237,8 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 	// A buffer that was locked since the set was written has moved to another slot, and the
 	// set still names the old one. That is the per-object case exactly: Lock, write,
 	// SetConstants, draw -- SetConstants marks dirty too, but a caller that locks without
-	// rebinding is caught here as well.
+	// rebinding is caught here as well. A dynamic set names no slot, so only a buffer that
+	// grew its ring into a new VkBuffer outdates it.
 	if( !m_constantsDirty )
 	{
 		for( auto it = begin( m_constantBuffers ); it != end( m_constantBuffers ); ++it )
@@ -2071,7 +2248,7 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 				continue;
 			}
 			if( it->second.writtenBuffer != it->second.buffer->GetBufferVulkan()
-				|| it->second.writtenOffset != it->second.buffer->GetOffsetVulkan() )
+				|| ( !dynamic && it->second.writtenOffset != it->second.buffer->GetOffsetVulkan() ) )
 			{
 				m_constantsDirty = true;
 				break;
@@ -2081,77 +2258,96 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 
 	if( m_constantsDirty )
 	{
-		// A fresh set rather than a rewrite of the bound one. vkUpdateDescriptorSets on a
-		// set that a command buffer has already bound invalidates that command buffer --
-		// "destroyed or updated without UPDATE_AFTER_BIND" -- and every command recorded
-		// afterwards is rejected. Nothing reached this before, because it needs two draws
-		// with different constants in one frame, which needed depth states to get to.
-		// The pools grow by another CONSTANT_SETS_PER_POOL whenever the frame's group runs
-		// out, so this fails only when creating a pool or allocating from a fresh one does.
-		VkDescriptorSet fresh = VK_NULL_HANDLE;
-		const HRESULT allocated = m_constantPools.Allocate( *m_owner, program->m_constantLayout, GetConstantPoolShapeVulkan(), nullptr, fresh );
-		if( SUCCEEDED( allocated ) )
+		if( dynamic )
 		{
-			m_constantSet = fresh;
-			m_constantSetFrame = m_owner->GetRecordingFrameNumber();
-		}
-		else if( m_constantSet )
-		{
-			// Then the bound set is rewritten, as it always was before. Better a validation
-			// error than a dropped draw -- and better still a line that says why, once.
-			static bool logged = false;
-			if( !logged )
-			{
-				logged = true;
-				CCP_AL_LOGERR( "constant descriptor set allocation failed (0x%08x); rewriting a bound set, and draws after it may read the wrong constants", unsigned( allocated ) );
-			}
+			ResolveDynamicConstantSetVulkan( *program, constantLayout );
 		}
 		else
 		{
-			return allocated;
+			ResolveConstantSetVulkan( *program, constantLayout );
 		}
-
-		std::vector<VkWriteDescriptorSet> writes;
-		std::vector<VkDescriptorBufferInfo> bufferInfos;
-		writes.reserve( m_constantBuffers.size() );
-		bufferInfos.reserve( m_constantBuffers.size() );
-		for( auto it = begin( m_constantBuffers ); it != end( m_constantBuffers ); ++it )
+		uint64_t keyHash = 0;
+		VkDescriptorSet cached = VK_NULL_HANDLE;
+		if( cacheSets )
 		{
-			// Only the bindings this program's layout declares. m_constantBuffers holds
-			// whatever the caller has set, which outlives any one shader program, and
-			// writing a descriptor to a binding the layout does not have is
-			// VUID-VkWriteDescriptorSet-dstBinding-00315.
-			if( program->m_constantBindings.find( it->first ) == program->m_constantBindings.end() )
-			{
-				continue;
-			}
-			// The slot the buffer's contents are in NOW, and only as far as they reach: a
-			// range of VK_WHOLE_SIZE from a slot's offset would run into the next slot.
-			ConstantBinding& bound = it->second;
-			bound.writtenBuffer = bound.buffer->GetBufferVulkan();
-			bound.writtenOffset = bound.buffer->GetOffsetVulkan();
-			bound.writtenRange = bound.buffer->GetSize();
-			VkDescriptorBufferInfo bufferInfo = { bound.writtenBuffer, bound.writtenOffset, bound.writtenRange };
-			bufferInfos.push_back( bufferInfo );
-			VkWriteDescriptorSet write = {
-				VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-				nullptr,
-				m_constantSet,
-				it->first,
-				0,
-				1,
-				VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-				nullptr,
-				&bufferInfos.back(),
-				nullptr
-			};
-			writes.push_back( write );
+			keyHash = TrinityALImpl::HashBytesVulkan( m_constantKey.data(), m_constantKey.size() * sizeof( uint64_t ) );
+			cached = m_constantPools.Find( *m_owner, m_constantKey, keyHash );
 		}
-		vkUpdateDescriptorSets( m_owner->m_device, uint32_t( writes.size() ), writes.data(), 0, nullptr );
+		if( cached != VK_NULL_HANDLE )
+		{
+			// Written earlier in this frame with the same buffers and slots; never written again.
+			CCP_STATS_INC( descriptorSetsReused );
+			m_constantSet = cached;
+			m_constantSetFrame = m_owner->GetRecordingFrameNumber();
+		}
+		else
+		{
+			// A fresh set rather than a rewrite of the bound one. vkUpdateDescriptorSets on a
+			// set that a command buffer has already bound invalidates that command buffer --
+			// "destroyed or updated without UPDATE_AFTER_BIND" -- and every command recorded
+			// afterwards is rejected. Nothing reached this before, because it needs two draws
+			// with different constants in one frame, which needed depth states to get to.
+			// The pools grow by another CONSTANT_SETS_PER_POOL whenever the frame's group runs
+			// out, so this fails only when creating a pool or allocating from a fresh one does.
+			VkDescriptorSet fresh = VK_NULL_HANDLE;
+			HRESULT allocated;
+			{
+				TRINITYAL_ZONE( "AllocateConstantSet" );
+				allocated = m_constantPools.Allocate( *m_owner, constantLayout, GetConstantPoolShapeVulkan(), nullptr, fresh );
+			}
+			if( SUCCEEDED( allocated ) )
+			{
+				CCP_STATS_INC( constantSetsAllocated );
+				m_constantSet = fresh;
+				m_constantSetFrame = m_owner->GetRecordingFrameNumber();
+			}
+			else if( m_constantSet )
+			{
+				// Then the bound set is rewritten, as it always was before. Better a validation
+				// error than a dropped draw -- and better still a line that says why, once.
+				static bool logged = false;
+				if( !logged )
+				{
+					logged = true;
+					CCP_AL_LOGERR( "constant descriptor set allocation failed (0x%08x); rewriting a bound set, and draws after it may read the wrong constants", unsigned( allocated ) );
+				}
+				// The rewritten set may be a cached one, whose key no longer says what it holds.
+				m_constantPools.ForgetCached();
+			}
+			else
+			{
+				return allocated;
+			}
+
+			TRINITYAL_ZONE( "WriteConstantSet" );
+			for( auto& write : m_constantWrites )
+			{
+				write.dstSet = m_constantSet;
+			}
+			vkUpdateDescriptorSets( m_owner->m_device, uint32_t( m_constantWrites.size() ), m_constantWrites.data(), 0, nullptr );
+
+			// A rewritten bound set is not cached: an earlier draw's binding of it does not hold
+			// what the key says.
+			if( cacheSets && SUCCEEDED( allocated ) )
+			{
+				m_constantPools.Remember( m_constantKey, keyHash, m_constantSet );
+			}
+		}
 
 		m_constantsDirty = false;
 	}
 
+	m_constantDynamicOffsets.clear();
+	if( dynamic )
+	{
+		// Every set buffer's writtenBuffer is its current VkBuffer here, so its current slot is
+		// an offset into the buffer the set names.
+		for( uint32_t number : program->m_constantBindings )
+		{
+			auto found = m_constantBuffers.find( number );
+			m_constantDynamicOffsets.push_back( found == m_constantBuffers.end() ? 0u : uint32_t( found->second.buffer->GetOffsetVulkan() ) );
+		}
+	}
 	vkCmdBindDescriptorSets(
 		m_commandBuffer,
 		bindPoint,
@@ -2159,8 +2355,8 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 		0,
 		1,
 		&m_constantSet,
-		0,
-		nullptr );
+		uint32_t( m_constantDynamicOffsets.size() ),
+		m_constantDynamicOffsets.empty() ? nullptr : m_constantDynamicOffsets.data() );
 	return S_OK;
 }
 
@@ -2647,7 +2843,7 @@ uint64_t Tr2RenderContextAL::GetNativeCommandBuffer()
 	// SetPipeline, which acts on both. Ordered after SetPass on purpose: setting them
 	// first would make the call above re-open a scope that is already open, for nothing.
 	m_dirtyPass = true;
-	m_dirtyPso = true;
+	ForgetBoundPipelineVulkan();
 
 	return static_cast<uint64_t>( reinterpret_cast<uintptr_t>( m_commandBuffer ) );
 }
