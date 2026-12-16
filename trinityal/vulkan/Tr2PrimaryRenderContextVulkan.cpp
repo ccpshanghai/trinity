@@ -47,6 +47,7 @@ extern size_t g_pipelineCacheBytesLoaded;
 uint32_t g_bufferRingSlotCapVulkan = 4096;
 bool g_bufferRingNoOverwriteVulkan = true;
 bool g_bindingCacheVulkan = true;
+bool g_dynamicConstantsVulkan = true;
 
 namespace
 {
@@ -1156,6 +1157,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	m_physicalDevice = physicalDevice.device;
 	m_physicalDeviceProperties = physicalDevice.properties;
 	m_enabledFeatures = enabledFeatures;
+	ChooseDynamicConstantsVulkan();
 	m_vkCmdBeginRendering = beginRendering;
 	m_vkCmdEndRendering = endRendering;
 	m_vkCmdPipelineBarrier2 = pipelineBarrier2;
@@ -1285,6 +1287,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 
 	{
 		TrinityALImpl::CreateBuffer( m_zeroBuffer, m_zeroBufferMemory, 4, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, *this );
+		CreateConstantPlaceholderVulkan();
 
 		// See the members' comment. Opaque black, matching what D3D9 samples from an
 		// unassigned stage.
@@ -1387,6 +1390,14 @@ void Tr2PrimaryRenderContextAL::Destroy()
 		m_zeroBuffer = VK_NULL_HANDLE;
 		vkFreeMemory( m_device, m_zeroBufferMemory, nullptr );
 		m_zeroBufferMemory = VK_NULL_HANDLE;
+	}
+	if( m_constantPlaceholder )
+	{
+		vkDestroyBuffer( m_device, m_constantPlaceholder, nullptr );
+		m_constantPlaceholder = VK_NULL_HANDLE;
+		vkFreeMemory( m_device, m_constantPlaceholderMemory, nullptr );
+		m_constantPlaceholderMemory = VK_NULL_HANDLE;
+		m_constantPlaceholderRange = 0;
 	}
 	DestroyUploadVulkan();
 	DestroyRtScratchVulkan();
@@ -2482,6 +2493,62 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 VkBuffer Tr2PrimaryRenderContextAL::GetZeroBufferVulkan() const
 {
 	return m_zeroBuffer;
+}
+
+void Tr2PrimaryRenderContextAL::ChooseDynamicConstantsVulkan()
+{
+	const VkPhysicalDeviceLimits& limits = m_physicalDeviceProperties.limits;
+	m_dynamicConstantsVulkan = g_dynamicConstantsVulkan;
+	const char* forced = getenv( "TRINITY_VULKAN_DYNAMIC_CONSTANTS" );
+	if( forced && ( strcmp( forced, "0" ) == 0 || strcmp( forced, "1" ) == 0 ) )
+	{
+		m_dynamicConstantsVulkan = forced[0] == '1';
+	}
+	m_dynamicConstantLimitVulkan = limits.maxDescriptorSetUniformBuffersDynamic;
+	const char* limit = getenv( "TRINITY_VULKAN_DYNAMIC_CONSTANTS_LIMIT" );
+	if( limit && *limit )
+	{
+		m_dynamicConstantLimitVulkan = std::min( m_dynamicConstantLimitVulkan, uint32_t( strtoul( limit, nullptr, 10 ) ) );
+	}
+	CCP_AL_LOGNOTICE( "vulkan: set 0 %s (setting vulkanDynamicConstants %s%s); limits: maxDescriptorSetUniformBuffersDynamic %u, "
+					  "maxPerStageDescriptorUniformBuffers %u, maxDescriptorSetUniformBuffers %u, maxUniformBufferRange %u, "
+					  "minUniformBufferOffsetAlignment %llu; dynamic programs take at most %u bindings",
+					  m_dynamicConstantsVulkan ? "UNIFORM_BUFFER_DYNAMIC where a program fits" : "UNIFORM_BUFFER",
+					  g_dynamicConstantsVulkan ? "on" : "off",
+					  forced && *forced ? ", overridden by TRINITY_VULKAN_DYNAMIC_CONSTANTS" : "",
+					  limits.maxDescriptorSetUniformBuffersDynamic, limits.maxPerStageDescriptorUniformBuffers,
+					  limits.maxDescriptorSetUniformBuffers, limits.maxUniformBufferRange,
+					  (unsigned long long)limits.minUniformBufferOffsetAlignment, m_dynamicConstantLimitVulkan );
+}
+
+void Tr2PrimaryRenderContextAL::CreateConstantPlaceholderVulkan()
+{
+	if( !m_dynamicConstantsVulkan )
+	{
+		return;
+	}
+	// As large as any uniform block a shader may declare, so a shader that reads an unset binding
+	// stays inside the descriptor's range and reads zeros.
+	const VkDeviceSize range = std::min<VkDeviceSize>( m_physicalDeviceProperties.limits.maxUniformBufferRange, 65536 );
+	ALResult hr = TrinityALImpl::CreateBuffer( m_constantPlaceholder, m_constantPlaceholderMemory, size_t( range ), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+		VkMemoryPropertyFlagBits( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ), *this );
+	void* mapped = nullptr;
+	if( SUCCEEDED( hr ) && vkMapMemory( m_device, m_constantPlaceholderMemory, 0, VK_WHOLE_SIZE, 0, &mapped ) == VK_SUCCESS )
+	{
+		memset( mapped, 0, size_t( range ) );
+		vkUnmapMemory( m_device, m_constantPlaceholderMemory );
+		m_constantPlaceholderRange = range;
+		return;
+	}
+	CCP_AL_LOGERR( "vulkan: the constant placeholder buffer could not be created; set 0 stays UNIFORM_BUFFER" );
+	if( m_constantPlaceholder )
+	{
+		vkDestroyBuffer( m_device, m_constantPlaceholder, nullptr );
+		vkFreeMemory( m_device, m_constantPlaceholderMemory, nullptr );
+	}
+	m_constantPlaceholder = VK_NULL_HANDLE;
+	m_constantPlaceholderMemory = VK_NULL_HANDLE;
+	m_dynamicConstantsVulkan = false;
 }
 
 bool Tr2CapsAL::SupportsStorageImage( Tr2RenderContextEnum::PixelFormat format ) const

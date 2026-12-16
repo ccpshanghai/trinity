@@ -152,6 +152,30 @@ public:
 
 	VkBuffer GetZeroBufferVulkan() const;
 
+	// Whether programs created on this device may declare set 0 UNIFORM_BUFFER_DYNAMIC
+	// (g_dynamicConstantsVulkan), fixed when the device is created.
+	bool DynamicConstantsEnabledVulkan() const
+	{
+		return m_dynamicConstantsVulkan;
+	}
+	// The most set-0 bindings a dynamic program may have: the device's
+	// maxDescriptorSetUniformBuffersDynamic, lowered by TRINITY_VULKAN_DYNAMIC_CONSTANTS_LIMIT
+	// when that is set, so that a desktop run can send some programs down the UNIFORM_BUFFER path.
+	uint32_t GetDynamicConstantLimitVulkan() const
+	{
+		return m_dynamicConstantLimitVulkan;
+	}
+	// A zero-filled uniform buffer of GetConstantPlaceholderRangeVulkan() bytes, which a dynamic
+	// set 0 names at every binding the caller has not set. Null when dynamic constants are off.
+	VkBuffer GetConstantPlaceholderVulkan() const
+	{
+		return m_constantPlaceholder;
+	}
+	VkDeviceSize GetConstantPlaceholderRangeVulkan() const
+	{
+		return m_constantPlaceholderRange;
+	}
+
 	// `size` bytes of host-visible, persistently mapped upload memory that stays valid until
 	// this frame's fence has passed -- the source side of every synchronized MapForWriting
 	// and UpdateBuffer (Tr2BufferALVulkan.cpp). One bump allocator per frame slot, reset when
@@ -596,6 +620,15 @@ private:
 
 	VkBuffer m_zeroBuffer;
 	VkDeviceMemory m_zeroBufferMemory;
+	bool m_dynamicConstantsVulkan = false;
+	uint32_t m_dynamicConstantLimitVulkan = 0;
+	VkBuffer m_constantPlaceholder = VK_NULL_HANDLE;
+	VkDeviceMemory m_constantPlaceholderMemory = VK_NULL_HANDLE;
+	VkDeviceSize m_constantPlaceholderRange = 0;
+	// Reads the setting and its overrides, and logs them with the device's uniform buffer limits.
+	void ChooseDynamicConstantsVulkan();
+	// Creates the placeholder buffer when dynamic constants are on; turns them off if it cannot.
+	void CreateConstantPlaceholderVulkan();
 public:
 	VkDevice m_device;
 	VkPhysicalDevice m_physicalDevice;

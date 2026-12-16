@@ -37,6 +37,7 @@ CCP_STATS_DECLARE( sceneDrawcallCount, "Trinity/AL/sceneDrawcallCount", true, CS
 CCP_STATS_DECLARE( pipelineLookups, "Trinity/AL/pipelineLookups", true, CST_COUNTER_LOW, "Graphics pipeline lookups (pipeline key hashed and searched) per frame." );
 CCP_STATS_DECLARED_ELSEWHERE( descriptorSetsAllocated );
 CCP_STATS_DECLARED_ELSEWHERE( descriptorSetsReused );
+CCP_STATS_DECLARE( constantSetsAllocated, "Trinity/AL/constantSetsAllocated", true, CST_COUNTER_LOW, "Descriptor sets 0 (constant buffers) allocated per frame." );
 
 // TRINITY_DRAW_LOG=1: one line per EndScene naming what was submitted since the last one.
 //
@@ -2051,6 +2052,7 @@ ALResult Tr2RenderContextAL::AllocateConstantSetVulkan( VkDescriptorSetLayout la
 		if( allocated == VK_SUCCESS )
 		{
 			CCP_STATS_INC( descriptorSetsAllocated );
+			CCP_STATS_INC( constantSetsAllocated );
 		}
 		if( ( allocated != VK_ERROR_OUT_OF_POOL_MEMORY && allocated != VK_ERROR_FRAGMENTED_POOL ) || created )
 		{
@@ -2066,15 +2068,19 @@ ALResult Tr2RenderContextAL::AllocateConstantSetVulkan( VkDescriptorSetLayout la
 ALResult Tr2RenderContextAL::AddConstantPoolVulkan( ConstantPoolSlotVulkan& slot )
 {
 	// One set per SetConstants that actually changes something, so maxSets is a
-	// frame's budget rather than 1; a frame that needs more gets another pool.
-	VkDescriptorPoolSize poolSize = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CONSTANT_SETS_PER_FRAME * 4 };
+	// frame's budget rather than 1; a frame that needs more gets another pool. Either
+	// descriptor type gets the full budget, because one frame may draw programs of both.
+	const VkDescriptorPoolSize poolSizes[] = {
+		{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, CONSTANT_SETS_PER_FRAME * 4 },
+		{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, CONSTANT_SETS_PER_FRAME * 4 },
+	};
 	VkDescriptorPoolCreateInfo poolInfo = {
 		VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
 		nullptr,
 		0,
 		CONSTANT_SETS_PER_FRAME,
-		1,
-		&poolSize
+		uint32_t( sizeof( poolSizes ) / sizeof( poolSizes[0] ) ),
+		poolSizes
 	};
 	VkDescriptorPool pool = VK_NULL_HANDLE;
 	CR_RETURN_HR( Vk2Al( vkCreateDescriptorPool( m_owner->m_device, &poolInfo, nullptr, &pool ) ) );
@@ -2146,6 +2152,50 @@ void Tr2RenderContextAL::ResolveConstantSetVulkan( const TrinityALImpl::Tr2Shade
 	}
 }
 
+void Tr2RenderContextAL::ResolveDynamicConstantSetVulkan( const TrinityALImpl::Tr2ShaderProgramAL& program, VkDescriptorSetLayout layout )
+{
+	// Reserved up front for the same reason as in ResolveConstantSetVulkan.
+	m_constantWrites.clear();
+	m_constantBufferInfos.clear();
+	m_constantWrites.reserve( program.m_constantBindings.size() );
+	m_constantBufferInfos.reserve( program.m_constantBindings.size() );
+	m_constantKey.clear();
+	m_constantKey.push_back( uint64_t( layout ) );
+	// A dynamic binding needs its offset at every bind whether or not a shader reads it, so the
+	// set leaves none undefined. The placeholder stands in for a buffer the caller has not set.
+	VkDescriptorBufferInfo placeholder = { m_owner->GetConstantPlaceholderVulkan(), 0, m_owner->GetConstantPlaceholderRangeVulkan() };
+	for( uint32_t number : program.m_constantBindings )
+	{
+		VkDescriptorBufferInfo bufferInfo = placeholder;
+		auto found = m_constantBuffers.find( number );
+		if( found != m_constantBuffers.end() )
+		{
+			// The whole of one slot from offset 0; the slot itself is the dynamic offset.
+			ConstantBinding& bound = found->second;
+			bound.writtenBuffer = bound.buffer->GetBufferVulkan();
+			bound.writtenOffset = 0;
+			bound.writtenRange = bound.buffer->GetSize();
+			bufferInfo = { bound.writtenBuffer, 0, bound.writtenRange };
+		}
+		m_constantBufferInfos.push_back( bufferInfo );
+		VkWriteDescriptorSet write = {
+			VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+			nullptr,
+			VK_NULL_HANDLE, // named once the set is known
+			number,
+			0,
+			1,
+			VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+			nullptr,
+			&m_constantBufferInfos.back(),
+			nullptr
+		};
+		m_constantWrites.push_back( write );
+		m_constantKey.push_back( uint64_t( bufferInfo.buffer ) );
+		m_constantKey.push_back( uint64_t( bufferInfo.range ) );
+	}
+}
+
 VkDescriptorSet Tr2RenderContextAL::FindCachedConstantSetVulkan( uint64_t keyHash ) const
 {
 	const ConstantPoolSlotVulkan& slot = m_constantPools[m_owner->GetFrameSlotVulkan() % CONSTANT_POOL_SLOTS_VULKAN];
@@ -2166,6 +2216,10 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 	}
 	TRINITYAL_ZONE( "BindConstantBuffers" );
 	const VkDescriptorSetLayout constantLayout = program->m_constantLayout;
+	const bool dynamic = program->m_dynamicConstants;
+	// A dynamic set is looked up by its buffers whatever g_bindingCacheVulkan says: finding it
+	// again is the point of declaring it dynamic.
+	const bool cacheSets = g_bindingCacheVulkan || dynamic;
 	if( m_boundConstantLayout != constantLayout )
 	{
 		// A set is only legal with its own layout; the pools serve any constant layout.
@@ -2173,15 +2227,15 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 		m_constantSet = VK_NULL_HANDLE;
 	}
 
-	// With g_bindingCacheVulkan off a set allocated just now is bound nowhere yet, so it is
-	// written as it is; only a set some command already bound is replaced below. Allocating a
-	// second one here as well used to spend two sets of the frame's pools on every program or
-	// layout switch. With it on, the set is allocated below, and only when no set of the frame
-	// already holds these constants.
+	// Without the set cache a set allocated just now is bound nowhere yet, so it is written as
+	// it is; only a set some command already bound is replaced below. Allocating a second one
+	// here as well would spend two sets of the frame's pools on every program or layout switch.
+	// With the cache, the set is allocated below, and only when no set of the frame already
+	// holds these constants.
 	bool unbound = false;
 	if( !m_constantSet )
 	{
-		if( !g_bindingCacheVulkan )
+		if( !cacheSets )
 		{
 			CR_RETURN_HR( AllocateConstantSetVulkan( constantLayout, m_constantSet ) );
 			unbound = true;
@@ -2192,7 +2246,8 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 	// A buffer that was locked since the set was written has moved to another slot, and the
 	// set still names the old one. That is the per-object case exactly: Lock, write,
 	// SetConstants, draw -- SetConstants marks dirty too, but a caller that locks without
-	// rebinding is caught here as well.
+	// rebinding is caught here as well. A dynamic set names no slot, so only a buffer that
+	// grew its ring into a new VkBuffer outdates it.
 	if( !m_constantsDirty )
 	{
 		for( auto it = begin( m_constantBuffers ); it != end( m_constantBuffers ); ++it )
@@ -2202,7 +2257,7 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 				continue;
 			}
 			if( it->second.writtenBuffer != it->second.buffer->GetBufferVulkan()
-				|| it->second.writtenOffset != it->second.buffer->GetOffsetVulkan() )
+				|| ( !dynamic && it->second.writtenOffset != it->second.buffer->GetOffsetVulkan() ) )
 			{
 				m_constantsDirty = true;
 				break;
@@ -2212,10 +2267,17 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 
 	if( m_constantsDirty )
 	{
-		ResolveConstantSetVulkan( *program, constantLayout );
+		if( dynamic )
+		{
+			ResolveDynamicConstantSetVulkan( *program, constantLayout );
+		}
+		else
+		{
+			ResolveConstantSetVulkan( *program, constantLayout );
+		}
 		uint64_t keyHash = 0;
 		VkDescriptorSet cached = VK_NULL_HANDLE;
-		if( g_bindingCacheVulkan )
+		if( cacheSets )
 		{
 			keyHash = TrinityALImpl::HashBytesVulkan( m_constantKey.data(), m_constantKey.size() * sizeof( uint64_t ) );
 			cached = FindCachedConstantSetVulkan( keyHash );
@@ -2269,7 +2331,7 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 
 			// A rewritten bound set is not cached: an earlier draw's binding of it does not hold
 			// what the key says.
-			if( g_bindingCacheVulkan && allocated )
+			if( cacheSets && allocated )
 			{
 				ConstantPoolSlotVulkan& slot = m_constantPools[m_owner->GetFrameSlotVulkan() % CONSTANT_POOL_SLOTS_VULKAN];
 				CachedConstantSetVulkan entry;
@@ -2285,6 +2347,17 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 		m_constantsDirty = false;
 	}
 
+	m_constantDynamicOffsets.clear();
+	if( dynamic )
+	{
+		// Every set buffer's writtenBuffer is its current VkBuffer here, so its current slot is
+		// an offset into the buffer the set names.
+		for( uint32_t number : program->m_constantBindings )
+		{
+			auto found = m_constantBuffers.find( number );
+			m_constantDynamicOffsets.push_back( found == m_constantBuffers.end() ? 0u : uint32_t( found->second.buffer->GetOffsetVulkan() ) );
+		}
+	}
 	vkCmdBindDescriptorSets(
 		m_commandBuffer,
 		bindPoint,
@@ -2292,8 +2365,8 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 		0,
 		1,
 		&m_constantSet,
-		0,
-		nullptr );
+		uint32_t( m_constantDynamicOffsets.size() ),
+		m_constantDynamicOffsets.empty() ? nullptr : m_constantDynamicOffsets.data() );
 	return S_OK;
 }
 

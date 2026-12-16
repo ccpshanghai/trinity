@@ -32,6 +32,14 @@
 // trinity exposes it as the setting vulkanBindingCache.
 extern bool g_bindingCacheVulkan;
 
+// True (default): descriptor set 0, the constant buffers, is declared UNIFORM_BUFFER_DYNAMIC for
+// every program that can take it (Tr2ShaderProgramAL::Create), so one set per program layout and
+// buffers serves every slot of those buffers, and a Lock moves only the dynamic offset. False keeps
+// set 0 UNIFORM_BUFFER for every program. Read once, when the device is created: a program's layouts
+// are fixed when it is created. TRINITY_VULKAN_DYNAMIC_CONSTANTS=0 or 1 overrides it for the device
+// being created. trinity exposes it as the setting vulkanDynamicConstants.
+extern bool g_dynamicConstantsVulkan;
+
 class Tr2ConstantBufferAL;
 class Tr2VertexLayoutAL;
 struct ITr2RenderContextEvents;
@@ -627,7 +635,8 @@ private:
 	{
 		std::vector<VkDescriptorPool> pools;
 		size_t current = 0; // the pool new sets come from; earlier ones are full
-		// The sets written from these pools since their reset, by contents (g_bindingCacheVulkan).
+		// The sets written from these pools since their reset, by contents (g_bindingCacheVulkan,
+		// and always for a dynamic set 0).
 		std::unordered_map<uint64_t, CachedConstantSetVulkan> sets;
 		std::vector<uint64_t> keys;
 	};
@@ -653,6 +662,14 @@ private:
 	// Fills the scratch writes and the key above for `program`'s constant bindings, for a set
 	// not named yet, and records each binding's slot as written.
 	void ResolveConstantSetVulkan( const TrinityALImpl::Tr2ShaderProgramAL& program, VkDescriptorSetLayout layout );
+	// The same for a program whose set 0 is UNIFORM_BUFFER_DYNAMIC: every binding its layout
+	// declares is written, a buffer from offset 0 over one slot's range, and a binding the caller
+	// has not set gets the device's constant placeholder. The key is the layout, then per binding
+	// its buffer and range; the slots are the dynamic offsets, which the key leaves out.
+	void ResolveDynamicConstantSetVulkan( const TrinityALImpl::Tr2ShaderProgramAL& program, VkDescriptorSetLayout layout );
+	// The dynamic offsets of `program`'s bindings in binding-number order, the order
+	// vkCmdBindDescriptorSets takes them in: each set buffer's current slot, 0 for the placeholder.
+	std::vector<uint32_t> m_constantDynamicOffsets;
 	// A set of the recording slot written with the constants in m_constantKey, or VK_NULL_HANDLE.
 	VkDescriptorSet FindCachedConstantSetVulkan( uint64_t keyHash ) const;
 
