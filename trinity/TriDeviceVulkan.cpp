@@ -15,6 +15,7 @@ using namespace Tr2RenderContextEnum;
 CCP_STATS_DECLARED_ELSEWHERE( presentTime );
 
 extern bool g_upscalingRequestChecks;
+extern bool g_upscalerSwitchResetVulkan;
 
 
 // This is the frame pump, and despite living in a per-platform translation unit there is
@@ -48,11 +49,11 @@ void TriDevice::HandleRenderTick( Be::Time realTime, Be::Time simTime )
 	if( m_upscalingChanged )
 	{
 		const UpscalingState applied = GetAppliedUpscaling();
-		// The frame being recorded may still bind the old technique's images and the
-		// render targets the reset destroys, inside an open render pass. Ending that
-		// command buffer after the reset is VUID-vkEndCommandBuffer-commandBuffer-00059 and
-		// crashes some drivers in Present. Submitting and waiting for it first leaves the
-		// reset nothing in use, and Present ends the empty buffer the flush re-began.
+		// The frame being recorded may still bind the old technique's images, inside an open
+		// render pass, and the build destroys them. Ending that command buffer afterwards is
+		// VUID-vkEndCommandBuffer-commandBuffer-00059 and crashes some drivers in Present.
+		// Submitting and waiting for it first leaves the build nothing in use; the frame goes on
+		// in the buffer the flush re-began.
 		if( renderContext.IsRecordingFrameVulkan() )
 		{
 			CR_RETURN( renderContext.FlushAndSyncVulkan() );
@@ -63,11 +64,24 @@ void TriDevice::HandleRenderTick( Be::Time realTime, Be::Time simTime )
 		if( g_upscalingRequestChecks && GetAppliedUpscaling() == applied )
 		{
 			CCP_LOGNOTICE( "Upscaler unchanged (%s); no device reset", Tr2UpscalingAL::GetTechniqueName( applied.technique ) );
+		}
+		else if( g_upscalingRequestChecks && !g_upscalerSwitchResetVulkan )
+		{
+			// No device reset: the technique is the render context's, and nothing else the reset
+			// rebuilds depends on it. Render drivers find their contexts gone and create new ones
+			// at the new render size this frame (EveSpaceSceneRenderDriver::SetupUpscaling), and
+			// the output size is the same. The reset rebuilt the swap chain for nothing: the frame
+			// being recorded was dropped, the new swap chain presented an empty image first (a black
+			// frame on the S24, then one without the scene) and Android's swap chain setup probed
+			// formats gralloc refuses (format 59, R10G10B10A10).
+			CCP_LOGNOTICE( "Upscaler changed to %s; no device reset", Tr2UpscalingAL::GetTechniqueName( GetAppliedUpscaling().technique ) );
+		}
+		else
+		{
+			CCP_LOGNOTICE( "Resetting device - Upscaler changed" );
+			ResetDevice();
 			return;
 		}
-		CCP_LOGNOTICE( "Resetting device - Upscaler changed" );
-		ResetDevice();
-		return;
 	}
 
 	if( mDeviceLost )

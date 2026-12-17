@@ -198,6 +198,14 @@ TRI_REGISTER_SETTING( "framePacingUpscaleGpuSerial", g_upscaleGpuSerial );
 bool g_upscalingRequestChecks = true;
 TRI_REGISTER_SETTING( "upscalingRequestChecks", g_upscalingRequestChecks );
 
+#if TRINITY_PLATFORM == TRINITY_VULKAN
+// True resets the Vulkan device after an upscaler switch, as dx12 and Metal do, for A/B runs. The
+// default switches the technique in place (TriDeviceVulkan.cpp), without the reset's swap chain
+// rebuild and empty frame.
+bool g_upscalerSwitchResetVulkan = false;
+TRI_REGISTER_SETTING( "vulkanUpscalerSwitchReset", g_upscalerSwitchResetVulkan );
+#endif
+
 extern uint32_t g_streamlineAppID;
 TRI_REGISTER_SETTING( "streamlineAppID", g_streamlineAppID );
 
