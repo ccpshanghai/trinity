@@ -124,3 +124,34 @@ TEST_F( SamplerState, SamplerStateHasMemoryClass )
 	auto memoryClass = ss.GetMemoryClass();
 	EXPECT_TRUE( memoryClass == AL_MEMORY_VIDEO || memoryClass == AL_MEMORY_MANAGED );
 }
+
+// A device reset destroys the video class (TriDevice::ReleaseDeviceResources with
+// TRISTORAGE_VIDEOMEMORY) and keeps the device. An effect description creates its samplers once,
+// when it loads, so a sampler the reset destroyed stayed destroyed and every draw bound the
+// fallback sampler instead (Vulkan: nearest and repeat) until the process restarted.
+TEST_F( SamplerState, SamplerStateSurvivesDeviceReset )
+{
+	ENSURE_GPU_OR_SKIP
+	Tr2SamplerStateAL ss;
+	float borderColor[] = { 0.f, 0.f, 0.f, 0.f };
+	Tr2SamplerDescription desc(
+		TF_LINEAR,
+		TF_LINEAR,
+		TF_NONE,
+		false,
+		TA_CLAMP,
+		TA_CLAMP,
+		TA_CLAMP,
+		0.f,
+		0,
+		CMP_NEVER,
+		borderColor,
+		0.f,
+		FLT_MAX );
+	ASSERT_HRESULT_SUCCEEDED( ss.Create( desc, *renderContext ) );
+	ASSERT_TRUE( ss.IsValid() );
+
+	EXPECT_EQ( AL_MEMORY_MANAGED, ss.GetMemoryClass() );
+	DestroyDeviceResources( AL_MEMORY_VIDEO );
+	EXPECT_TRUE( ss.IsValid() );
+}

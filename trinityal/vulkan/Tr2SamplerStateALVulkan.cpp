@@ -80,9 +80,16 @@ namespace TrinityALImpl
 		return m_sampler != VK_NULL_HANDLE;
 	}
 
+	// Managed, as on dx11, dx12 and Metal: a device reset rebuilds the swap chain and keeps the
+	// VkDevice, so a sampler stays valid across it. The video class let the reset's
+	// DestroyDeviceResources destroy every sampler, and nothing creates them again: an effect
+	// description creates its samplers once, when it loads. After a reset (an upscaler switch,
+	// a shader model change) every draw bound the context's dummy sampler instead, nearest and
+	// repeat, until the process restarted: a Clamp lookup wrapped, so the warp flare's radial
+	// gradient lit its quad's corners.
 	Tr2ALMemoryType Tr2SamplerStateAL::GetMemoryClass() const
 	{
-		return AL_MEMORY_VIDEO;
+		return AL_MEMORY_MANAGED;
 	}
 
 	void Tr2SamplerStateAL::Describe( Tr2DeviceResourceDescriptionAL& description ) const
