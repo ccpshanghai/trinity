@@ -182,7 +182,8 @@ public:
 	void SetCommandQueue( id<MTLCommandQueue> commandQueue );
 
 	void CommitCommandBuffer( MetalCBCommitFlags flags );
-	bool BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMetalLayer* layer, uint64_t* renderedFrameNumber );
+	// Ends the frame: its work is always committed, also when there is no drawable to present it to.
+	void BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMetalLayer* layer, uint64_t* renderedFrameNumber );
 	void BeginFrame();
 	void EndFrame();
 	void EndCurrentRenderPass();
@@ -424,6 +425,9 @@ private:
 	void ResetClearState();
 	void InitRenderPassDescriptor();
 	void CreateCommandBuffer();
+	// Commits the frame's command buffer; its completion counts the frame as rendered and
+	// signals m_frameSemaphore. Once per wait on that semaphore.
+	void CommitFrame( uint64_t* renderedFrameNumber );
 	void FlushOutstandingOperations();
 	void SetCurrentEncoder( MetalEncoderType encoderType, NSString* encoderLabel = nil );
 	void SetupVertexDescriptors();

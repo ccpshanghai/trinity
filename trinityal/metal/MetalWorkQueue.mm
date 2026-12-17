@@ -568,7 +568,31 @@ void MetalWorkQueue::SetupPresentBlitResources()
 	m_numCommands = 0;
 }
 
-bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMetalLayer* layer, uint64_t* renderedFrameNumber )
+void MetalWorkQueue::CommitFrame( uint64_t* renderedFrameNumber )
+{
+	CCP_ASSERT( m_isPrimary );
+
+	__block dispatch_semaphore_t frameSemaphore = m_frameSemaphore;
+	[m_commandBuffer addCompletedHandler:^( id<MTLCommandBuffer> commandBuffer ) {
+		if( @available( macOS 10.15, * ) )
+		{
+			auto duration = commandBuffer.GPUEndTime - commandBuffer.GPUStartTime;
+			s_gpuFrameTime += duration;
+#if CCP_STATS_ENABLED
+			g_ccpStatistics_gpuFrameTime.Set( s_gpuFrameTime );
+#endif
+			// prototype-frame-pacing: the frame's GPU time (seconds) for the workload record.
+			Tr2FramePacingAL::g_gpuFrameMs = float( s_gpuFrameTime * 1000.0 );
+			++Tr2FramePacingAL::g_gpuFrameSerial;
+			s_gpuFrameTime = 0;
+		}
+		++*renderedFrameNumber;
+		dispatch_semaphore_signal( frameSemaphore );
+	}];
+	CommitCommandBuffer( MTLCBCOMMIT_NOFLAGS );
+}
+
+void MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMetalLayer* layer, uint64_t* renderedFrameNumber )
 {
 	CCP_ASSERT( m_isPrimary );
 
@@ -582,7 +606,7 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 	layer.pixelFormat = srcTexture.pixelFormat;
 	id<CAMetalDrawable> drawable = [layer nextDrawable];
 
-	CCP_ASSERT( layer != nil && drawable != nil );
+	CCP_ASSERT( layer != nil );
 
 	if( layer == nil || drawable == nil )
 	{
@@ -596,7 +620,12 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 			CCP_AL_LOGERR( "Next drawable is not available - present failed." );
 		}
 
-		return false;
+		// Only the present is lost (nextDrawable returns nil when it times out or the layer has
+		// no usable size). The frame is still committed: its completed handler is what signals
+		// m_frameSemaphore, and the caller starts the next frame either way.
+		FlushOutstandingOperations();
+		CommitFrame( renderedFrameNumber );
+		return;
 	}
 
 	FlushOutstandingOperations();
@@ -608,7 +637,8 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 	id<MTLRenderCommandEncoder> renderEncoder = GetRenderEncoder( @"Present Blit" );
 
 	// Check if we need to create a new pipeline
-	if( m_presentBlitPipelineDesciptor.colorAttachments[0].pixelFormat != drawable.texture.pixelFormat )
+	if( !m_presentBlitPipeline ||
+		m_presentBlitPipelineDesciptor.colorAttachments[0].pixelFormat != drawable.texture.pixelFormat )
 	{
 #if !__has_feature( objc_arc )
 		if( m_presentBlitPipeline )
@@ -628,7 +658,9 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 #if !__has_feature( objc_arc )
 			[error release];
 #endif
-			return false;
+			ReleaseEncoder( true );
+			CommitFrame( renderedFrameNumber );
+			return;
 		}
 	}
 
@@ -665,23 +697,6 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 	CommitCommandBuffer( MTLCBCOMMIT_WAITUNTILCOMPLETE );
 	++*renderedFrameNumber;
 #else
-	__block dispatch_semaphore_t frameSemaphore = m_frameSemaphore;
-	[m_commandBuffer addCompletedHandler:^( id<MTLCommandBuffer> commandBuffer ) {
-		if( @available( macOS 10.15, * ) )
-		{
-			auto duration = commandBuffer.GPUEndTime - commandBuffer.GPUStartTime;
-			s_gpuFrameTime += duration;
-#if CCP_STATS_ENABLED
-			g_ccpStatistics_gpuFrameTime.Set( s_gpuFrameTime );
-#endif
-			// prototype-frame-pacing: the frame's GPU time (seconds) for the workload record.
-			Tr2FramePacingAL::g_gpuFrameMs = float( s_gpuFrameTime * 1000.0 );
-			++Tr2FramePacingAL::g_gpuFrameSerial;
-			s_gpuFrameTime = 0;
-		}
-		++*renderedFrameNumber;
-		dispatch_semaphore_signal( frameSemaphore );
-	}];
 	// prototype-frame-pacing: with a cap, the drawable reaches the screen no sooner than the
 	// cap's interval after the previous one (framePacingIntervalNs), so a 30 fps cap on a
 	// 60 or 120 Hz display holds each frame for an even number of refreshes rather than
@@ -706,11 +721,10 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 #else
 	[m_commandBuffer presentDrawable:drawable];
 #endif
-	CommitCommandBuffer( MTLCBCOMMIT_NOFLAGS );
+	CommitFrame( renderedFrameNumber );
 #endif
 
 	m_currentRenderPassDescriptor = m_drawRenderPassDescriptor;
-	return true;
 }
 
 void MetalWorkQueue::EndEncoder()
