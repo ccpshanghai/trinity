@@ -479,26 +479,26 @@ uint64_t MetalContext::GetRenderedFrameNumber() const
 
 void MetalContext::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMetalLayer* layer )
 {
-	if( m_primaryWorkQueue.BlitToDrawableAndPresent( srcTexture, layer, &m_renderedFrameNumber ) )
-	{
-		CCP_STATS_SET( constantDataSize, GetConstantBufferAllocator().GetTotalUploadedSize() );
-		++m_recordingFrameNumber;
-		for( auto& alloc : m_cbAllocator )
-		{
-			alloc.Reset();
-		}
-		for( auto buffer : m_destroyedConstantBuffers )
-		{
-			CCPAlignedFree( buffer );
-		}
-		m_destroyedConstantBuffers.clear();
-		if( m_resourceHeap )
-		{
-			m_resourceHeap.SetFrameIndices( m_recordingFrameNumber, m_renderedFrameNumber );
-		}
+	m_primaryWorkQueue.BlitToDrawableAndPresent( srcTexture, layer, &m_renderedFrameNumber );
 
-		FlushPendingRelease( m_renderedFrameNumber );
+	CCP_STATS_SET( constantDataSize, GetConstantBufferAllocator().GetTotalUploadedSize() );
+	++m_recordingFrameNumber;
+	for( auto& alloc : m_cbAllocator )
+	{
+		alloc.Reset();
 	}
+	for( auto buffer : m_destroyedConstantBuffers )
+	{
+		CCPAlignedFree( buffer );
+	}
+	m_destroyedConstantBuffers.clear();
+	if( m_resourceHeap )
+	{
+		m_resourceHeap.SetFrameIndices( m_recordingFrameNumber, m_renderedFrameNumber );
+	}
+
+	FlushPendingRelease( m_renderedFrameNumber );
+
 	if( !m_gpuTimerRateMeasured )
 	{
 		if( @available( macOS 10.15, * ) )
