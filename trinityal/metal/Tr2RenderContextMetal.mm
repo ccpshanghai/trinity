@@ -1588,8 +1588,9 @@ std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>>
 			continue;
 		}
 
-		auto tech = TrinityALImpl::CreateUpscalingTechnique(
-			*this, technique, Tr2UpscalingAL::Setting::NATIVE, false, adapter );
+		// A probe: CreateUpscalingTechnique returns nothing for a technique this device cannot run.
+		std::unique_ptr<Tr2UpscalingTechniqueAL> tech( TrinityALImpl::CreateUpscalingTechnique(
+			*this, technique, Tr2UpscalingAL::Setting::NATIVE, false, adapter ) );
 		if( tech )
 		{
 			uint32_t allSettings = 0;
@@ -1600,12 +1601,6 @@ std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>>
 			}
 
 			supportedTechniques.push_back( { technique, allSettings, tech->SupportsFrameGeneration() } );
-			tech = nullptr;
-		}
-
-		if( tech )
-		{
-			tech = nullptr;
 		}
 	}
 	return supportedTechniques;

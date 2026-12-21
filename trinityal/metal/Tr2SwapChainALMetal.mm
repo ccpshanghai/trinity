@@ -114,6 +114,18 @@ ALResult Tr2SwapChainAL::Present( Tr2RenderContextAL& renderContext )
 	MetalContext* metalContext = renderContext.GetMetalContext();
 	CAMetalLayer* layer = (CAMetalLayer*)m_windowHandle;
 	id<MTLTexture> backBufferTexture = m_backBuffer.m_texture->GetMetalTexture();
+	// The drawable takes the back buffer's size, so the blit copies pixel for pixel and the
+	// compositor maps the drawable onto the layer's bounds x contentsScale. A view that sizes its
+	// layer itself (SDL's Metal view, from the window's pixel size) changes drawableSize before the
+	// back buffer follows the window; until then this keeps the drawable at the back buffer's size.
+	if( layer && backBufferTexture )
+	{
+		const CGSize size = CGSizeMake( backBufferTexture.width, backBufferTexture.height );
+		if( !CGSizeEqualToSize( layer.drawableSize, size ) )
+		{
+			layer.drawableSize = size;
+		}
+	}
 	metalContext->BlitToDrawableAndPresent( backBufferTexture, layer );
 
 	GetNextBackbuffer();
