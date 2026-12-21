@@ -461,6 +461,19 @@ ConstantBufferAllocator::Entry ConstantBufferAllocator::Allocate( const void* da
 		{
 			auto pageIndex = offset >> 32;
 			++pageIndex;
+			if( pageIndex >= MAX_PAGE_COUNT )
+			{
+				// Every page is taken within one frame. Starting the last page again overwrites
+				// constants of this frame, which draws wrong but stays inside the pages.
+				static bool s_logged = false;
+				if( !s_logged )
+				{
+					CCP_AL_LOGERR( "Metal constant buffer: %u pages of %u bytes are full within one frame; the last page is reused",
+								   unsigned( MAX_PAGE_COUNT ), unsigned( CONST_PAGE_SIZE ) );
+					s_logged = true;
+				}
+				pageIndex = MAX_PAGE_COUNT - 1;
+			}
 			if( !m_pages[pageIndex] )
 			{
 				CreatePage( uint32_t( pageIndex ) );
