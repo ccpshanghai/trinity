@@ -178,8 +178,10 @@ Tr2MetalFxUpscalingContext::Tr2MetalFxUpscalingContext( Tr2UpscalingAL::Setting 
 		m_outputPixelFormat = m_renderContext.GetPrimaryRenderContext().GetMetalContext()->m_utils->GetMTLPixelFormat(
 			MetalUpscalingUtils::GetOutputFormat( params.sourceFormat ) );
 
-		m_jitterXScale = 1.0f;
-		m_jitterYScale = -1.0f;
+		// The jitter scales stay the base class's 2 and -2: GetJitter is an NDC translation, two
+		// units per render width, so the projection moves by exactly the m_jitterX/Y pixels Dispatch
+		// tells the scaler (jitterOffsetX/Y are in pixels, y down). The signs are FSR2's convention,
+		// whose dispatch takes the same pixel jitter as the projection offset.
 		m_temporal = temporal;
 		auto queue = m_renderContext.GetPrimaryRenderContext().GetMetalWorkQueue();
 		if( queue->IsSilicon() )

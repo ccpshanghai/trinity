@@ -564,34 +564,71 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 
 	METAL_LOG( @"Log:BlitToDrawableAndPresent" );
 
-	// Each wait is matched by one signal: the committed frame's completion handler signals, and every
-	// return that commits no present signals at once. A missed signal would block the next presents
-	// for good once both slots are taken, and nextDrawable returns nil whenever the layer cannot give
-	// a drawable (an iOS app in the background, a hidden or zero-sized layer).
+	// Every call commits the frame's command buffer, with or without a present, and its completion
+	// handler signals the semaphore once per wait. A frame that ended without committing would leave
+	// its work in the next frame's buffer and skip the caller's end-of-frame step (frame number,
+	// constant-buffer pages, deferred releases), so while no drawable came the work would pile up.
+	// nextDrawable is nil whenever the layer cannot give a drawable (an iOS app in the background, a
+	// hidden or zero-sized layer).
 	dispatch_semaphore_wait( m_frameSemaphore, DISPATCH_TIME_FOREVER );
 
+	id<CAMetalDrawable> drawable = nil;
 	if( layer == nil )
 	{
 		CCP_AL_LOGERR( "No CAMetalLayer provided - present failed." );
-		dispatch_semaphore_signal( m_frameSemaphore );
-		return false;
 	}
-
-	// JM - this should not be done every blit but rather setup only when something changes.
-	// Probably from the SwapChain or PresentParameters code.
-	layer.device = m_device;
-	layer.pixelFormat = srcTexture.pixelFormat;
-	id<CAMetalDrawable> drawable = [layer nextDrawable];
-
-	if( drawable == nil )
+	else
 	{
-		CCP_AL_LOGERR( "Next drawable is not available - present failed." );
-		dispatch_semaphore_signal( m_frameSemaphore );
-		return false;
+		// JM - this should not be done every blit but rather setup only when something changes.
+		// Probably from the SwapChain or PresentParameters code.
+		layer.device = m_device;
+		layer.pixelFormat = srcTexture.pixelFormat;
+		drawable = [layer nextDrawable];
+		if( drawable == nil )
+		{
+			CCP_AL_LOGERR( "Next drawable is not available - present failed." );
+		}
 	}
 
 	FlushOutstandingOperations();
 
+	if( drawable != nil && !EncodePresentBlit( srcTexture, drawable ) )
+	{
+		drawable = nil;
+	}
+
+#define METAL_SERIALISE_PRESENT 0
+
+	__block dispatch_semaphore_t frameSemaphore = m_frameSemaphore;
+	[m_commandBuffer addCompletedHandler:^( id<MTLCommandBuffer> commandBuffer ) {
+		if( @available( macOS 10.15, * ) )
+		{
+			auto duration = commandBuffer.GPUEndTime - commandBuffer.GPUStartTime;
+			s_gpuFrameTime += duration;
+#if CCP_STATS_ENABLED
+			g_ccpStatistics_gpuFrameTime.Set( s_gpuFrameTime );
+#endif
+			s_gpuFrameTime = 0;
+		}
+		++*renderedFrameNumber;
+		dispatch_semaphore_signal( frameSemaphore );
+	}];
+	if( drawable != nil )
+	{
+		[m_commandBuffer presentDrawable:drawable];
+	}
+#if METAL_SERIALISE_PRESENT
+	CommitCommandBuffer( MTLCBCOMMIT_WAITUNTILCOMPLETE );
+#else
+	CommitCommandBuffer( MTLCBCOMMIT_NOFLAGS );
+#endif
+
+	m_currentRenderPassDescriptor = m_drawRenderPassDescriptor;
+	return drawable != nil;
+}
+
+bool MetalWorkQueue::EncodePresentBlit( id<MTLTexture> srcTexture, id<CAMetalDrawable> drawable )
+{
 	m_blitAndPresentRenderPassDescriptor.colorAttachments[0].texture = drawable.texture;
 	m_currentRenderPassDescriptor = m_blitAndPresentRenderPassDescriptor;
 
@@ -623,8 +660,6 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 			// pipeline creation and draw with no pipeline; clearing it makes that present try again.
 			m_presentBlitPipelineDesciptor.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
 			ReleaseEncoder( true );
-			m_currentRenderPassDescriptor = m_drawRenderPassDescriptor;
-			dispatch_semaphore_signal( m_frameSemaphore );
 			return false;
 		}
 	}
@@ -643,45 +678,6 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 	[renderEncoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
 
 	ReleaseEncoder( true );
-
-#define METAL_SERIALISE_PRESENT 0
-
-#if METAL_SERIALISE_PRESENT
-	[m_commandBuffer addCompletedHandler:^( id<MTLCommandBuffer> commandBuffer ) {
-		if( @available( macOS 10.15, * ) )
-		{
-			auto duration = commandBuffer.GPUEndTime - commandBuffer.GPUStartTime;
-			s_gpuFrameTime += duration;
-#if CCP_STATS_ENABLED
-			g_ccpStatistics_gpuFrameTime.Set( s_gpuFrameTime );
-#endif
-			s_gpuFrameTime = 0;
-		}
-	}];
-	[m_commandBuffer presentDrawable:drawable];
-	CommitCommandBuffer( MTLCBCOMMIT_WAITUNTILCOMPLETE );
-	++*renderedFrameNumber;
-	dispatch_semaphore_signal( m_frameSemaphore );
-#else
-	__block dispatch_semaphore_t frameSemaphore = m_frameSemaphore;
-	[m_commandBuffer addCompletedHandler:^( id<MTLCommandBuffer> commandBuffer ) {
-		if( @available( macOS 10.15, * ) )
-		{
-			auto duration = commandBuffer.GPUEndTime - commandBuffer.GPUStartTime;
-			s_gpuFrameTime += duration;
-#if CCP_STATS_ENABLED
-			g_ccpStatistics_gpuFrameTime.Set( s_gpuFrameTime );
-#endif
-			s_gpuFrameTime = 0;
-		}
-		++*renderedFrameNumber;
-		dispatch_semaphore_signal( frameSemaphore );
-	}];
-	[m_commandBuffer presentDrawable:drawable];
-	CommitCommandBuffer( MTLCBCOMMIT_NOFLAGS );
-#endif
-
-	m_currentRenderPassDescriptor = m_drawRenderPassDescriptor;
 	return true;
 }
 

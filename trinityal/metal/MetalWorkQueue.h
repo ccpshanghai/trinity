@@ -182,6 +182,10 @@ public:
 	void SetCommandQueue( id<MTLCommandQueue> commandQueue );
 
 	void CommitCommandBuffer( MetalCBCommitFlags flags );
+	// Ends the frame: blits srcTexture to the layer's next drawable and presents it, and commits the
+	// frame's command buffer either way; renderedFrameNumber is incremented when the GPU completes it.
+	// Returns whether the frame was presented (false without a layer, a drawable or the blit pipeline).
+	// Blocks while two committed frames are still on the GPU.
 	bool BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMetalLayer* layer, uint64_t* renderedFrameNumber );
 	void BeginFrame();
 	void EndFrame();
@@ -416,6 +420,9 @@ private:
 	void InitRenderPassDescriptor();
 	void CreateCommandBuffer();
 	void FlushOutstandingOperations();
+	// Encodes the blit of srcTexture onto the drawable's texture; false when the blit pipeline for
+	// the drawable's format cannot be created (logged, nothing encoded).
+	bool EncodePresentBlit( id<MTLTexture> srcTexture, id<CAMetalDrawable> drawable );
 	void SetCurrentEncoder( MetalEncoderType encoderType, NSString* encoderLabel = nil );
 	void SetupVertexDescriptors();
 	bool EmitRenderPipelineState();
