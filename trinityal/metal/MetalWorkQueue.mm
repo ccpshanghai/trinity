@@ -564,7 +564,18 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 
 	METAL_LOG( @"Log:BlitToDrawableAndPresent" );
 
+	// Each wait is matched by one signal: the committed frame's completion handler signals, and every
+	// return that commits no present signals at once. A missed signal would block the next presents
+	// for good once both slots are taken, and nextDrawable returns nil whenever the layer cannot give
+	// a drawable (an iOS app in the background, a hidden or zero-sized layer).
 	dispatch_semaphore_wait( m_frameSemaphore, DISPATCH_TIME_FOREVER );
+
+	if( layer == nil )
+	{
+		CCP_AL_LOGERR( "No CAMetalLayer provided - present failed." );
+		dispatch_semaphore_signal( m_frameSemaphore );
+		return false;
+	}
 
 	// JM - this should not be done every blit but rather setup only when something changes.
 	// Probably from the SwapChain or PresentParameters code.
@@ -572,20 +583,10 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 	layer.pixelFormat = srcTexture.pixelFormat;
 	id<CAMetalDrawable> drawable = [layer nextDrawable];
 
-	CCP_ASSERT( layer != nil && drawable != nil );
-
-	if( layer == nil || drawable == nil )
+	if( drawable == nil )
 	{
-		if( layer == nil )
-		{
-			CCP_AL_LOGERR( "No CAMetalLayer provided - present failed." );
-		}
-
-		if( drawable == nil )
-		{
-			CCP_AL_LOGERR( "Next drawable is not available - present failed." );
-		}
-
+		CCP_AL_LOGERR( "Next drawable is not available - present failed." );
+		dispatch_semaphore_signal( m_frameSemaphore );
 		return false;
 	}
 
@@ -618,6 +619,12 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 #if !__has_feature( objc_arc )
 			[error release];
 #endif
+			// The descriptor keeps the drawable's format, so the next present would skip the
+			// pipeline creation and draw with no pipeline; clearing it makes that present try again.
+			m_presentBlitPipelineDesciptor.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
+			ReleaseEncoder( true );
+			m_currentRenderPassDescriptor = m_drawRenderPassDescriptor;
+			dispatch_semaphore_signal( m_frameSemaphore );
 			return false;
 		}
 	}
@@ -654,6 +661,7 @@ bool MetalWorkQueue::BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMeta
 	[m_commandBuffer presentDrawable:drawable];
 	CommitCommandBuffer( MTLCBCOMMIT_WAITUNTILCOMPLETE );
 	++*renderedFrameNumber;
+	dispatch_semaphore_signal( m_frameSemaphore );
 #else
 	__block dispatch_semaphore_t frameSemaphore = m_frameSemaphore;
 	[m_commandBuffer addCompletedHandler:^( id<MTLCommandBuffer> commandBuffer ) {

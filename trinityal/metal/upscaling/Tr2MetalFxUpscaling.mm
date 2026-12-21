@@ -30,6 +30,20 @@ id<MTLTexture> GetMetalTexture( const Tr2TextureAL* texture )
 	}
 	return nil;
 }
+
+// The format of the post-process renderer's "Upscaled Output" for this source format
+// (Tr2PostProcessRenderer.cpp, GetUavCompatibleFormat): BGRA formats cannot be written by a
+// compute shader, so the output is RGBA8. Metal reports every format as storage-image capable, so
+// the renderer's RGBA16F fallback applies only with its upscalingForceRgba16Output setting, which
+// Dispatch handles by rebuilding the scalers.
+Tr2RenderContextEnum::PixelFormat GetOutputFormat( Tr2RenderContextEnum::PixelFormat sourceFormat )
+{
+	if( sourceFormat == Tr2RenderContextEnum::PIXEL_FORMAT_B8G8R8X8_UNORM || sourceFormat == Tr2RenderContextEnum::PIXEL_FORMAT_B8G8R8A8_UNORM )
+	{
+		return Tr2RenderContextEnum::PIXEL_FORMAT_R8G8B8A8_UNORM;
+	}
+	return sourceFormat;
+}
 }
 
 namespace
@@ -119,7 +133,10 @@ bool Tr2MetalFxUpscalingTechnique::IsAvailable() const
 {
 	if( @available( macOS 13.0, * ) )
 	{
-		return true;
+		// The spatial scaler is the fallback the technique always builds; a GPU without it (older
+		// than Apple's MetalFX families) cannot run MetalFX at all.
+		auto device = m_renderContext.GetPrimaryRenderContext().GetMetalContext()->GetDevice();
+		return [MTLFXSpatialScalerDescriptor supportsDevice:device];
 	}
 	CCP_LOGNOTICE( "MetalFX upscaling is not supported for MacOS < 13.0" );
 	return false;
@@ -150,11 +167,16 @@ std::vector<Tr2UpscalingAL::Setting> Tr2MetalFxUpscalingTechnique::GetAvailableS
 Tr2MetalFxUpscalingContext::Tr2MetalFxUpscalingContext( Tr2UpscalingAL::Setting setting,
 														bool temporal,
 														Tr2UpscalingAL::UpscalingContextParams params ) :
-	Tr2UpscalingContextAL( setting, false, params ), m_setup( false ), m_renderContext( params.renderContext )
+	Tr2UpscalingContextAL( setting, false, params ),
+	m_setup( false ),
+	m_renderContext( params.renderContext ),
+	m_outputPixelFormat( MTLPixelFormatInvalid )
 {
 	if( @available( macOS 13.0, * ) )
 	{
 		m_mfxSpatialScaler = nil;
+		m_outputPixelFormat = m_renderContext.GetPrimaryRenderContext().GetMetalContext()->m_utils->GetMTLPixelFormat(
+			MetalUpscalingUtils::GetOutputFormat( params.sourceFormat ) );
 
 		m_jitterXScale = 1.0f;
 		m_jitterYScale = -1.0f;
@@ -189,7 +211,11 @@ Tr2MetalFxUpscalingContext::Tr2MetalFxUpscalingContext( Tr2UpscalingAL::Setting 
 
 Tr2MetalFxUpscalingContext::~Tr2MetalFxUpscalingContext()
 {
+	DropScalers();
+}
 
+void Tr2MetalFxUpscalingContext::DropScalers()
+{
 	if( @available( macos 13.0, * ) )
 	{
 		if( m_temporalScaler )
@@ -199,8 +225,25 @@ Tr2MetalFxUpscalingContext::~Tr2MetalFxUpscalingContext()
 			{
 				m_renderContext.ReleaseLater( m_temporalScaler->temporalScaler );
 			}
+			m_temporalScaler.reset();
 		}
 		m_mfxSpatialScaler = nil;
+	}
+}
+
+void Tr2MetalFxUpscalingContext::RebuildScalers( MTLPixelFormat outputPixelFormat )
+{
+	if( @available( macOS 13.0, * ) )
+	{
+		CCP_LOGNOTICE( "MetalFX: the output texture's format differs from the scalers'; rebuilding them" );
+		DropScalers();
+		m_outputPixelFormat = outputPixelFormat;
+		if( m_temporal )
+		{
+			CreateTemporalScaler();
+		}
+		CreateSpatialScaler();
+		m_setup = m_mfxSpatialScaler != nil;
 	}
 }
 
@@ -292,6 +335,9 @@ void Tr2MetalFxUpscalingContext::CreateTemporalScaler()
 						CCP_LOGERR( "Could not create a MetalFX Temporal Scaler" );
 						return;
 					}
+					// trinity's velocity buffer holds uvPrevious - uvCurrent in texture space (y down),
+					// and MetalFX wants the offset from the current pixel to the previous one in input
+					// pixels, y down: the same direction, scaled by the render size with no sign flip.
 					scaler->temporalScaler.motionVectorScaleX = scaler->desc.inputWidth;
 					scaler->temporalScaler.motionVectorScaleY = scaler->desc.inputHeight;
 					scaler->created = true;
@@ -318,7 +364,7 @@ void Tr2MetalFxUpscalingContext::CreateTemporalScaler()
 		desc.colorTextureFormat = pixelFormat;
 		desc.depthTextureFormat = depthPixelFormat;
 		desc.motionTextureFormat = motionPixelFormat;
-		desc.outputTextureFormat = pixelFormat;
+		desc.outputTextureFormat = m_outputPixelFormat;
 
 		m_temporalScaler = std::make_shared<TemporalScaler>();
 		m_temporalScaler->desc = desc;
@@ -346,7 +392,7 @@ void Tr2MetalFxUpscalingContext::CreateSpatialScaler()
 		desc.outputHeight = m_displayHeight;
 
 		desc.colorTextureFormat = pixelFormat;
-		desc.outputTextureFormat = pixelFormat;
+		desc.outputTextureFormat = m_outputPixelFormat;
 		desc.colorProcessingMode = MTLFXSpatialScalerColorProcessingMode::MTLFXSpatialScalerColorProcessingModeLinear;
 
 		m_mfxSpatialScaler = [desc newSpatialScalerWithDevice:device];
@@ -378,7 +424,7 @@ uint32_t Tr2MetalFxUpscalingContext::GetDispatchRequirements() const
 {
 	if( m_temporal )
 	{
-		return Tr2UpscalingAL::DispatchRequirements::VELOCITY & Tr2UpscalingAL::DispatchRequirements::DEPTH;
+		return Tr2UpscalingAL::DispatchRequirements::VELOCITY | Tr2UpscalingAL::DispatchRequirements::DEPTH;
 	}
 	return 0;
 }
@@ -387,17 +433,25 @@ Tr2UpscalingAL::Result Tr2MetalFxUpscalingContext::Dispatch( Tr2UpscalingAL::Dis
 {
 	if( @available( macOS 13.0, * ) )
 	{
-		if( !m_setup )
-		{
-			return Tr2UpscalingAL::Result::CONTEXT_SETUP_FAILED;
-		}
-
 		if( !AreDispatchParametersValid( dispatchParameters ) )
 		{
 			return Tr2UpscalingAL::Result::INCORRECT_INPUT;
 		}
 
 		bool reset = dispatchParameters.reset;
+
+		// A scaler encodes only into an output of its descriptor's format.
+		id<MTLTexture> output = MetalUpscalingUtils::GetMetalTexture( dispatchParameters.output );
+		if( output != nil && output.pixelFormat != m_outputPixelFormat )
+		{
+			RebuildScalers( output.pixelFormat );
+			reset = true;
+		}
+
+		if( !m_setup )
+		{
+			return Tr2UpscalingAL::Result::CONTEXT_SETUP_FAILED;
+		}
 
 		auto& renderContext = m_params.renderContext;
 
@@ -417,7 +471,7 @@ Tr2UpscalingAL::Result Tr2MetalFxUpscalingContext::Dispatch( Tr2UpscalingAL::Dis
 			scaler.colorTexture = MetalUpscalingUtils::GetMetalTexture( dispatchParameters.input );
 			scaler.depthTexture = MetalUpscalingUtils::GetMetalTexture( dispatchParameters.depth );
 			scaler.motionTexture = MetalUpscalingUtils::GetMetalTexture( dispatchParameters.velocity );
-			scaler.outputTexture = MetalUpscalingUtils::GetMetalTexture( dispatchParameters.output );
+			scaler.outputTexture = output;
 			scaler.depthReversed = true;
 			scaler.jitterOffsetX = m_jitterX;
 			scaler.jitterOffsetY = m_jitterY;
@@ -433,7 +487,7 @@ Tr2UpscalingAL::Result Tr2MetalFxUpscalingContext::Dispatch( Tr2UpscalingAL::Dis
 			queue->EndEncoder();
 
 			m_mfxSpatialScaler.colorTexture = MetalUpscalingUtils::GetMetalTexture( dispatchParameters.input );
-			m_mfxSpatialScaler.outputTexture = MetalUpscalingUtils::GetMetalTexture( dispatchParameters.output );
+			m_mfxSpatialScaler.outputTexture = output;
 
 			[m_mfxSpatialScaler encodeToCommandBuffer:queue->GetCommandBuffer()];
 		}

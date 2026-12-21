@@ -43,6 +43,11 @@ public:
 private:
 	void CreateTemporalScaler();
 	void CreateSpatialScaler();
+	// Cancels a temporal scaler still being built and releases both scalers.
+	void DropScalers();
+	// Builds both scalers again for an output texture of `outputPixelFormat`; the spatial one is
+	// ready at once, the temporal one later (CreateTemporalScaler builds it on a worker thread).
+	void RebuildScalers( MTLPixelFormat outputPixelFormat );
 
 	void SetSiliconUpscalingAmount();
 	void SetIntelUpscalingAmount();
@@ -55,6 +60,9 @@ private:
 	Tr2UpscalingAL::JitterSequence m_jitterSequence;
 
 	Tr2RenderContextAL& m_renderContext;
+
+	// The format both scalers are built to write, the post-process renderer's upscaled output format.
+	MTLPixelFormat m_outputPixelFormat;
 
 	struct TemporalScaler
 	{
