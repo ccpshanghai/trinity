@@ -198,13 +198,11 @@ TRI_REGISTER_SETTING( "framePacingUpscaleGpuSerial", g_upscaleGpuSerial );
 bool g_upscalingRequestChecks = true;
 TRI_REGISTER_SETTING( "upscalingRequestChecks", g_upscalingRequestChecks );
 
-#if TRINITY_PLATFORM == TRINITY_VULKAN
-// True resets the Vulkan device after an upscaler switch, as dx12 and Metal do, for A/B runs. The
-// default switches the technique in place (TriDeviceVulkan.cpp), without the reset's swap chain
-// rebuild and empty frame.
+// True resets the Vulkan device after an upscaler switch, as dx12 does, for A/B runs. The default
+// switches the technique in place (TriDeviceVulkan.cpp), without the reset's swap chain rebuild and
+// empty frame. Registered on every backend (below); only Vulkan reads it.
 bool g_upscalerSwitchResetVulkan = false;
 TRI_REGISTER_SETTING( "vulkanUpscalerSwitchReset", g_upscalerSwitchResetVulkan );
-#endif
 
 extern uint32_t g_streamlineAppID;
 TRI_REGISTER_SETTING( "streamlineAppID", g_streamlineAppID );
@@ -212,7 +210,19 @@ TRI_REGISTER_SETTING( "streamlineAppID", g_streamlineAppID );
 bool g_raytracingEnabled = true;
 TRI_REGISTER_SETTING( "raytracingEnabled", g_raytracingEnabled );
 
-#if TRINITY_PLATFORM == TRINITY_VULKAN
+#if TRINITY_PLATFORM != TRINITY_VULKAN
+// The vulkan* settings exist on every backend so that a game can apply one settings table everywhere:
+// off Vulkan, SetValue stores the value and GetValue reads it back, and nothing reads it. The defaults
+// are the Vulkan AL's.
+namespace
+{
+uint32_t g_bufferRingSlotCapVulkan = 4096;
+bool g_bufferRingNoOverwriteVulkan = true;
+bool g_subAllocationVulkan = true;
+bool g_bindingCacheVulkan = true;
+bool g_dynamicConstantsVulkan = true;
+}
+#endif
 // The Vulkan AL's buffer-ring switches (Tr2PrimaryRenderContextVulkan.h), read at every lock.
 TRI_REGISTER_SETTING( "vulkanRenameSlotCap", g_bufferRingSlotCapVulkan );
 TRI_REGISTER_SETTING( "vulkanBufferRingNoOverwrite", g_bufferRingNoOverwriteVulkan );
@@ -222,7 +232,6 @@ TRI_REGISTER_SETTING( "vulkanSubAllocation", g_subAllocationVulkan );
 TRI_REGISTER_SETTING( "vulkanBindingCache", g_bindingCacheVulkan );
 // Set 0 as UNIFORM_BUFFER_DYNAMIC (Tr2RenderContextVulkan.h), read once at device creation.
 TRI_REGISTER_SETTING( "vulkanDynamicConstants", g_dynamicConstantsVulkan );
-#endif
 
 // False turns EveSpaceSceneRenderDriver.Prewarm and TriDevice.ReserveBufferRings into no-ops, for A/B runs.
 bool g_renderWarmup = true;
@@ -1876,6 +1885,13 @@ PyObject* TriDevice::PyGetUpscalingInfo( PyObject* args )
 
 		value = PyFloat_FromDouble( info.upscalingAmount );
 		PyDict_SetItemString( contextInfo, "upscalingAmount", value );
+		Py_DecRef( value );
+
+		// Tr2UpscalingAL::DispatchRequirements bits: the inputs the post-process renderer passes to
+		// this context's dispatch.
+		auto upscalingContext = renderContext.GetUpscalingContext( contextId );
+		value = PyLong_FromUnsignedLong( upscalingContext ? upscalingContext->GetDispatchRequirements() : 0 );
+		PyDict_SetItemString( contextInfo, "dispatchRequirements", value );
 		Py_DecRef( value );
 
 		PyDict_SetItemString( result, "upsclaingContext", contextInfo );
