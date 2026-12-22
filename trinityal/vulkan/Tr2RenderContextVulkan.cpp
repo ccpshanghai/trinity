@@ -1534,7 +1534,7 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2BufferAL& buffer, const uint32_t
 
 // The copy Tr2SuballocatedBuffer::Expand grows a buffer with -- the shared buffer every
 // TriGeometryRes vertex and index range lives in -- and EveOccluder grows its own with. This
-// returned E_NOTIMPL until 2026-12, and neither caller checks the result, so on Vulkan every
+// returned E_NOTIMPL until 2026-12, and neither caller checked the result, so on Vulkan every
 // growth kept the new, larger buffer and silently dropped the old contents: each mesh loaded
 // before the last growth drew from a range that was never written. The Upwell hangar grows the
 // shared buffer from 32 to 192 MB while it loads and showed little but the ship, which happened
@@ -1555,6 +1555,11 @@ ALResult Tr2RenderContextAL::CopySubBuffer( Tr2BufferAL& dest, uint32_t destOffs
 	if( !dest.IsValid() || !src.IsValid() )
 	{
 		return E_INVALIDARG;
+	}
+	// As UpdateBuffer: the copy would read or overwrite bytes a caller still holds a pointer to.
+	if( dest.m_buffer->m_mapped || src.m_buffer->m_mapped )
+	{
+		return E_INVALIDCALL;
 	}
 	if( length == 0 )
 	{
