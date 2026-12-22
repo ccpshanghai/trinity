@@ -22,7 +22,8 @@ An HLSL port of Snapdragon Game Super Resolution 2, used by `Tr2Sgsr2Upscaling.c
 
 The Android engine trees have no dxc, so the SPIR-V is checked in. After changing any HLSL here, run
 `cb sgsr2-shaders` (desktop Linux, after `cb engine`) and commit the headers; each records the sha256
-of its sources, and `tools/cbdev/tests/test_sgsr2_shaders.py` fails while one is stale. Bindings follow
+of its sources and dxc arguments, and `tools/cbdev/tests/test_sgsr2_shaders.py` fails while one is stale.
+The target is vulkan1.1 (SPIR-V 1.3), as for every shader outside the ray tracing libraries. Bindings follow
 `Tr2ShaderBindingABIVulkan.h`: `b` registers in space 0, `t`, `s` and `u` in space 1.
 
 ## Input conventions
