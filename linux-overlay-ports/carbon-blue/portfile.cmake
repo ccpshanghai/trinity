@@ -1,12 +1,12 @@
 vcpkg_from_git(
   OUT_SOURCE_PATH SOURCE_PATH
   URL https://github.com/ccpshanghai/blue.git
-  REF 9184840129bba9425def2ea4ae6091181389ab33
+  REF 6b087121e03fe0de9a72cadf4467c8ed5d8978b2
   HEAD_REF mobile-exp
 )
 
-# The Linux edits are not in REF: ccpshanghai/blue 18d1f0f ("Linux desktop: BlueSysInfo and
-# BlueClipboard bodies, LINUX_OS, and the GCC/case-sensitive fixes") sits on top of it. Copy
+# The Linux edits are not in REF: the ccpshanghai/blue commit "Linux desktop: BlueSysInfo
+# and BlueClipboard bodies, LINUX_OS, and the GCC/case-sensitive fixes" sits on top of it. Copy
 # the files it touches from external/blue (four levels above this port) over the extraction.
 # yamlConfig.cmake does not match find_package(YAML) on a case-sensitive filesystem.
 set(_CARBON_BLUE_CHECKOUT "${CURRENT_PORT_DIR}/../../../../external/blue")

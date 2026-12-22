@@ -1,12 +1,12 @@
 vcpkg_from_git(
   OUT_SOURCE_PATH SOURCE_PATH
   URL https://github.com/ccpshanghai/core.git
-  REF 98fd27862fe3a275ab5bac9eb7106389289d1f42
+  REF 73ef998d18f845da0f470ffa1b28d898c4b5849c
   HEAD_REF mobile-exp
 )
 
 # REF (core 3.3.0) has upstream's Linux support and spells its files right. What is not in it
-# is ccpshanghai/core a3bfd26: CcpGetProcessMemoryInfo takes the /proc/self/statm branch on
+# is a ccpshanghai/core commit on top of it: CcpGetProcessMemoryInfo takes the /proc/self/statm branch on
 # __linux__ (upstream has it for Android only). Copy that file from external/core (four levels
 # above this port) over the extraction.
 set(_CARBON_CORE_CHECKOUT "${CURRENT_PORT_DIR}/../../../../external/core")

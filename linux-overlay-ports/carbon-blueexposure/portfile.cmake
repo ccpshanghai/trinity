@@ -1,7 +1,7 @@
 vcpkg_from_git(
   OUT_SOURCE_PATH SOURCE_PATH
   URL git@github.com:ccpshanghai/blueexposure.git
-  REF 43826910575afeb9f3c002bcf72daa35aeb3daa3
+  REF e32445e39efc532c6d0991a6964521d7a33c9a90
   HEAD_REF main
   # Both Android fixes live in the fork's source now (ccpshanghai/blueexposure#1) instead of in
   # PATCHES here: `long` and `int64_t` are the same type under bionic on LP64, which three traits
@@ -11,7 +11,7 @@ vcpkg_from_git(
   # downstream patch: a consumer could otherwise build unpatched source against a patched header.
 )
 
-# Same tree as ccpshanghai/blueexposure mobile-exp (registry 2.2.0#1). external/blueexposure's
+# Same tree as ccpshanghai/blueexposure mobile-exp (registry 2.2.0#2 and later). external/blueexposure's
 # carbon-bind branch adds two things a GCC build needs: the long/int64_t guard for glibc LP64, and
 # (temp until mobile-exp sync) the CcpLog.h/CcpAssert.h spelling of core 3.3.0's headers. The git
 # tarball is cached, so copy those files over the extraction. external/blueexposure is four levels
