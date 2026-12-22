@@ -158,7 +158,9 @@ TEST_F( ConstantBufferRename, TwoDrawsInOneFrameEachSeeTheirOwnConstants )
 // constant change a fresh descriptor set from the frame's pools, 1024 sets a pool; a frame that
 // needs more takes another pool. Until 2026-12 it had one pool for every frame in flight, which
 // it rebuilt on each program change, and once a frame ran it dry the bound set was rewritten,
-// so every later draw read the constants of the frame's last draw. Here 1,500 draws on one
+// so every later draw read the constants of the frame's last draw. With dynamic uniform buffers
+// (vulkanDynamicConstants) the draws share one set and differ in its offsets, so there the test
+// covers the offsets and the ring behind them. Here 1,500 draws on one
 // buffer, all on the left except draw 1,100, which is on the right; the last draw is on the
 // left. Both halves have to be red: the right one only from a set of a pool added in the same
 // frame. With the old rewrite, draw 1,100 would read the last draw's x and land on the left.
@@ -167,10 +169,8 @@ TEST_F( ConstantBufferRename, MoreConstantSetsInOneFrameThanOnePoolHolds )
 	ENSURE_GPU_OR_SKIP
 	const int DRAWS = 1500;
 
-	// A frame of its own. The test before this one reads its target back, and on Vulkan that
-	// flush makes GetRenderedFrameNumber report the frame still being recorded as done, so
-	// Tr2ConstantBufferAL::Lock would take this frame's own slots for free ones and its ring
-	// would wrap at four instead of growing: every draw would read a later draw's x.
+	// A frame of its own, so that the constant ring and the descriptor pools hold only this
+	// test's draws.
 	ASSERT_HRESULT_SUCCEEDED( renderContext->Present() );
 	const int RIGHT_DRAW = 1100;  // past the first pool's 1024 sets, not the last draw
 

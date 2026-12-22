@@ -68,7 +68,7 @@ void RecordAccelerationStructureBuildVulkan( Tr2RenderContextAL& renderContext, 
 		before.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
 		before.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR | VK_ACCESS_2_SHADER_READ_BIT;
 		dependency.pMemoryBarriers = &before;
-		owner.m_vkCmdPipelineBarrier2( renderContext.m_commandBuffer, &dependency );
+		owner.CmdPipelineBarrier2Vulkan( renderContext.m_commandBuffer, &dependency );
 
 		batch.open = true;
 		batch.scratchLow = batch.scratchHigh = 0;
@@ -93,7 +93,7 @@ void RecordAccelerationStructureBuildVulkan( Tr2RenderContextAL& renderContext, 
 			between.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
 			between.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
 			dependency.pMemoryBarriers = &between;
-			owner.m_vkCmdPipelineBarrier2( renderContext.m_commandBuffer, &dependency );
+			owner.CmdPipelineBarrier2Vulkan( renderContext.m_commandBuffer, &dependency );
 			batch.scratchLow = batch.scratchHigh = 0;
 			batch.written.clear();
 			batch.topLevelBuilt = false;

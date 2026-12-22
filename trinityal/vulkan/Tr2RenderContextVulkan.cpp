@@ -2059,6 +2059,9 @@ VkImage Tr2RenderContextAL::TransitionForExternalVulkan( const Tr2TextureAL& tex
 	{
 		return VK_NULL_HANDLE;
 	}
+	// The library's commands follow, and a texture already in `layout` records no barrier to
+	// mark them. See Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+	m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
 	texture.m_texture->TransitionVulkan( m_commandBuffer, layout );
 	return texture.m_texture->GetImageVulkan();
 }
@@ -2561,7 +2564,7 @@ ALResult Tr2RenderContextAL::DispatchRays( Tr2RtPipelineStateAL& pipeline, Tr2Rt
 	VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	dependencyInfo.memoryBarrierCount = 1;
 	dependencyInfo.pMemoryBarriers = &before;
-	m_owner->m_vkCmdPipelineBarrier2( m_commandBuffer, &dependencyInfo );
+	m_owner->CmdPipelineBarrier2Vulkan( m_commandBuffer, &dependencyInfo );
 
 	vkCmdBindPipeline( m_commandBuffer, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, rt->m_pipeline );
 	// Set 1: what was set since SetRtPipelineState, written into a fresh set against this
@@ -2599,7 +2602,7 @@ ALResult Tr2RenderContextAL::DispatchRays( Tr2RtPipelineStateAL& pipeline, Tr2Rt
 	after.dstStageMask = VK_PIPELINE_STAGE_2_PRE_RASTERIZATION_SHADERS_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
 	after.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
 	dependencyInfo.pMemoryBarriers = &after;
-	m_owner->m_vkCmdPipelineBarrier2( m_commandBuffer, &dependencyInfo );
+	m_owner->CmdPipelineBarrier2Vulkan( m_commandBuffer, &dependencyInfo );
 	return S_OK;
 }
 
