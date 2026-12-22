@@ -585,11 +585,12 @@ if(WIN32)
                                                     GPUOpen::VulkanMemoryAllocator
                                                     Vulkan::Loader
                                                     dxgi)
-        # FSR1's constants for Tr2Fsr1Upscaling.cpp, which builds on Vulkan since
-        # prototype-frame-pacing; header-only. Linked on Android only at first, which left the
-        # Windows Vulkan target without ffx_a.h. No find_package here: the Windows section above
-        # already found it, and its config cannot be loaded twice ("another target with the
-        # same name already exists").
+        # FSR1's constants for Tr2Fsr1Upscaling.cpp, header-only. The DirectX section above finds
+        # the package when it runs, and its config cannot be loaded twice ("another target with
+        # the same name already exists"); with both DirectX backends off nothing has found it yet.
+        if(NOT TARGET AMD::FidelityFX::fsr)
+            find_package(amd-fidelityfx-fsr REQUIRED)
+        endif()
         target_link_libraries(TrinityAL_vulkan PUBLIC AMD::FidelityFX::fsr)
         set_shared_trinityal_properties(vulkan)
     endif()
