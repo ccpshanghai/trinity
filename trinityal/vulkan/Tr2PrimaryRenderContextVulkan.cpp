@@ -558,6 +558,7 @@ Tr2PrimaryRenderContextAL::Tr2PrimaryRenderContextAL()
 	m_commandBufferRecording( false ),
 	m_recordingFrame( 0 ),
 	m_flushedFrame( 0 ),
+	m_flushCount( 0 ),
 	m_renderedFrameCache( 0 ),
 	m_bufferRingEvents(),
 	m_pipelinesCreated(),
@@ -2336,10 +2337,11 @@ ALResult Tr2PrimaryRenderContextAL::FlushAndSyncVulkan()
 	// path is a stall regardless of how the wait is spelled.
 	CR_RETURN_HR( Vk2Al( vkQueueWaitIdle( m_presentQueue ) ) );
 
-	// The queue is idle, so everything submitted for this frame and every earlier one has
-	// completed. Callers that flushed in order to read something back need this to be
-	// visible immediately -- Tr2FenceAL::Wait is exactly that caller.
-	m_flushedFrame = m_recordingFrame;
+	// The queue is idle, so every earlier frame has completed, and so has what this frame
+	// recorded until here. The flush count says the latter (IsFinishedVulkan); the frame number
+	// must not, because the frame goes on recording.
+	m_flushedFrame = m_recordingFrame > 0 ? m_recordingFrame - 1 : 0;
+	++m_flushCount;
 	RefreshRenderedFrameCacheVulkan();
 
 	// Carry on recording into the same command buffer. vkBeginCommandBuffer implicitly
