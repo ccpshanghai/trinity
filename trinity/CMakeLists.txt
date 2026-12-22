@@ -77,6 +77,7 @@ endif()
 
 set(_SOURCES
     Audio/AudStubs.cpp
+    Audio/AudInterfaceCast.h
     Audio/AudStubs.h
     Audio/AudStubs_Blue.cpp
     Audio/Tr2AudioStretchAuto.cpp

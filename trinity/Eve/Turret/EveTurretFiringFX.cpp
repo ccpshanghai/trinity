@@ -3,6 +3,7 @@
 #include "StdAfx.h"
 #include "EveTurretFiringFX.h"
 #include "Eve/EveUpdateContext.h"
+#include "Audio/AudInterfaceCast.h"
 #include "Eve/Renderable/Stretch/EveStretch.h"
 #include "Utilities/BoundingSphere.h"
 
@@ -827,7 +828,7 @@ void EveTurretFiringFX::SetImpactConfiguration( ITriTargetable::ImpactConfigurat
 	{
 		if( m_destinationObserver != nullptr )
 		{
-			if( auto destAudioEmitter = dynamic_cast<ITr2AudEmitter*>( m_destinationObserver->GetObserver() ) )
+			if( auto destAudioEmitter = AudInterfaceCast<ITr2AudEmitter>( m_destinationObserver->GetObserver() ) )
 			{
 				switch( impactConfiguration )
 				{

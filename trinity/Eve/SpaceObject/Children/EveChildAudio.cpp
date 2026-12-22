@@ -4,6 +4,7 @@
 #include "EveChildAudio.h"
 
 #include <ITr2AudParentBall.h>
+#include "Audio/AudInterfaceCast.h"
 #include <ITriFunction.h>
 
 
@@ -20,7 +21,7 @@ bool EveChildAudio::Initialize()
 	// Early exit if already initialized
 	if( m_audioEmitter )
 	{
-		m_parentBall = dynamic_cast<ITr2AudParentBall*>( m_audioEmitter.p );
+		m_parentBall = AudInterfaceCast<ITr2AudParentBall>( m_audioEmitter.p );
 		return true;
 	}
 
@@ -38,7 +39,7 @@ bool EveChildAudio::Initialize()
 			emitterName = m_name.c_str();
 		}
 		m_audioEmitter->Initialize( emitterName, L"", position );
-		m_parentBall = dynamic_cast<ITr2AudParentBall*>( m_audioEmitter.p );
+		m_parentBall = AudInterfaceCast<ITr2AudParentBall>( m_audioEmitter.p );
 
 		return true;
 	}

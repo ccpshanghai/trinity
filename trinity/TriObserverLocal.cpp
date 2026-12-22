@@ -3,6 +3,7 @@
 #include "StdAfx.h"
 #include <ITr2AudEmitter.h>
 #include <ITr2AudParentBall.h>
+#include "Audio/AudInterfaceCast.h"
 #include "TriObserverLocal.h"
 
 
@@ -59,7 +60,7 @@ IBluePlacementObserver* TriObserverLocal::GetObserver()
 void TriObserverLocal::SetObserver( IBluePlacementObserver* obs )
 {
 	m_observer = obs;
-	m_parentBall = dynamic_cast<ITr2AudParentBall*>( m_observer.p );
+	m_parentBall = AudInterfaceCast<ITr2AudParentBall>( m_observer.p );
 }
 
 void TriObserverLocal::SetPosition( Vector3 pos )
@@ -87,7 +88,7 @@ void TriObserverLocal::SetMute( bool isMute )
 	ITr2AudEmitterPtr emitter;
 	if( m_observer != nullptr )
 	{
-		if( ITr2AudEmitterPtr audEmitter = dynamic_cast<ITr2AudEmitter*>( m_observer.p ) )
+		if( ITr2AudEmitterPtr audEmitter = AudInterfaceCast<ITr2AudEmitter>( m_observer.p ) )
 		{
 			emitter = audEmitter;
 		}
@@ -101,7 +102,7 @@ void TriObserverLocal::SetMute( bool isMute )
 
 bool TriObserverLocal::Initialize()
 {
-	m_parentBall = dynamic_cast<ITr2AudParentBall*>( m_observer.p );
+	m_parentBall = AudInterfaceCast<ITr2AudParentBall>( m_observer.p );
 	return true;
 }
 
@@ -134,7 +135,7 @@ void SendEventToAudEmitter( TriObserverLocal* observer, const std::wstring& audi
 {
 	if( observer != nullptr )
 	{
-		if( ITr2AudEmitter* emitter = dynamic_cast<ITr2AudEmitter*>( observer->GetObserver() ) )
+		if( ITr2AudEmitter* emitter = AudInterfaceCast<ITr2AudEmitter>( observer->GetObserver() ) )
 		{
 			emitter->SendEvent( audioEvent );
 		}
