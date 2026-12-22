@@ -12,6 +12,7 @@
 #include "../include/Tr2TextureAL.h"
 #include "../include/upscaling/Tr2UpscalingAL.h"
 #include "../Tr2AdapterStructures.h"
+#include "RecordingPointVulkan.h"
 #include "Tr2MemoryBlocksVulkan.h"
 
 #include <functional>
@@ -237,8 +238,9 @@ public:
 	//
 	// GetRenderedFrameNumber is the largest N for which every frame up to and including N
 	// has completed on the GPU. It polls the per-frame fences rather than caching, so it
-	// needs no callback and cannot go stale. A FlushAndSyncVulkan also advances it,
-	// because after that vkQueueWaitIdle everything submitted so far is done.
+	// needs no callback and cannot go stale. A FlushAndSyncVulkan advances it to the frame
+	// before the one being recorded and no further: that frame goes on recording, and rings,
+	// pools and fences would otherwise take back what the rest of it still uses.
 	uint64_t GetRecordingFrameNumber() const;
 	// Which of the VIRTUAL_FRAMES slots the frame being recorded uses: what is reset when
 	// BeginFrame has waited on that slot's fence (upload memory, constant descriptor pools).
@@ -247,6 +249,16 @@ public:
 		return m_frameIndex;
 	}
 	uint64_t GetRenderedFrameNumber() const;
+
+	TrinityALImpl::RecordingPointVulkan GetRecordingPointVulkan() const
+	{
+		return { m_recordingFrame, m_flushCount };
+	}
+	// Whether the GPU has finished the work recorded up to `point`. Never waits.
+	bool IsFinishedVulkan( const TrinityALImpl::RecordingPointVulkan& point ) const
+	{
+		return point.flushCount != m_flushCount || GetRenderedFrameNumber() >= point.frame;
+	}
 
 	// Whether a ring slot last taken in `slotFrame` (0: never taken) may still be read by the
 	// GPU. Answered from the rendered frame number cached at the frame start, at the last flush
@@ -494,10 +506,12 @@ private:
 	// life of the device, unlike m_frameIndex, which cycles 0..VIRTUAL_FRAMES-1.
 	uint64_t m_recordingFrame;
 
-	// Raised by FlushAndSyncVulkan once its vkQueueWaitIdle returns: everything submitted
-	// up to and including that frame is complete, whether or not the frame has reached a
-	// fence yet. Without this a Tr2FenceAL::Wait would return with IsReached still false.
+	// The newest frame known complete because the queue was idle, whether or not its fence has
+	// been polled since.
 	uint64_t m_flushedFrame;
+
+	// How many times FlushAndSyncVulkan has waited for the queue.
+	uint64_t m_flushCount;
 
 	// GetRenderedFrameNumber as of the last RefreshRenderedFrameCacheVulkan, held below the
 	// frame being recorded. What IsRingSlotInUseVulkan compares against.
