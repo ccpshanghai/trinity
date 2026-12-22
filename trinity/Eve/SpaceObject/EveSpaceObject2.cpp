@@ -14,6 +14,7 @@
 
 #include <ITr2AudEmitter.h>
 #include <ITr2AudGeometry.h>
+#include "Audio/AudInterfaceCast.h"
 #include "Eve/EveTransform.h"
 #include "EveSpaceObject2.h"
 #include "Eve/EveSpaceScene.h"
@@ -1697,7 +1698,7 @@ void EveSpaceObject2::UpdateVisibility( const EveUpdateContext& updateContext, c
 	for( auto it = m_observers.begin(); it != m_observers.end(); ++it )
 	{
 		IBluePlacementObserver* obs = ( *it )->GetObserver();
-		if( auto emitter = dynamic_cast<ITr2AudEmitter*>( obs ) )
+		if( auto emitter = AudInterfaceCast<ITr2AudEmitter>( obs ) )
 		{
 			emitter->SetVisibility( m_isVisible );
 		}
