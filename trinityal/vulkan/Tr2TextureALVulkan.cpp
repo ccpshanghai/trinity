@@ -743,6 +743,8 @@ namespace TrinityALImpl
 		// copy -- the same reasoning Tr2BufferALVulkan.cpp documents for its write paths.
 
 		renderContext.EndRenderPassVulkan();
+		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
 		TransitionVulkan( renderContext.m_commandBuffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL );
 
 		VkBufferImageCopy copy = {
@@ -833,6 +835,8 @@ namespace TrinityALImpl
 		// recorded, and the readback reports ready once that frame has rendered.
 		Tr2RenderContextAL& context = renderContext;
 		context.EndRenderPassVulkan();
+		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
 		TransitionVulkan( context.m_commandBuffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL );
 		VkBufferImageCopy copy = {
 			0,

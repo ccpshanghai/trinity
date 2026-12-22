@@ -301,6 +301,7 @@ int32_t TriDevice::ProbeBufferRing( const std::string& kind, uint32_t locks )
 		// above is visible to it through the queue submission. Copies are illegal inside a
 		// rendering instance.
 		renderContext.EndRenderPassVulkan();
+		renderContext.GetPrimaryRenderContext().NoteFrameWorkVulkan( __FUNCTION__ );
 		const VkBufferCopy region = { slotOffset, VkDeviceSize( i ) * sizeof( ProbeRecord ), sizeof( ProbeRecord ) };
 		vkCmdCopyBuffer( renderContext.m_commandBuffer, slotBuffer, readbackBuffer, 1, &region );
 	}
