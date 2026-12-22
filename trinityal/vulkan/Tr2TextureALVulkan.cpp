@@ -844,16 +844,16 @@ namespace TrinityALImpl
 		};
 		vkCmdCopyImageToBuffer( context.m_commandBuffer, m_images[m_currentIndex], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy );
 
-		return std::make_shared<Tr2ReadbackAL>( renderContext, buffer, memory, pitch, renderContext.GetRecordingFrameNumber() );
+		return std::make_shared<Tr2ReadbackAL>( renderContext, buffer, memory, pitch );
 	}
 
-	Tr2ReadbackAL::Tr2ReadbackAL( Tr2PrimaryRenderContextAL& owner, VkBuffer buffer, VkDeviceMemory memory, uint32_t rowPitch, uint64_t frameNumber )
+	Tr2ReadbackAL::Tr2ReadbackAL( Tr2PrimaryRenderContextAL& owner, VkBuffer buffer, VkDeviceMemory memory, uint32_t rowPitch )
 		: m_owner( &owner ),
 		m_buffer( buffer ),
 		m_memory( memory ),
 		m_mapped( nullptr ),
 		m_rowPitch( rowPitch ),
-		m_frameNumber( frameNumber )
+		m_copied( owner.GetRecordingPointVulkan() )
 	{
 	}
 
@@ -864,16 +864,26 @@ namespace TrinityALImpl
 
 	bool Tr2ReadbackAL::IsReady( Tr2PrimaryRenderContextAL& renderContext ) const
 	{
-		return renderContext.GetRenderedFrameNumber() >= m_frameNumber;
+		return renderContext.IsFinishedVulkan( m_copied );
 	}
 
 	ALResult Tr2ReadbackAL::Map( const void*& pointer, uint32_t& rowPitch, Tr2PrimaryRenderContextAL& renderContext ) const
 	{
 		pointer = nullptr;
 		rowPitch = 0;
-		if( !IsValid() || !IsReady( renderContext ) )
+		if( !IsValid() )
 		{
 			return E_INVALIDCALL;
+		}
+		if( !IsReady( renderContext ) )
+		{
+			// Waiting here is what dx12 and Metal do. Without an open frame there is nothing to
+			// submit, and FlushAndSyncVulkan must not be called.
+			if( !renderContext.IsRecordingFrameVulkan() )
+			{
+				return E_INVALIDCALL;
+			}
+			CR_RETURN_HR( renderContext.FlushAndSyncVulkan() );
 		}
 		if( !m_mapped )
 		{

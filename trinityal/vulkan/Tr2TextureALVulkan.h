@@ -9,6 +9,7 @@
 
 #include "../include/Tr2TextureAL.h"
 #include "../Tr2HalHelperStructures.h"
+#include "RecordingPointVulkan.h"
 
 class Tr2RenderContextAL;
 
@@ -21,13 +22,14 @@ namespace TrinityALImpl
 {
 	// Upstream #96's asynchronous texture readback. CreateReadback records a copy of the region
 	// into a host-visible buffer on the frame being recorded and returns at once; the copy is
-	// ready once GetRenderedFrameNumber reaches that frame, and Map hands out the pointer.
-	// Same shape as Tr2ReadbackAL in the Metal backend. The engine uses it for picking
-	// (EveSpaceScene), where a stall per click is what MapForReading would cost.
+	// ready once that frame has rendered or a FlushAndSyncVulkan has run it. Map hands out the
+	// pointer. On a readback that is not ready it submits the frame and waits, so a caller that
+	// must not stall asks IsReady first. EveSpaceScene's immediate picks map at once and its
+	// async picks wait for IsReady.
 	class Tr2ReadbackAL : public Tr2DeviceResourceAL<Tr2ReadbackAL>
 	{
 	public:
-		Tr2ReadbackAL( Tr2PrimaryRenderContextAL& owner, VkBuffer buffer, VkDeviceMemory memory, uint32_t rowPitch, uint64_t frameNumber );
+		Tr2ReadbackAL( Tr2PrimaryRenderContextAL& owner, VkBuffer buffer, VkDeviceMemory memory, uint32_t rowPitch );
 		~Tr2ReadbackAL();
 
 		bool IsReady( Tr2PrimaryRenderContextAL& renderContext ) const;
@@ -45,7 +47,7 @@ namespace TrinityALImpl
 		// Mapped on the first Map and kept until Destroy; HOST_COHERENT, so no invalidate.
 		mutable void* m_mapped;
 		uint32_t m_rowPitch;
-		uint64_t m_frameNumber;
+		RecordingPointVulkan m_copied;
 	};
 
 	class Tr2TextureAL : public Tr2DeviceResourceAL<Tr2TextureAL>

@@ -26,7 +26,7 @@ namespace TrinityALImpl
 	{
 	public:
 		Tr2FenceAL() :
-			m_frameNumber( NOT_PUT ),
+			m_isPut( false ),
 			m_owner( nullptr )
 		{
 		}
@@ -47,7 +47,7 @@ namespace TrinityALImpl
 		}
 		void Destroy()
 		{
-			m_frameNumber = NOT_PUT;
+			m_isPut = false;
 			m_owner = nullptr;
 		}
 
@@ -62,16 +62,17 @@ namespace TrinityALImpl
 			{
 				return E_INVALIDCALL;
 			}
-			m_frameNumber = m_owner->GetRecordingFrameNumber();
+			m_point = m_owner->GetRecordingPointVulkan();
+			m_isPut = true;
 			return S_OK;
 		}
 		ALResult IsReached( bool& isReached, Tr2RenderContextAL& )
 		{
-			if( !m_owner || m_frameNumber == NOT_PUT )
+			if( !m_owner || !m_isPut )
 			{
 				return E_INVALIDCALL;
 			}
-			isReached = m_owner->GetRenderedFrameNumber() >= m_frameNumber;
+			isReached = m_owner->IsFinishedVulkan( m_point );
 			return S_OK;
 		}
 		ALResult Wait( Tr2RenderContextAL& )
@@ -80,8 +81,8 @@ namespace TrinityALImpl
 			{
 				return E_INVALIDCALL;
 			}
-			// FlushAndSyncVulkan raises the rendered frame number to the frame being
-			// recorded, so an IsReached immediately after this returns true.
+			// An IsReached immediately after this returns true: the flush finishes what was
+			// recorded before it.
 			CR_RETURN_HR( m_owner->FlushAndSyncVulkan() );
 			return S_OK;
 		}
@@ -107,9 +108,8 @@ namespace TrinityALImpl
 		Tr2FenceAL( const Tr2FenceAL& ) /* = delete */;
 		Tr2FenceAL& operator=( const Tr2FenceAL& ) /* = delete */;
 
-		static const uint64_t NOT_PUT = 0xffffffffffffffffull;
-
-		uint64_t m_frameNumber;
+		RecordingPointVulkan m_point;
+		bool m_isPut;
 		Tr2PrimaryRenderContextAL* m_owner;
 		std::string m_name;
 	};
