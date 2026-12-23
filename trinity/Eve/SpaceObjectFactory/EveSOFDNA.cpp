@@ -15,23 +15,27 @@ bool FileExists( const std::string& path )
 	return BePaths->FileExists( wstrCopy );
 }
 
-// A texture variant exists when its file does. Under ktx2 substitution it also exists when only
-// its .ktx2 sibling does, because that sibling is the file TriTextureRes then opens for the .dds
-// name (an ASTC-only build ships no .dds for such a texture). The caller keeps the .dds name.
-// Paths with a query string get no substitution, as in TriTextureRes::DoOpenStream.
+// A texture variant exists when the file TriTextureRes would open for it does. Under ktx2
+// substitution that is the .ktx2 sibling of the .dds name (an ASTC-only build ships no .dds for
+// such a texture); on desktop the .dds counts as well, on the mobile builds it does not, because
+// nothing there loads one (TRINITY_TEXTURES_KTX2_ONLY). The caller keeps the .dds name. A path with
+// a query string names no file, so it has no variant.
 static bool TextureVariantExists( const std::string& path )
 {
-	if( FileExists( path ) )
-	{
-		return true;
-	}
-	if( !TriTextureRes::GetSubstituteKtx2ForDds() || path.find( '?' ) != std::string::npos )
-	{
-		return false;
-	}
 	std::wstring substituted;
-	return TriTextureRes::SubstituteKtx2ForDdsInPath( std::wstring( path.begin(), path.end() ), substituted ) &&
-		BePaths->FileExists( substituted );
+	if( TriTextureRes::GetSubstituteKtx2ForDds() &&
+		TriTextureRes::SubstituteKtx2ForDdsInPath( std::wstring( path.begin(), path.end() ), substituted ) )
+	{
+#if TRINITY_TEXTURES_KTX2_ONLY
+		return BePaths->FileExists( substituted );
+#else
+		if( BePaths->FileExists( substituted ) )
+		{
+			return true;
+		}
+#endif
+	}
+	return FileExists( path );
 }
 
 // dna syntax

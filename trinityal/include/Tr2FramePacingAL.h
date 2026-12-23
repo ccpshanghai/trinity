@@ -10,9 +10,8 @@
 //
 //   androidJavaVM, androidActivity  Android: the JavaVM* and a JNI global reference to the
 //                                   Activity (kept alive by the caller), which Swappy needs.
-//   framePacingSwappy               Android: Swappy at present (true), or plain
-//                                   vkQueuePresentKHR with no Swappy call at all (false, the
-//                                   default: the host paces its own frames).
+//   framePacingSwappy               Android: Swappy at present (default) or plain
+//                                   vkQueuePresentKHR (the bootstrap then paces frames).
 //   framePacingIntervalNs           the minimum time between presents, 0 = the display's
 //                                   refresh period. Android: Swappy's swap interval. iOS:
 //                                   presentDrawable:afterMinimumDuration:.

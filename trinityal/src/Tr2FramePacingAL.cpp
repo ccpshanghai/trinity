@@ -7,7 +7,7 @@ namespace Tr2FramePacingAL
 {
 int64_t g_androidJavaVM = 0;
 int64_t g_androidActivity = 0;
-bool g_swappy = false;
+bool g_swappy = true;
 int64_t g_intervalNs = 0;
 bool g_logPresented = false;
 float g_gpuFrameMs = -1.0f;

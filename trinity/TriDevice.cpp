@@ -97,40 +97,63 @@ HRESULT CreateDeviceInt(
 	// The one place the device's ASTC answer becomes a resource-loading policy (spec O3, D7).
 	// Here rather than in TriTextureRes because this is where a render context first exists and
 	// where the main thread still owns it -- the loader threads that read the flag cannot ask.
-	//
-	// The startup arg textureContainer=auto|dds|ktx2 overrides it on every backend:
-	// - auto (the default, also an absent or unknown value): .ktx2 siblings when the device samples
-	//   ASTC, else .dds.
-	// - dds: never substitute. A diagnostic switch: on a device without BC sampling the BC textures
-	//   then fail to load.
+	const bool astc = SUCCEEDED( hr ) && renderContext.GetCaps().SupportsAstcTextures();
+#if TRINITY_TEXTURES_KTX2_ONLY
+	// The mobile packages carry no .dds: every texture is an ASTC or uncompressed .ktx2. A device
+	// that cannot sample ASTC could draw almost none of them, so it gets no device rather than a
+	// scene with its textures missing. The caller destroys the render context.
+	if( SUCCEEDED( hr ) && !astc )
+	{
+		CCP_LOGERR( "This GPU cannot sample ASTC textures. The mobile packages carry textures as ASTC "
+					"KTX2 only, so no device is created on it (unsupported device)." );
+		return E_FAIL;
+	}
+	CCP_LOG( "Texture loading: .ktx2 only (mobile build; device samples ASTC: %s)", astc ? "yes" : "no" );
+#elif defined( __APPLE__ ) && TARGET_OS_OSX
+	// Native macOS takes its textures as .dds (BC), like Windows, although Apple-silicon GPUs
+	// can sample ASTC: the Mac build is the desktop reference the phones are compared against,
+	// and its package carries no .ktx2 (prototype-macos-build). So the substitution stays off
+	// whatever the device answers, and the line below says so for the run's log.
+	TriTextureRes::SetSubstituteKtx2ForDds( false );
+	CCP_LOG( "Texture loading: .ktx2 for .dds substitution off on macOS (device samples ASTC: %s)",
+		astc ? "yes" : "no" );
+#else
+	TriTextureRes::SetSubstituteKtx2ForDds( astc );
+	CCP_LOG( "Texture loading: .ktx2 for .dds substitution %s (device samples ASTC: %s)",
+		TriTextureRes::GetSubstituteKtx2ForDds() ? "on" : "off", astc ? "yes" : "no" );
+#endif
+
+	// The startup arg textureContainer=auto|dds|ktx2 overrides the policy above on desktop:
+	// - auto (the default, also an absent or unknown value): the policy above.
+	// - dds: never substitute.
 	// - ktx2: substitute when the device samples ASTC; on one that does not, stay on .dds (an ASTC
 	//   upload there would fail) and say so.
-	// The decision is logged at warn level, so it reaches the log at a default echo level.
+	// The mobile builds load .ktx2 only, whatever it says. The outcome is logged at warn level, so
+	// it reaches the log at a default echo level.
+	const std::wstring container = BeOS->GetStartupArgValue( L"textureContainer" );
+	if( !container.empty() && container != L"auto" && container != L"dds" && container != L"ktx2" )
 	{
-		const bool astc = renderContext.GetCaps().SupportsAstcTextures();
-		const std::wstring container = BeOS->GetStartupArgValue( L"textureContainer" );
-		bool substitute = astc;
-		if( container == L"dds" )
-		{
-			substitute = false;
-			CCP_LOGWARN( "Texture container: dds (textureContainer=dds)" );
-		}
-		else if( container == L"ktx2" )
-		{
-			CCP_LOGWARN( astc ? "Texture container: ktx2 (textureContainer=ktx2, device samples ASTC)"
-							  : "Texture container: dds (textureContainer=ktx2, but the device does not sample ASTC)" );
-		}
-		else
-		{
-			if( !container.empty() && container != L"auto" )
-			{
-				CCP_LOGWARN( "textureContainer=%ls is not auto, dds or ktx2; using auto", container.c_str() );
-			}
-			CCP_LOGWARN( astc ? "Texture container: ktx2 (device samples ASTC)"
-							  : "Texture container: dds (device does not sample ASTC)" );
-		}
-		TriTextureRes::SetSubstituteKtx2ForDds( substitute );
+		CCP_LOGWARN( "textureContainer=%ls is not auto, dds or ktx2; using auto", container.c_str() );
 	}
+#if TRINITY_TEXTURES_KTX2_ONLY
+	if( container == L"dds" )
+	{
+		CCP_LOGWARN( "textureContainer=dds has no effect: the mobile builds load .ktx2 only" );
+	}
+#else
+	if( container == L"dds" )
+	{
+		TriTextureRes::SetSubstituteKtx2ForDds( false );
+	}
+	else if( container == L"ktx2" )
+	{
+		TriTextureRes::SetSubstituteKtx2ForDds( astc );
+	}
+#endif
+	CCP_LOGWARN( "Texture container: %s (textureContainer=%ls, device %s ASTC)",
+		TriTextureRes::GetSubstituteKtx2ForDds() ? "ktx2" : "dds",
+		container.empty() ? L"auto" : container.c_str(),
+		astc ? "samples" : "does not sample" );
 
 	return hr;
 }
@@ -373,7 +396,16 @@ bool TriDevice::CreateSimpleDevice(
 	uint32_t adapterToUse = adapter;
 
 	CreateUpscalingTechnique( adapter );
+#if TRINITY_TEXTURES_KTX2_ONLY
+	if( FAILED( CreateDeviceInt( adapterToUse, hwnd, pp ) ) )
+	{
+		// A device CreateDeviceInt refused after creating it (a GPU without ASTC) must not stay
+		// behind; for a device that was never created this does nothing.
+		DestroyRenderContext();
+	}
+#else
 	CreateDeviceInt( adapterToUse, hwnd, pp );
+#endif
 	ReadUpscalingSetup();
 
 	if( !DeviceExists() )
@@ -478,6 +510,9 @@ bool TriDevice::ChangeDevice(
 
 	if( FAILED( CreateDeviceInt( adapter, hWnd, *pp ) ) )
 	{
+#if TRINITY_TEXTURES_KTX2_ONLY
+		DestroyRenderContext();   // a device refused for having no ASTC (CreateDeviceInt)
+#endif
 		return false;
 	}
 	ReadUpscalingSetup();

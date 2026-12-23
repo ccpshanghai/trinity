@@ -358,7 +358,8 @@ MAP_FUNCTION_AND_WRAP(
 	"factory takes a texture variant that exists only as .ktx2.\n"
 	"Device creation sets it from the device's ASTC support and the textureContainer startup\n"
 	"argument, overwriting any earlier value. Loads already started and the factory's cached file\n"
-	"checks keep the value they saw. Meant for tests on a device without ASTC.\n"
+	"checks keep the value they saw. Meant for tests on a desktop device without ASTC: the mobile\n"
+	"builds load .ktx2 only, so there it does nothing.\n"
 	":param substitute: True to prefer the .ktx2 sibling\n" );
 
 MAP_FUNCTION_AND_WRAP(
