@@ -1975,6 +1975,20 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint 
 
 ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned groupDimY, unsigned groupDimZ ) throw( )
 {
+	return DispatchVulkan( groupDimX, groupDimY, groupDimZ, VK_NULL_HANDLE, 0 );
+}
+
+ALResult Tr2RenderContextAL::RunComputeShaderIndirect( Tr2BufferAL& indirectParams, unsigned offset ) throw( )
+{
+	if( !indirectParams.IsValid() )
+	{
+		return E_INVALIDARG;
+	}
+	return DispatchVulkan( 0, 0, 0, indirectParams.m_buffer->GetBufferVulkan(), offset );
+}
+
+ALResult Tr2RenderContextAL::DispatchVulkan( uint32_t groupDimX, uint32_t groupDimY, uint32_t groupDimZ, VkBuffer indirectParams, VkDeviceSize offset )
+{
 	if( m_owner )
 	{
 		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
@@ -2070,7 +2084,16 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 	}
 
 	if( DrawLogEnabled() ) { TrinityALImpl::CountDispatchVulkan(); }
-	vkCmdDispatch( m_commandBuffer, groupDimX, groupDimY, groupDimZ );
+	if( indirectParams != VK_NULL_HANDLE )
+	{
+		// The barrier above also covers these arguments, which a dispatch before this one may
+		// have written.
+		vkCmdDispatchIndirect( m_commandBuffer, indirectParams, offset );
+	}
+	else
+	{
+		vkCmdDispatch( m_commandBuffer, groupDimX, groupDimY, groupDimZ );
+	}
 
 	// And the other side: what this dispatch wrote is visible to whatever comes next.
 	m_owner->CmdPipelineBarrier2Vulkan( m_commandBuffer, &dependencyInfo );

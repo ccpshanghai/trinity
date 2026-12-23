@@ -274,6 +274,61 @@ TEST_F( Compute, CanDispatchCSGroups )
 	output.UnmapForReading( *renderContext );
 }
 
+// The group counts of an indirect dispatch come from a buffer, at an offset, and that buffer may
+// have been written by the dispatch before. The GPU particles sort themselves this way. The Vulkan
+// AL answered E_NOTIMPL, which nothing reports in a release build, and drew them unsorted.
+//
+// The shader leaves 1900 in its output's first element, whatever the number of groups, unless there
+// are none.
+TEST_F( Compute, CanDispatchIndirect )
+{
+	ENSURE_GPU_OR_SKIP
+	uint8_t bytecode[] = {
+#include INCLUDE_SHADER_CODE( GroupShared.cs )
+	};
+	auto signature = Tr2ShaderSignatureAL()
+						 .Add( Tr2ShaderRegisterAL::UAV_BUFFER, METAL_COMPUTE_UAV_REGISTER( 0 ) )
+						 .Add( Tr2ShaderThreadGroupSizeAL( 10, 10, 2 ) );
+	Tr2ShaderAL cs;
+	ASSERT_HRESULT_SUCCEEDED( cs.Create( COMPUTE_SHADER, bytecode, signature, "", *renderContext ) );
+	Tr2ShaderAL shaders[] = { cs };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 1, *renderContext ) );
+
+	const uint32_t untouched = 7;
+	auto dispatch = [&]( Tr2BufferAL& arguments, uint32_t offset, uint32_t& result ) {
+		Tr2BufferAL output;
+		ASSERT_HRESULT_SUCCEEDED( output.Create( PIXEL_FORMAT_R32_UINT, 1, Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, &untouched, *renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), output ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->RunComputeShaderIndirect( arguments, offset ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->ResetResourceBindings() );
+		const uint32_t* data = nullptr;
+		ASSERT_HRESULT_SUCCEEDED( output.MapForReading( data, *renderContext ) );
+		result = data[0];
+		output.UnmapForReading( *renderContext );
+	};
+
+	const uint32_t fixedCounts[] = { 0, 1, 1, 1, 1, 1 };
+	Tr2BufferAL fixedArguments;
+	ASSERT_HRESULT_SUCCEEDED( fixedArguments.Create( PIXEL_FORMAT_R32_UINT, 6, Tr2GpuUsage::DRAW_INDIRECT_ARGS, Tr2CpuUsage::NONE, fixedCounts, *renderContext ) );
+	uint32_t result = 0;
+	ASSERT_NO_FATAL_FAILURE( dispatch( fixedArguments, 0, result ) );
+	EXPECT_EQ( untouched, result ) << "no groups were asked for";
+	ASSERT_NO_FATAL_FAILURE( dispatch( fixedArguments, 3 * sizeof( uint32_t ), result ) );
+	EXPECT_EQ( 1900u, result ) << "one group was asked for, at an offset";
+
+	const uint32_t noGroups[] = { 0, 1, 1 };
+	Tr2BufferAL writtenArguments;
+	ASSERT_HRESULT_SUCCEEDED( writtenArguments.Create( PIXEL_FORMAT_R32_UINT, 3, Tr2GpuUsage::DRAW_INDIRECT_ARGS | Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::NONE, noGroups, *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), writtenArguments ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->RunComputeShader( 1, 1, 1 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->ResetResourceBindings() );
+	ASSERT_NO_FATAL_FAILURE( dispatch( writtenArguments, 0, result ) );
+	EXPECT_EQ( 1900u, result ) << "the dispatch before wrote the group count";
+}
+
 // Two compute programs, dispatched in turn several times in one frame, each into its own output,
 // then a third program made after the first is gone. Every dispatch must run its own program.
 //

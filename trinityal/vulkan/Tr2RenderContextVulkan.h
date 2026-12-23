@@ -202,10 +202,7 @@ public:
 		uint32_t VertexStreamZeroStride ) throw( );
 
 	ALResult RunComputeShader( unsigned groupDimX, unsigned groupDimY, unsigned groupDimZ ) throw( );
-	ALResult RunComputeShaderIndirect( Tr2BufferAL& indirectParams, unsigned offset ) throw( )
-	{
-		return E_NOTIMPL;
-	}
+	ALResult RunComputeShaderIndirect( Tr2BufferAL& indirectParams, unsigned offset ) throw( );
 
 	ALResult DispatchRays( Tr2RtPipelineStateAL&, Tr2RtShaderTableAL&, const wchar_t*, uint32_t, uint32_t, uint32_t )
 	{
@@ -463,6 +460,8 @@ private:
 	// places that must agree, so it is one function.
 	uint32_t SrgbWriteMaskVulkan() const;
 	ALResult BindConstantBuffers( VkPipelineBindPoint bindPoint );
+	// Both dispatches. With `indirectParams` the group counts are read from it, at `offset`.
+	ALResult DispatchVulkan( uint32_t groupDimX, uint32_t groupDimY, uint32_t groupDimZ, VkBuffer indirectParams, VkDeviceSize offset );
 
 	// Four, matching Tr2VertexLayoutAL::m_streamRates. The two arrays are indexed by the
 	// same stream number and CreatePipeline reads them together.
