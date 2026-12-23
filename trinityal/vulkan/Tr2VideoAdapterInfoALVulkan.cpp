@@ -123,6 +123,14 @@ namespace
 		{
 			CCP_AL_LOGERR( "Vulkan validation error: %s", pMessage );
 		}
+#if !defined( __ANDROID__ )
+		// Warnings reach the log too, which on Android the line above does: a run is judged by
+		// its log, and the debugger's output is not in it.
+		else
+		{
+			CCP_AL_LOGWARN( "Vulkan validation warning: %s", pMessage );
+		}
+#endif
 		return VK_FALSE;
 	}
 
