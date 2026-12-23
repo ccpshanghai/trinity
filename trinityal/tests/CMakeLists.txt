@@ -23,6 +23,7 @@ set(_SOURCES
     Ktx2AstcRoundTrip.cpp
     OcclusionQuery.cpp
     PipelineCache.cpp
+    PipelineCacheLifetime.cpp
     Raytracing.cpp
     RenderContext.cpp
     RenderContextCreation.cpp

@@ -6,6 +6,7 @@
 
 #include "Tr2VertexLayoutALVulkan.h"
 #include "Tr2PrimaryRenderContextVulkan.h"
+#include "UtilitiesVulkan.h"
 
 namespace
 {
@@ -120,6 +121,7 @@ namespace TrinityALImpl
 			m_streamCount = std::max( m_streamCount, it->m_stream + 1 );
 		}
 		m_definition = definition;
+		m_pipelineId = NextPipelineIdVulkan();
 		m_isValid = true;
 		return S_OK;
 	}

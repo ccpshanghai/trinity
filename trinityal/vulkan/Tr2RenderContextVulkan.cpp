@@ -194,7 +194,15 @@ size_t Tr2RenderContextAL::RenderPassSource::GetHash() const
 
 size_t Tr2RenderContextAL::PipelineSource::GetHash() const
 {
-	return CcpHashFNV1( this, sizeof( *this ) );
+	// The bytes of this struct name the program and the layout by address, and a pipeline
+	// outlives its program in the cache: a new program at a freed address was drawn with the
+	// old one's pipeline. The ids tell them apart. They have the key's upper half to
+	// themselves, because CcpHashFNV1 is 32 bits and the cache compares nothing but the key.
+	const uint64_t ids[] = {
+		m_shaderProgram.m_program ? m_shaderProgram.m_program->m_pipelineId : 0,
+		m_layout.m_layout ? m_layout.m_layout->m_pipelineId : 0,
+	};
+	return size_t( ( uint64_t( CcpHashFNV1( ids, sizeof( ids ) ) ) << 32 ) | CcpHashFNV1( this, sizeof( *this ) ) );
 }
 
 Tr2RenderContextAL::Tr2RenderContextAL() throw( )

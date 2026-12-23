@@ -10,6 +10,9 @@ struct Tr2MsaaDesc;
 
 namespace TrinityALImpl
 {
+	// A number for a shader program or vertex layout that no other one gets in this process, to
+	// key the pipeline cache with. Any thread.
+	uint64_t NextPipelineIdVulkan();
 
 	// VK_INCOMPLETE means the array was too small and only partly filled. It is a Vulkan
 	// *success* code, so Vk2Al maps it to S_FALSE and CR_RETURN_HR would carry on with a
