@@ -203,6 +203,7 @@ Tr2RenderContextAL::Tr2RenderContextAL() throw( )
 	m_dirtyPass( true ),
 	m_owner( nullptr ),
 	m_readOnlyDepth( false ),
+	m_depthWriteRequested( false ),
 	m_srgbWrite( false ),
 	m_renderingActive( false ),
 	m_commandBuffer( VK_NULL_HANDLE ),
@@ -848,7 +849,8 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 		SetPipelineFieldVulkan( m_pipelineSource.m_depthStencilState.depthTestEnable, VkBool32( value != 0 ) );
 		return S_OK;
 	case Tr2RenderContextEnum::RS_ZWRITEENABLE:
-		SetPipelineFieldVulkan( m_pipelineSource.m_depthStencilState.depthWriteEnable, VkBool32( value != 0 ) );
+		m_depthWriteRequested = value != 0;
+		SetPipelineFieldVulkan( m_pipelineSource.m_depthStencilState.depthWriteEnable, VkBool32( m_depthWriteRequested && !m_readOnlyDepth ) );
 		return S_OK;
 	case Tr2RenderContextEnum::RS_ZFUNC:
 		// Tr2RenderContextEnum's comparisons are the D3D ones, numbered from 1;
@@ -1799,7 +1801,10 @@ ALResult Tr2RenderContextAL::SetPass()
 			depthAttachment.imageView = m_boundDepthStencil.m_texture->GetAttachmentViewVulkan( 0, 0 );
 			depthAttachment.imageLayout = depthLayout;
 			depthAttachment.loadOp = m_renderPassSource.m_rt[0].loadOp;
-			depthAttachment.storeOp = m_renderPassSource.m_rt[0].storeOp;
+			// Nothing to store from a read-only aspect, and STORE counts as a write at the end
+			// of the pass: the next transition out of the read-only layout, which waits for
+			// reads only, would race it (synchronization validation: WRITE_AFTER_WRITE).
+			depthAttachment.storeOp = m_readOnlyDepth ? VK_ATTACHMENT_STORE_OP_NONE : m_renderPassSource.m_rt[0].storeOp;
 			haveDepth = true;
 		}
 		if( aspect & VK_IMAGE_ASPECT_STENCIL_BIT )
@@ -1809,7 +1814,7 @@ ALResult Tr2RenderContextAL::SetPass()
 			stencilAttachment.imageView = m_boundDepthStencil.m_texture->GetAttachmentViewVulkan( 0, 0 );
 			stencilAttachment.imageLayout = depthLayout;
 			stencilAttachment.loadOp = m_renderPassSource.m_rt[0].stencilLoadOp;
-			stencilAttachment.storeOp = m_renderPassSource.m_rt[0].stencilStoreOp;
+			stencilAttachment.storeOp = m_readOnlyDepth ? VK_ATTACHMENT_STORE_OP_NONE : m_renderPassSource.m_rt[0].stencilStoreOp;
 			haveStencil = true;
 		}
 		if( width == 0 )
