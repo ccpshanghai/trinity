@@ -66,16 +66,17 @@ TEST_F( Compute, CanReadCSResult )
 }
 
 
-TEST_F( Compute, DISABLED_CanAddInCS )
+TEST_F( Compute, CanAddInCS )
 {
+	ENSURE_GPU_OR_SKIP
 	uint8_t vsBytecode[] = {
 #include INCLUDE_SHADER_CODE( AddVectors.cs )
 	};
 
 	auto signature = Tr2ShaderSignatureAL()
-						 .Add( Tr2ShaderRegisterAL::UAV_BUFFER, 0 )
-						 .Add( Tr2ShaderRegisterAL::SRV_BUFFER, 0 )
-						 .Add( Tr2ShaderRegisterAL::SRV_BUFFER, 1 )
+						 .Add( Tr2ShaderRegisterAL::UAV_BUFFER, METAL_COMPUTE_UAV_REGISTER( 0 ) )
+						 .Add( Tr2ShaderRegisterAL::SRV_BUFFER, METAL_COMPUTE_SRV_REGISTER( 0 ) )
+						 .Add( Tr2ShaderRegisterAL::SRV_BUFFER, METAL_COMPUTE_SRV_REGISTER( 1 ) )
 						 .Add( Tr2ShaderThreadGroupSizeAL( 1, 1, 1 ) );
 
 	Tr2ShaderAL cs;
@@ -97,9 +98,9 @@ TEST_F( Compute, DISABLED_CanAddInCS )
 	ASSERT_HRESULT_SUCCEEDED( output.Create( PIXEL_FORMAT_R32G32B32A32_FLOAT, 1, Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, nullptr, *renderContext ) );
 
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, 0, arg1 ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, 1, arg2 ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( Tr2RenderContextEnum::COMPUTE_SHADER, 0, output ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, METAL_COMPUTE_SRV_REGISTER( 0 ), arg1 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, METAL_COMPUTE_SRV_REGISTER( 1 ), arg2 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( Tr2RenderContextEnum::COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), output ) );
 
 	ASSERT_HRESULT_SUCCEEDED( renderContext->RunComputeShader( 1, 1, 1 ) );
 
@@ -172,14 +173,15 @@ TEST_F( Compute, CanAddConstantInCS )
 }
 
 
-TEST_F( Compute, DISABLED_CanRead2DTextureInCS )
+TEST_F( Compute, CanRead2DTextureInCS )
 {
+	ENSURE_GPU_OR_SKIP
 	uint8_t vsBytecode[] = {
 #include INCLUDE_SHADER_CODE( SampleTexture.cs )
 	};
 
 	auto signature = Tr2ShaderSignatureAL()
-						 .Add( Tr2ShaderRegisterAL::UAV_BUFFER, 0 )
+						 .Add( Tr2ShaderRegisterAL::UAV_BUFFER, METAL_COMPUTE_UAV_REGISTER( 0 ) )
 						 .Add( Tr2ShaderRegisterAL::SRV_TEXTURE2D, 0 )
 						 .Add( Tr2ShaderRegisterAL::SAMPLER, 0 )
 						 .Add( Tr2ShaderThreadGroupSizeAL( 1, 1, 1 ) );
@@ -222,7 +224,7 @@ TEST_F( Compute, DISABLED_CanRead2DTextureInCS )
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, 0, input ) );
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSampler( Tr2RenderContextEnum::COMPUTE_SHADER, 0, sampl ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( Tr2RenderContextEnum::COMPUTE_SHADER, 0, output ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( Tr2RenderContextEnum::COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), output ) );
 
 	ASSERT_HRESULT_SUCCEEDED( renderContext->RunComputeShader( 1, 1, 1 ) );
 
