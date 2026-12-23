@@ -16,6 +16,7 @@
 extern bool g_requestDeviceDebugLayer;
 extern bool g_requestDebugMarkers;
 extern bool g_requestDred;
+extern bool g_requestGpuBasedValidation;
 extern bool g_dredBreadcrumbsEnabled;
 bool g_gatherPipelineStatistics = false;
 extern ICrashReporter* TrinityALCrashes;
@@ -63,7 +64,7 @@ bool EnableDebugLayer()
 		debugInterface->EnableDebugLayer();
 		if( SUCCEEDED( debugInterface->QueryInterface( IID_PPV_ARGS( &debugInterface1 ) ) ) )
 		{
-			debugInterface1->SetEnableGPUBasedValidation( true );
+			debugInterface1->SetEnableGPUBasedValidation( g_requestGpuBasedValidation );
 		}
 		return true;
 	}

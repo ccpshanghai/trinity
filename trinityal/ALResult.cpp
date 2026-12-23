@@ -10,6 +10,10 @@ bool g_requestDeviceDebugLayer = true;
 bool g_requestDeviceDebugLayer = false;
 #endif
 bool g_requestDred = false;
+
+// With the device debug layer: also turn on DX12's GPU-based validation, which patches every shader
+// and makes a whole scene run some 70 times slower. The other backends do not read it.
+bool g_requestGpuBasedValidation = true;
 ICrashReporter* TrinityALCrashes = nullptr;
 
 // Where the Vulkan backend persists its VkPipelineCache, or null for "do not". Null is
