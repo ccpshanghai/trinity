@@ -66,7 +66,8 @@ bool RenderWindow::Resize( uint32_t width, uint32_t height )
 	DWORD style = WS_OVERLAPPEDWINDOW;
 	RECT rect = { 0, 0, (LONG)width, (LONG)height };
 	::AdjustWindowRect( &rect, style, FALSE );
-	::SetWindowPos( m_handle, HWND_BOTTOM, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER );
+	// SWP_NOSENDCHANGING: DefWindowProc would cut the window down to the size of the desktop.
+	::SetWindowPos( m_handle, HWND_BOTTOM, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOSENDCHANGING );
 	return true;
 }
 
