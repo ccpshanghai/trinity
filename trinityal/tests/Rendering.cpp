@@ -3,6 +3,8 @@
 #include "StdAfx.h"
 #include "WithValidRenderContextFixture.h"
 
+#include <algorithm>
+
 using namespace Tr2RenderContextEnum;
 
 struct Rendering : public WithValidRenderContext
@@ -4048,6 +4050,200 @@ TEST_F( Rendering, SamplesTheMipLevelsOfEveryFilter )
 
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
+}
+
+// For the tests of a render state: draws quads that fill a small target of their own, with the
+// colour ( u, v, 0, 1 ) of their vertices, and counts the pixels.
+struct QuadsOnATarget
+{
+	static const uint32_t SIZE_IN_PIXELS = 64;
+	static const uint32_t PIXELS = SIZE_IN_PIXELS * SIZE_IN_PIXELS;
+	static const uint32_t STRIDE = 5 * sizeof( float );
+
+	Tr2ShaderProgramAL m_program;
+	Tr2BufferAL m_vertices;
+	Tr2VertexLayoutAL m_layout;
+	Tr2TextureAL m_target;
+	Tr2TextureAL m_depth;
+
+	// `vertices` holds four per quad, a triangle strip: x y z u v.
+	void Create( const float* vertices, uint32_t quads, Tr2PrimaryRenderContextAL& renderContext )
+	{
+		Tr2ShaderAL vs;
+		ASSERT_HRESULT_SUCCEEDED( CreateTexCoordAndPositionVS( vs, renderContext ) );
+		Tr2ShaderAL ps;
+		ASSERT_HRESULT_SUCCEEDED( CreateOutputTexCoordPS( ps, renderContext ) );
+		Tr2ShaderAL shaders[] = { vs, ps };
+		ASSERT_HRESULT_SUCCEEDED( m_program.Create( shaders, 2, renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( m_vertices.Create( STRIDE, quads * 4, Tr2GpuUsage::VERTEX_BUFFER, Tr2CpuUsage::NONE, vertices, renderContext ) );
+		Tr2VertexDefinition definition;
+		definition.Add( Tr2VertexDefinition::FLOAT32_3, Tr2VertexDefinition::POSITION );
+		definition.Add( Tr2VertexDefinition::FLOAT32_2, Tr2VertexDefinition::TEXCOORD );
+		ASSERT_HRESULT_SUCCEEDED( m_layout.Create( definition, renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( m_target.Create( Tr2BitmapDimensions( SIZE_IN_PIXELS, SIZE_IN_PIXELS, 1, PIXEL_FORMAT_R8G8B8A8_UNORM ), Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( m_depth.Create( Tr2BitmapDimensions( SIZE_IN_PIXELS, SIZE_IN_PIXELS, 1, PIXEL_FORMAT_D32_FLOAT ), Tr2GpuUsage::DEPTH_STENCIL, renderContext ) );
+	}
+
+	void Begin( uint32_t clearColor, Tr2PrimaryRenderContextAL& renderContext )
+	{
+		ASSERT_HRESULT_SUCCEEDED( renderContext.BeginScene() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.PushRenderTarget() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.PushDepthStencil() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderTarget( m_target ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetDepthStencil( m_depth ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.Clear( CLEARFLAGS_TARGET | CLEARFLAGS_ZBUFFER, clearColor, 1.0f ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetStreamSource( 0, m_vertices, 0, STRIDE ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetVertexLayout( m_layout ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetShaderProgram( m_program ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetTopology( TOP_TRIANGLE_STRIP ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_CULLMODE, CULLMODE_NONE ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_ALPHABLENDENABLE, 0 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_ZENABLE, 1 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_ZWRITEENABLE, 1 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_ZFUNC, CMP_ALWAYS ) );
+	}
+
+	// Ends the drawing and returns how many pixels hold `color` in the bits of `mask`.
+	void End( uint32_t color, uint32_t mask, uint32_t& count, Tr2PrimaryRenderContextAL& renderContext )
+	{
+		ASSERT_HRESULT_SUCCEEDED( renderContext.PopDepthStencil() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.PopRenderTarget() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetShaderProgram( Tr2ShaderProgramAL() ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.EndScene() );
+
+		const void* mapped = nullptr;
+		uint32_t pitch = 0;
+		ASSERT_HRESULT_SUCCEEDED( m_target.MapForReading( Tr2TextureSubresource( 0 ), mapped, pitch, renderContext ) );
+		count = 0;
+		for( uint32_t y = 0; y < SIZE_IN_PIXELS; ++y )
+		{
+			const uint32_t* row = reinterpret_cast<const uint32_t*>( static_cast<const uint8_t*>( mapped ) + y * pitch );
+			count += uint32_t( std::count_if( row, row + SIZE_IN_PIXELS, [=]( uint32_t pixel ) { return ( pixel & mask ) == color; } ) );
+		}
+		m_target.UnmapForReading( renderContext );
+	}
+};
+
+// Depth bias, constant and by slope, on two copies of one sloping quad. The copies have the same
+// depth everywhere, so whether the second is seen is up to the bias alone. Shadow maps are drawn with
+// it, to keep a surface from shadowing itself in stripes. Vulkan ignored all of these states.
+TEST_F( Rendering, DepthBiasMovesASurface )
+{
+	ENSURE_GPU_OR_SKIP
+	// The first is black, the second red.
+	const float vertices[] = {
+		-1, -1, 0.3f, 0, 0, -1, 1, 0.3f, 0, 0, 1, -1, 0.7f, 0, 0, 1, 1, 0.7f, 0, 0,
+		-1, -1, 0.3f, 1, 0, -1, 1, 0.3f, 1, 0, 1, -1, 0.7f, 1, 0, 1, 1, 0.7f, 1, 0
+	};
+	QuadsOnATarget quads;
+	ASSERT_NO_FATAL_FAILURE( quads.Create( vertices, 2, *renderContext ) );
+
+	auto bits = []( float f ) {
+		uint32_t u;
+		memcpy( &u, &f, sizeof( u ) );
+		return u;
+	};
+
+	struct
+	{
+		CompareFunc compare;
+		float constant, slope;
+		bool seen;
+	} const cases[] = {
+		{ CMP_LESS, 0.f, 0.f, false },
+		{ CMP_LESSEQUAL, 0.f, 0.f, true },
+		{ CMP_LESS, -64.f, 0.f, true },
+		{ CMP_LESSEQUAL, 64.f, 0.f, false },
+		{ CMP_LESS, 0.f, -1.f, true },
+		{ CMP_LESSEQUAL, 0.f, 1.f, false },
+		{ CMP_LESS, 0.f, 0.f, false },
+	};
+	for( const auto& c : cases )
+	{
+		ASSERT_NO_FATAL_FAILURE( quads.Begin( 0xff00ff00, *renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->DrawPrimitive( 0, 2 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ZFUNC, c.compare ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_DEPTHBIAS, bits( c.constant ) ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_SLOPESCALEDEPTHBIAS, bits( c.slope ) ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->DrawPrimitive( 4, 2 ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_DEPTHBIAS, 0 ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_SLOPESCALEDEPTHBIAS, 0 ) );
+		uint32_t count = 0;
+		ASSERT_NO_FATAL_FAILURE( quads.End( c.seen ? 0x0000ff : 0, 0xffffff, count, *renderContext ) );
+		EXPECT_EQ( QuadsOnATarget::PIXELS + 0, count ) << "compare " << c.compare << ", bias " << c.constant << ", slope " << c.slope;
+	}
+}
+
+// With clipping off, what lies outside the depth range is drawn, at the range's edge. The sun's shadow
+// map relies on it for casters in front of a split's near plane. Vulkan clipped them away.
+TEST_F( Rendering, DepthClipOffDrawsWhatLiesOutsideTheDepthRange )
+{
+	ENSURE_GPU_OR_SKIP
+	// Red in front of the near plane, green behind the far plane.
+	const float vertices[] = {
+		-1, -1, -0.5f, 1, 0, -1, 1, -0.5f, 1, 0, 1, -1, -0.5f, 1, 0, 1, 1, -0.5f, 1, 0,
+		-1, -1, 1.5f, 0, 1, -1, 1, 1.5f, 0, 1, 1, -1, 1.5f, 0, 1, 1, 1, 1.5f, 0, 1
+	};
+	QuadsOnATarget quads;
+	ASSERT_NO_FATAL_FAILURE( quads.Create( vertices, 2, *renderContext ) );
+
+	struct
+	{
+		bool clip;
+		uint32_t quad;
+		CompareFunc compare; // against the cleared depth of 1
+		bool seen;
+	} const cases[] = {
+		{ true, 0, CMP_ALWAYS, false },
+		{ true, 1, CMP_ALWAYS, false },
+		{ false, 0, CMP_LESS, true },
+		{ false, 1, CMP_EQUAL, true },
+		{ true, 0, CMP_ALWAYS, false },
+	};
+	for( const auto& c : cases )
+	{
+		ASSERT_NO_FATAL_FAILURE( quads.Begin( 0xff000000, *renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ZFUNC, c.compare ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_DEPTH_CLIP_ENABLE, c.clip ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->DrawPrimitive( c.quad * 4, 2 ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_DEPTH_CLIP_ENABLE, 1 ) );
+		uint32_t count = 0;
+		ASSERT_NO_FATAL_FAILURE( quads.End( !c.seen ? 0 : c.quad == 0 ? 0x0000ff : 0x00ff00, 0xffffff, count, *renderContext ) );
+		EXPECT_EQ( QuadsOnATarget::PIXELS + 0, count ) << "clip " << c.clip << ", quad " << c.quad;
+	}
+}
+
+// The alpha channel's own blend factors count only while RS_SEPARATEALPHABLENDENABLE is on; otherwise
+// alpha blends as colour does. On Vulkan, naming one switched it on for good.
+TEST_F( Rendering, SeparateAlphaBlendIsSwitchedOnAndOff )
+{
+	ENSURE_GPU_OR_SKIP
+	const float vertices[] = { -1, -1, 0.5f, 1, 0, -1, 1, 0.5f, 1, 0, 1, -1, 0.5f, 1, 0, 1, 1, 0.5f, 1, 0 };
+	QuadsOnATarget quads;
+	ASSERT_NO_FATAL_FAILURE( quads.Create( vertices, 1, *renderContext ) );
+
+	// Colour keeps the target's 0; alpha becomes the shader's 1 with its own factors, and keeps the
+	// target's 0x40 with colour's.
+	const bool separate[] = { false, true, false, true };
+	for( bool on : separate )
+	{
+		ASSERT_NO_FATAL_FAILURE( quads.Begin( 0x40000000, *renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ALPHABLENDENABLE, 1 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_BLENDOP, BO_ADD ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_SRCBLEND, BM_ZERO ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_DESTBLEND, BM_ONE ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_BLENDOPALPHA, BO_ADD ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_SRCBLENDALPHA, BM_ONE ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_DESTBLENDALPHA, BM_ZERO ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_SEPARATEALPHABLENDENABLE, on ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->DrawPrimitive( 0, 2 ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_SEPARATEALPHABLENDENABLE, 0 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ALPHABLENDENABLE, 0 ) );
+		uint32_t count = 0;
+		ASSERT_NO_FATAL_FAILURE( quads.End( on ? 0xff000000 : 0x40000000, 0xffffffff, count, *renderContext ) );
+		EXPECT_EQ( QuadsOnATarget::PIXELS + 0, count ) << "separate " << on;
+	}
 }
 
 // The three border colours a static sampler can have. Vulkan gave every sampler the transparent one.

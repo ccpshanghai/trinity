@@ -221,6 +221,9 @@ Tr2RenderContextAL::Tr2RenderContextAL() throw( )
 	m_primitiveToVertexCount( 0, 0 ),
 	m_topology( Tr2RenderContextEnum::TOP_TRIANGLES ),
 	m_separateAlphaBlend( false ),
+	m_srcBlendAlpha( VK_BLEND_FACTOR_ONE ),
+	m_dstBlendAlpha( VK_BLEND_FACTOR_ZERO ),
+	m_blendOpAlpha( VK_BLEND_OP_ADD ),
 	m_viewportSet( false )
 {
 	memset( &m_pipelineSource, 0, sizeof( m_pipelineSource ) );
@@ -855,6 +858,30 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 			CullOverride() >= 0 ? VkCullModeFlags( CullOverride() ) : VkCullModeFlags( value - 1 );
 		m_dirtyPso = true;
 		return S_OK;
+	case Tr2RenderContextEnum::RS_DEPTHBIAS:
+	case Tr2RenderContextEnum::RS_ZBIAS:
+	case Tr2RenderContextEnum::RS_SLOPESCALEDEPTHBIAS:
+	{
+		// The value is a float's bits, in the units Vulkan shares with Direct3D: steps of the
+		// depth format, and multiples of the polygon's own slope.
+		VkPipelineRasterizationStateCreateInfo& raster = m_pipelineSource.m_rasterizationState;
+		float& bias = state == Tr2RenderContextEnum::RS_SLOPESCALEDEPTHBIAS ? raster.depthBiasSlopeFactor : raster.depthBiasConstantFactor;
+		memcpy( &bias, &value, sizeof( bias ) );
+		raster.depthBiasEnable = raster.depthBiasConstantFactor != 0.0f || raster.depthBiasSlopeFactor != 0.0f;
+		m_dirtyPso = true;
+		return S_OK;
+	}
+	case Tr2RenderContextEnum::RS_DEPTH_CLIP_ENABLE:
+		// Vulkan's depth clamp is Direct3D's clipping switched off: what lies outside the depth
+		// range is drawn at its edge. The sun's shadow map is drawn like this, or a caster between
+		// the sun and the split's near plane throws no shadow.
+		if( value == 0 && ( !m_owner || !m_owner->m_enabledFeatures.depthClamp ) )
+		{
+			return E_NOTIMPL;
+		}
+		m_pipelineSource.m_rasterizationState.depthClampEnable = value == 0;
+		m_dirtyPso = true;
+		return S_OK;
 	case Tr2RenderContextEnum::RS_ALPHABLENDENABLE:
 		m_pipelineSource.m_attachmentBlend[0].blendEnable = value != 0;
 		m_pipelineSource.m_attachmentBlend[1].blendEnable = value != 0;
@@ -876,33 +903,27 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 			return E_INVALIDARG;
 		}
 		const VkBlendFactor factor = s_blendFactorMap[value];
-		const bool isAlphaState = ( state == Tr2RenderContextEnum::RS_SRCBLENDALPHA ) ||
-								  ( state == Tr2RenderContextEnum::RS_DESTBLENDALPHA );
-		const bool isSource = ( state == Tr2RenderContextEnum::RS_SRCBLEND ) ||
-							  ( state == Tr2RenderContextEnum::RS_SRCBLENDALPHA );
-		if( isAlphaState )
-		{
-			// An explicit alpha factor means the caller wants the two channels to differ,
-			// so stop deriving one from the other. dx12 tracks the same thing.
-			m_separateAlphaBlend = true;
-		}
 		for( uint32_t i = 0; i < RENDER_TARGET_COUNT; ++i )
 		{
 			VkPipelineColorBlendAttachmentState& blend = m_pipelineSource.m_attachmentBlend[i];
-			if( isAlphaState )
+			if( state == Tr2RenderContextEnum::RS_SRCBLEND )
 			{
-				( isSource ? blend.srcAlphaBlendFactor : blend.dstAlphaBlendFactor ) = factor;
+				blend.srcColorBlendFactor = factor;
 			}
-			else
+			else if( state == Tr2RenderContextEnum::RS_DESTBLEND )
 			{
-				( isSource ? blend.srcColorBlendFactor : blend.dstColorBlendFactor ) = factor;
-				if( !m_separateAlphaBlend )
-				{
-					( isSource ? blend.srcAlphaBlendFactor : blend.dstAlphaBlendFactor ) = AlphaFactorFor( factor );
-				}
+				blend.dstColorBlendFactor = factor;
 			}
 		}
-		m_dirtyPso = true;
+		if( state == Tr2RenderContextEnum::RS_SRCBLENDALPHA )
+		{
+			m_srcBlendAlpha = factor;
+		}
+		else if( state == Tr2RenderContextEnum::RS_DESTBLENDALPHA )
+		{
+			m_dstBlendAlpha = factor;
+		}
+		UpdateAlphaBlendVulkan();
 		return S_OK;
 	}
 
@@ -914,26 +935,25 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 			return E_INVALIDARG;
 		}
 		const VkBlendOp op = s_blendOpMap[value];
-		const bool isAlphaState = ( state == Tr2RenderContextEnum::RS_BLENDOPALPHA );
-		for( uint32_t i = 0; i < RENDER_TARGET_COUNT; ++i )
+		if( state == Tr2RenderContextEnum::RS_BLENDOPALPHA )
 		{
-			VkPipelineColorBlendAttachmentState& blend = m_pipelineSource.m_attachmentBlend[i];
-			if( isAlphaState )
+			m_blendOpAlpha = op;
+		}
+		else
+		{
+			for( uint32_t i = 0; i < RENDER_TARGET_COUNT; ++i )
 			{
-				blend.alphaBlendOp = op;
-			}
-			else
-			{
-				blend.colorBlendOp = op;
-				if( !m_separateAlphaBlend )
-				{
-					blend.alphaBlendOp = op;
-				}
+				m_pipelineSource.m_attachmentBlend[i].colorBlendOp = op;
 			}
 		}
-		m_dirtyPso = true;
+		UpdateAlphaBlendVulkan();
 		return S_OK;
 	}
+
+	case Tr2RenderContextEnum::RS_SEPARATEALPHABLENDENABLE:
+		m_separateAlphaBlend = value != 0;
+		UpdateAlphaBlendVulkan();
+		return S_OK;
 
 	case Tr2RenderContextEnum::RS_COLORWRITEENABLE:
 		// D3D's channel bits are R=1, G=2, B=4, A=8, and VkColorComponentFlagBits uses the
@@ -963,6 +983,21 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 	default:
 		return E_NOTIMPL;
 	}
+}
+
+// What the alpha channel blends with: its own factors and operation while
+// RS_SEPARATEALPHABLENDENABLE is on, otherwise what follows from the colour ones. The caller's own
+// are kept either way, for the state to come back on.
+void Tr2RenderContextAL::UpdateAlphaBlendVulkan()
+{
+	for( uint32_t i = 0; i < RENDER_TARGET_COUNT; ++i )
+	{
+		VkPipelineColorBlendAttachmentState& blend = m_pipelineSource.m_attachmentBlend[i];
+		blend.srcAlphaBlendFactor = m_separateAlphaBlend ? m_srcBlendAlpha : AlphaFactorFor( blend.srcColorBlendFactor );
+		blend.dstAlphaBlendFactor = m_separateAlphaBlend ? m_dstBlendAlpha : AlphaFactorFor( blend.dstColorBlendFactor );
+		blend.alphaBlendOp = m_separateAlphaBlend ? m_blendOpAlpha : blend.colorBlendOp;
+	}
+	m_dirtyPso = true;
 }
 
 uint32_t Tr2RenderContextAL::SrgbWriteMaskVulkan() const
@@ -1005,10 +1040,9 @@ ALResult Tr2RenderContextAL::SetRenderStates( const uint32_t* stateValuePairs, u
 		// LESS_OR_EQUAL default and every fragment failed against a depth buffer cleared to the
 		// reversed-Z far plane of 0. A blank frame, from a state nobody asked about.
 		//
-		// Five states in that one block are still E_NOTIMPL here: FILLMODE, ALPHATESTENABLE,
-		// DEPTHBIAS, SLOPESCALEDEPTHBIAS and SEPARATEALPHABLENDENABLE. Each is asked for with the
-		// value this backend already defaults to, which is why skipping them is right and not
-		// merely survivable. Implementing them is AL work, and it is not what this fixes.
+		// Two states in that one block are still E_NOTIMPL here, FILLMODE and ALPHATESTENABLE.
+		// Each is asked for with the value this backend already defaults to, which is why
+		// skipping them is right and not merely survivable.
 		SetRenderState( Tr2RenderContextEnum::RenderState( state ), value );
 	}
 	return S_OK;

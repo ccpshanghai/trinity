@@ -790,6 +790,9 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// the inventory, not a hypothetical one.
 	enabledFeatures.samplerAnisotropy = physicalDevice.features.samplerAnisotropy;
 
+	// RS_DEPTH_CLIP_ENABLE off, which the sun's shadow map is drawn with.
+	enabledFeatures.depthClamp = physicalDevice.features.depthClamp;
+
 	// Tr2PipelineStatsQueryAL cannot be implemented at all without this.
 	enabledFeatures.pipelineStatisticsQuery = physicalDevice.features.pipelineStatisticsQuery;
 

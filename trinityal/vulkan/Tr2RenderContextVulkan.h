@@ -524,10 +524,12 @@ private:
 	Tr2RenderContextEnum::Topology m_topology;
 	TrinityALImpl::Tr2DrawUPHelper m_drawUPHelper;
 
-	// Set once anything names an alpha blend factor or operation explicitly. Until then the
-	// alpha channel follows the colour one, which is D3D9's rule and what the callers above
-	// this layer expect.
+	// RS_SEPARATEALPHABLENDENABLE, and the alpha channel's own blending, used while it is on.
 	bool m_separateAlphaBlend;
+	VkBlendFactor m_srcBlendAlpha;
+	VkBlendFactor m_dstBlendAlpha;
+	VkBlendOp m_blendOpAlpha;
+	void UpdateAlphaBlendVulkan();
 
 	bool m_dirtyPso;
 	bool m_dirtyPass;
