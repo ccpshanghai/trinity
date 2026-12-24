@@ -3,6 +3,10 @@
 #include "StdAfx.h"
 #include "WithValidRenderContextFixture.h"
 
+#include <atomic>
+#include <thread>
+#include <vector>
+
 using namespace Tr2RenderContextEnum;
 
 // Lock, write, Unlock, draw -- twice in one frame, on ONE constant buffer. Both draws must see
@@ -153,6 +157,73 @@ TEST_F( ConstantBufferRename, TwoDrawsInOneFrameEachSeeTheirOwnConstants )
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
 }
+
+#if TRINITY_PLATFORM == TRINITY_VULKAN
+// Constant buffers whose rings grow on several threads at once. The scene's worker threads fill the
+// per-object constants (EveSpaceScene's GetBatchesFromRenderables), each its own buffers, and a ring
+// that grows retires its old buffer into the frame's one list of pending destroys. On Vulkan that list
+// had no lock until 2026-12: entries were lost or written twice, and the driver crashed or found its
+// heap corrupt when the list ran, a few frames later. Every buffer here grows from its first ring to
+// 64 slots in one frame, on eight threads, and the frames after it run the list. Vulkan only: dx11 maps
+// on the device context, which one thread at a time may use.
+TEST_F( ConstantBufferRename, RingsThatGrowOnSeveralThreadsRetireTheirBuffersSafely )
+{
+	const int THREADS = 8;
+	const int BUFFERS = 64; // for each thread
+	const int LOCKS = 48;
+	const int ROUNDS = 4;
+
+	for( int round = 0; round < ROUNDS; ++round )
+	{
+		std::vector<Tr2ConstantBufferAL> buffers( THREADS * BUFFERS );
+		for( Tr2ConstantBufferAL& buffer : buffers )
+		{
+			ASSERT_HRESULT_SUCCEEDED( buffer.Create( sizeof( PerObjectData ), *renderContext ) );
+		}
+
+		std::atomic<int> ready( 0 );
+		std::atomic<int> failed( 0 );
+		std::vector<std::thread> threads;
+		for( int t = 0; t < THREADS; ++t )
+		{
+			threads.emplace_back( [&, t] {
+				++ready;
+				while( ready < THREADS )
+				{
+				}
+				for( int i = 0; i < LOCKS; ++i )
+				{
+					for( int b = 0; b < BUFFERS; ++b )
+					{
+						Tr2ConstantBufferAL& buffer = buffers[t * BUFFERS + b];
+						PerObjectData* data = nullptr;
+						if( FAILED( buffer.Lock( reinterpret_cast<void**>( &data ), *renderContext ) ) || !data )
+						{
+							++failed;
+							continue;
+						}
+						data->x = float( t );
+						data->y = float( i );
+						buffer.Unlock( *renderContext );
+					}
+				}
+			} );
+		}
+		for( std::thread& thread : threads )
+		{
+			thread.join();
+		}
+		EXPECT_EQ( 0, failed );
+
+		// As many frames as can be in flight and one more, so that the list of this frame runs.
+		buffers.clear();
+		for( int frame = 0; frame < 4; ++frame )
+		{
+			ASSERT_HRESULT_SUCCEEDED( renderContext->Present() );
+		}
+	}
+}
+#endif
 
 // More constant sets in one frame than one descriptor pool holds. The Vulkan AL gives every
 // constant change a fresh descriptor set from the frame's pools, 1024 sets a pool; a frame that

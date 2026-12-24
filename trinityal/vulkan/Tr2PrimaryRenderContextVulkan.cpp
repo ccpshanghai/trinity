@@ -2652,8 +2652,15 @@ uint64_t Tr2PrimaryRenderContextAL::GetRenderedFrameNumber() const
 	return rendered > m_flushedFrame ? rendered : m_flushedFrame;
 }
 
+void Tr2PrimaryRenderContextAL::QueueDestroyVulkan( const PendingDestroy& pending )
+{
+	std::lock_guard<std::mutex> lock( m_pendingDestroysMutex );
+	m_frameData[m_frameIndex].pendingDestroys.push_back( pending );
+}
+
 void Tr2PrimaryRenderContextAL::RunPendingDestroysVulkan( std::vector<PendingDestroy>& pendingDestroys )
 {
+	std::lock_guard<std::mutex> lock( m_pendingDestroysMutex );
 	for( const PendingDestroy& pending : pendingDestroys )
 	{
 		if( pending.destroyFunction )

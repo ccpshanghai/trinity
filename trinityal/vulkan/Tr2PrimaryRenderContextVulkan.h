@@ -17,6 +17,7 @@
 #include "Tr2MemoryBlocksVulkan.h"
 
 #include <functional>
+#include <mutex>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -114,6 +115,8 @@ public:
 		( 1 << Tr2RenderContextEnum::HULL_SHADER ) |
 		( 1 << Tr2RenderContextEnum::DOMAIN_SHADER );
 
+	// Destroys `object` once this frame slot's fence has passed. Any thread: the scene's worker
+	// threads fill per-object constants, and a ring that grows there retires its old buffer.
 	template <typename T>
 	void DestroyLaterVulkan( T object, void( VKAPI_CALL *destroyFunction )( VkDevice, T, const VkAllocationCallbacks* ) )
 	{
@@ -121,8 +124,7 @@ public:
 		{
 			return;
 		}
-		PendingDestroy pd = { (VkBuffer)object, (DestroyFunction)destroyFunction };
-		m_frameData[m_frameIndex].pendingDestroys.push_back( pd );
+		QueueDestroyVulkan( { (VkBuffer)object, (DestroyFunction)destroyFunction } );
 	}
 
 	template <typename T>
@@ -137,14 +139,14 @@ public:
 	// Returns `range` to the block pools (or frees its dedicated memory) once this frame slot's
 	// fence has passed, in order with the DestroyLaterVulkan calls around it. An invalid range is
 	// ignored. Every buffer's range goes this way, so no range is reused while the GPU may read it.
+	// Any thread, as DestroyLaterVulkan.
 	void FreeMemoryRangeLaterVulkan( const TrinityALImpl::MemoryRangeVulkan& range )
 	{
 		if( !range.IsValid() )
 		{
 			return;
 		}
-		PendingDestroy pd = { VK_NULL_HANDLE, nullptr, range };
-		m_frameData[m_frameIndex].pendingDestroys.push_back( pd );
+		QueueDestroyVulkan( { VK_NULL_HANDLE, nullptr, range } );
 	}
 
 	// The device's buffer memory pools (Tr2BufferALVulkan, Tr2ConstantBufferALVulkan).
@@ -343,8 +345,9 @@ public:
 	// Decides, counts and carries out the cap case for a ring of `kind` whose next slot was last
 	// taken in `slotFrame`. With g_bufferRingNoOverwriteVulkan on, a slot of an earlier frame is
 	// waited for (WaitForFrameVulkan) and a slot the GPU cannot finish before this frame is
-	// submitted is spilled; nothing is overwritten and the queue is never drained. Main thread,
-	// while a frame is recording.
+	// submitted is spilled; nothing is overwritten and the queue is never drained. While a frame is
+	// recording. The scene's worker threads reach it through constant buffers; two at once may lose a
+	// count, and m_renderedFrameCache then holds an older frame, which only makes a slot look busy.
 	RingSlotAtCapVulkan ClaimRingSlotAtCapVulkan( BufferRingKindVulkan kind, uint64_t slotFrame );
 
 	// Blocks until the GPU has finished every read of frame `frame`, and returns true; false when
@@ -446,7 +449,11 @@ private:
 		DestroyFunction destroyFunction;
 		TrinityALImpl::MemoryRangeVulkan range;
 	};
+	void QueueDestroyVulkan( const PendingDestroy& pending );
 	void RunPendingDestroysVulkan( std::vector<PendingDestroy>& pendingDestroys );
+	// Guards every frame slot's pendingDestroys. m_frameIndex needs no guard: it moves in BeginFrame,
+	// on the main thread, when no worker thread is filling constants.
+	std::mutex m_pendingDestroysMutex;
 
 	TrinityALImpl::Tr2MemoryBlocksVulkan m_memoryBlocks;
 
