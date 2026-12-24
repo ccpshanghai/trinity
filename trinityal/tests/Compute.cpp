@@ -239,13 +239,17 @@ TEST_F( Compute, CanRead2DTextureInCS )
 }
 
 
+namespace
+{
+const uint32_t CUBE_MIPS = 3;
+const uint32_t CUBE_SIZE = 8;
+}
+
 // Fills each mip level through a UAV of its own and reads every one back. The reflection probe does
 // this with a cube and seven levels; Vulkan bound level 0 for all of them. The format is the probe's
 // too: a shader that declares another one writes undefined values.
-static void FillEveryMipLevel( Tr2PrimaryRenderContextAL& renderContext, const Tr2ShaderBytecodeAL& bytecode, Tr2ShaderRegisterAL::RegisterType uavType, Tr2RenderContextEnum::TextureType textureType )
+static void FillEveryMipLevel( Tr2PrimaryRenderContextAL& renderContext, const Tr2ShaderBytecodeAL& bytecode, Tr2ShaderRegisterAL::RegisterType uavType, Tr2RenderContextEnum::TextureType textureType, Tr2TextureAL& texture )
 {
-	const uint32_t MIPS = 3;
-	const uint32_t SIZE = 8;
 	const uint32_t layers = textureType == TEX_TYPE_CUBE ? 6 : 1;
 
 	auto signature = Tr2ShaderSignatureAL()
@@ -258,12 +262,11 @@ static void FillEveryMipLevel( Tr2PrimaryRenderContextAL& renderContext, const T
 	Tr2ShaderProgramAL sp;
 	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 1, renderContext ) );
 
-	Tr2TextureAL texture;
-	ASSERT_HRESULT_SUCCEEDED( texture.Create( Tr2BitmapDimensions( textureType, PIXEL_FORMAT_R11G11B10_FLOAT, SIZE, SIZE, 1, MIPS ), Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( texture.Create( Tr2BitmapDimensions( textureType, PIXEL_FORMAT_R11G11B10_FLOAT, CUBE_SIZE, CUBE_SIZE, 1, CUBE_MIPS ), Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, renderContext ) );
 
 	ASSERT_HRESULT_SUCCEEDED( renderContext.SetShaderProgram( sp ) );
-	Tr2ConstantBufferAL constants[MIPS];
-	for( uint32_t mip = 0; mip < MIPS; ++mip )
+	Tr2ConstantBufferAL constants[CUBE_MIPS];
+	for( uint32_t mip = 0; mip < CUBE_MIPS; ++mip )
 	{
 		// 1, 2, 4 in red and twice that in green: exact in 11-bit floats.
 		const float value[4] = { float( 1 << mip ), float( 2 << mip ), 0.5f, 1.0f };
@@ -278,17 +281,21 @@ static void FillEveryMipLevel( Tr2PrimaryRenderContextAL& renderContext, const T
 		ASSERT_HRESULT_SUCCEEDED( renderContext.RunComputeShader( 1, 1, layers ) );
 	}
 	ASSERT_HRESULT_SUCCEEDED( renderContext.ResetResourceBindings() );
+}
 
+// The levels that FillEveryMipLevel wrote, in every one of `layers` layers.
+static void ExpectEveryMipLevelFilled( Tr2PrimaryRenderContextAL& renderContext, Tr2TextureAL& texture, uint32_t layers )
+{
 	for( uint32_t layer = 0; layer < layers; ++layer )
 	{
-		for( uint32_t mip = 0; mip < MIPS; ++mip )
+		for( uint32_t mip = 0; mip < CUBE_MIPS; ++mip )
 		{
 			// R11G11B10: five exponent bits (bias 15) over six, six and five mantissa bits.
 			const uint32_t expected = ( ( 15 + mip ) << 6 ) | ( ( 16 + mip ) << 17 ) | ( 14u << 27 );
 			const void* data = nullptr;
 			uint32_t pitch = 0;
 			ASSERT_HRESULT_SUCCEEDED( texture.MapForReading( Tr2TextureSubresource( layer, mip ), data, pitch, renderContext ) );
-			const uint32_t size = SIZE >> mip;
+			const uint32_t size = CUBE_SIZE >> mip;
 			uint32_t wrong = 0;
 			for( uint32_t y = 0; y < size; ++y )
 			{
@@ -311,7 +318,9 @@ TEST_F( Compute, WritesEachMipLevelOfATexture )
 	uint8_t bytecode[] = {
 #include INCLUDE_SHADER_CODE( FillTexture.cs )
 	};
-	FillEveryMipLevel( *renderContext, bytecode, Tr2ShaderRegisterAL::UAV_TEXTURE2D, TEX_TYPE_2D );
+	Tr2TextureAL texture;
+	ASSERT_NO_FATAL_FAILURE( FillEveryMipLevel( *renderContext, bytecode, Tr2ShaderRegisterAL::UAV_TEXTURE2D, TEX_TYPE_2D, texture ) );
+	ExpectEveryMipLevelFilled( *renderContext, texture, 1 );
 }
 
 TEST_F( Compute, WritesEachMipLevelOfACube )
@@ -320,7 +329,89 @@ TEST_F( Compute, WritesEachMipLevelOfACube )
 	uint8_t bytecode[] = {
 #include INCLUDE_SHADER_CODE( FillTextureArray.cs )
 	};
-	FillEveryMipLevel( *renderContext, bytecode, Tr2ShaderRegisterAL::UAV_TEXTURE2DARRAY, TEX_TYPE_CUBE );
+	Tr2TextureAL texture;
+	ASSERT_NO_FATAL_FAILURE( FillEveryMipLevel( *renderContext, bytecode, Tr2ShaderRegisterAL::UAV_TEXTURE2DARRAY, TEX_TYPE_CUBE, texture ) );
+	ExpectEveryMipLevelFilled( *renderContext, texture, 6 );
+}
+
+// A subresource range names faces and levels, and all of them are copied. Vulkan copied the first
+// level of the first face, whatever the range said.
+TEST_F( Compute, CopiesEveryLevelAndFaceOfARange )
+{
+	ENSURE_GPU_OR_SKIP
+	uint8_t bytecode[] = {
+#include INCLUDE_SHADER_CODE( FillTextureArray.cs )
+	};
+	Tr2TextureAL source;
+	ASSERT_NO_FATAL_FAILURE( FillEveryMipLevel( *renderContext, bytecode, Tr2ShaderRegisterAL::UAV_TEXTURE2DARRAY, TEX_TYPE_CUBE, source ) );
+
+	const Tr2BitmapDimensions cube( TEX_TYPE_CUBE, PIXEL_FORMAT_R11G11B10_FLOAT, CUBE_SIZE, CUBE_SIZE, 1, CUBE_MIPS );
+	Tr2TextureAL whole;
+	ASSERT_HRESULT_SUCCEEDED( whole.Create( cube, Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::COPY_DESTINATION, Tr2CpuUsage::READ, *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( whole.CopySubresourceRegion( Tr2TextureSubresource(), source, Tr2TextureSubresource(), *renderContext ) );
+	ExpectEveryMipLevelFilled( *renderContext, whole, 6 );
+
+	// The same in two halves, each a range of three faces.
+	Tr2TextureAL halves;
+	ASSERT_HRESULT_SUCCEEDED( halves.Create( cube, Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::COPY_DESTINATION, Tr2CpuUsage::READ, *renderContext ) );
+	for( uint32_t first = 0; first < 6; first += 3 )
+	{
+		Tr2TextureSubresource range;
+		range.m_startFace = first;
+		range.m_endFace = first + 3;
+		ASSERT_HRESULT_SUCCEEDED( halves.CopySubresourceRegion( range, source, range, *renderContext ) );
+	}
+	ExpectEveryMipLevelFilled( *renderContext, halves, 6 );
+}
+
+// The reflection probe fills level 0 of a cube and generates the rest. Vulkan did so for the first
+// face only, and the light of the other five directions was missing from every hull.
+TEST_F( Compute, GeneratesTheMipsOfEveryCubeFace )
+{
+	ENSURE_GPU_OR_SKIP
+	uint8_t bytecode[] = {
+#include INCLUDE_SHADER_CODE( FillTextureArray.cs )
+	};
+	auto signature = Tr2ShaderSignatureAL()
+						 .Add( Tr2ShaderRegisterAL::UAV_TEXTURE2DARRAY, METAL_COMPUTE_UAV_REGISTER( 0 ) )
+						 .Add( Tr2ShaderRegisterAL::CONSTANT_BUFFER, 1 )
+						 .Add( Tr2ShaderThreadGroupSizeAL( 8, 8, 1 ) );
+	Tr2ShaderAL cs;
+	ASSERT_HRESULT_SUCCEEDED( cs.Create( COMPUTE_SHADER, bytecode, signature, "", *renderContext ) );
+	Tr2ShaderAL shaders[] = { cs };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 1, *renderContext ) );
+
+	Tr2TextureAL texture;
+	ASSERT_HRESULT_SUCCEEDED( texture.Create( Tr2BitmapDimensions( TEX_TYPE_CUBE, PIXEL_FORMAT_R11G11B10_FLOAT, CUBE_SIZE, CUBE_SIZE, 1, CUBE_MIPS ), Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::RENDER_TARGET | Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, *renderContext ) );
+
+	const float value[4] = { 1.0f, 2.0f, 0.5f, 1.0f };
+	Tr2ConstantBufferAL constants;
+	ASSERT_HRESULT_SUCCEEDED( constants.Create( sizeof( value ), *renderContext ) );
+	void* data = nullptr;
+	ASSERT_HRESULT_SUCCEEDED( constants.Lock( &data, *renderContext ) );
+	memcpy( data, value, sizeof( value ) );
+	ASSERT_HRESULT_SUCCEEDED( constants.Unlock( *renderContext ) );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetConstants( constants, COMPUTE_SHADER, 1 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), texture ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->RunComputeShader( 1, 1, 6 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->ResetResourceBindings() );
+	ASSERT_HRESULT_SUCCEEDED( texture.GenerateMipMaps( *renderContext ) );
+
+	const uint32_t expected = ( 15u << 6 ) | ( 16u << 17 ) | ( 14u << 27 );
+	for( uint32_t face = 0; face < 6; ++face )
+	{
+		for( uint32_t mip = 0; mip < CUBE_MIPS; ++mip )
+		{
+			const void* texel = nullptr;
+			uint32_t pitch = 0;
+			ASSERT_HRESULT_SUCCEEDED( texture.MapForReading( Tr2TextureSubresource( face, mip ), texel, pitch, *renderContext ) );
+			EXPECT_EQ( expected, *static_cast<const uint32_t*>( texel ) ) << "face " << face << ", mip " << mip;
+			texture.UnmapForReading( *renderContext );
+		}
+	}
 }
 
 TEST_F( Compute, CanDispatchCSGroups )
