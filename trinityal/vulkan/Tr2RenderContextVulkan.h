@@ -585,7 +585,9 @@ public:
 protected:
 	static const uint32_t RENDER_TARGET_COUNT = 4;
 	Tr2TextureAL m_boundRenderTargets[RENDER_TARGET_COUNT];
-	std::vector<Tr2TextureAL> m_rtStack[RENDER_TARGET_COUNT];
+	// The cube face or array layer of each that is drawn into.
+	uint32_t m_boundRenderTargetSlices[RENDER_TARGET_COUNT] = {};
+	std::vector<std::pair<Tr2TextureAL, uint32_t>> m_rtStack[RENDER_TARGET_COUNT];
 
 	// Tracked even though binding one is still E_NOTIMPL, so that the push/pop pairing is
 	// already correct when SetDepthStencil grows a real implementation.

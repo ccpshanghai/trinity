@@ -319,6 +319,7 @@ void Tr2RenderContextAL::Destroy() throw( )
 	for( uint32_t i = 0; i < RENDER_TARGET_COUNT; ++i )
 	{
 		m_boundRenderTargets[i] = Tr2TextureAL();
+		m_boundRenderTargetSlices[i] = 0;
 		m_rtStack[i].clear();
 	}
 	m_boundDepthStencil = Tr2TextureAL();
@@ -509,7 +510,7 @@ ALResult Tr2RenderContextAL::Clear(
 			EndRenderPassVulkan();
 			m_boundRenderTargets[slot].m_texture->TransitionForTransferWriteVulkan( m_commandBuffer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL );
 
-			VkImageSubresourceRange subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+			VkImageSubresourceRange subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, m_boundRenderTargetSlices[slot], 1 };
 			vkCmdClearColorImage( m_commandBuffer, m_boundRenderTargets[slot].m_texture->GetImageVulkan(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clearColor, 1, &subresourceRange );
 
 			m_dirtyPass = true;
@@ -1037,7 +1038,7 @@ ALResult Tr2RenderContextAL::SetRenderTarget( const Tr2TextureAL& renderTarget, 
 	// went into Final Result, and an EVE scene of 43 draws a frame put nothing on the swap
 	// chain. dx12 compares the texture itself here (Tr2RenderContextDx12.cpp:985); this is
 	// that comparison, on the image rather than the wrapper for the back buffer's sake.
-	if( !SameImageVulkan( renderTarget, m_boundRenderTargets[slot] ) )
+	if( !SameImageVulkan( renderTarget, m_boundRenderTargets[slot] ) || slice != m_boundRenderTargetSlices[slot] )
 	{
 		m_dirtyPass = true;
 	}
@@ -1053,6 +1054,7 @@ ALResult Tr2RenderContextAL::SetRenderTarget( const Tr2TextureAL& renderTarget, 
 		++g_drawLogBindCount;
 	}
 	m_boundRenderTargets[slot] = renderTarget;
+	m_boundRenderTargetSlices[slot] = slice;
 
 	// A new render target gets a viewport of its own size, as on Metal
 	// (Tr2RenderContextMetal.mm, SetRenderTarget). Tr2EffectStateManager::SetRenderTarget resets
@@ -1166,7 +1168,7 @@ ALResult Tr2RenderContextAL::PushRenderTarget( uint32_t slot ) throw()
 	{
 		return E_INVALIDARG;
 	}
-	m_rtStack[slot].push_back( m_boundRenderTargets[slot] );
+	m_rtStack[slot].push_back( { m_boundRenderTargets[slot], m_boundRenderTargetSlices[slot] } );
 	return S_OK;
 }
 
@@ -1180,9 +1182,9 @@ ALResult Tr2RenderContextAL::PopRenderTarget( uint32_t slot ) throw()
 	{
 		return E_INVALIDCALL;
 	}
-	Tr2TextureAL rt = m_rtStack[slot].back();
+	const auto rt = m_rtStack[slot].back();
 	m_rtStack[slot].pop_back();
-	return SetRenderTarget( rt, slot );
+	return SetRenderTarget( rt.first, slot, rt.second );
 }
 
 ALResult Tr2RenderContextAL::PushDepthStencil() throw()
@@ -1667,10 +1669,8 @@ ALResult Tr2RenderContextAL::SetPass()
 		attachment.resolveMode = VK_RESOLVE_MODE_NONE;
 		if( m_renderPassSource.m_rt[i + 1].format != VK_FORMAT_UNDEFINED && m_boundRenderTargets[i].IsValid() )
 		{
-			// Mip 0, slice 0: nothing in the AL binds a render target at another level yet,
-			// and the slice argument to SetRenderTarget is not plumbed through either. Both
-			// belong with mip generation, which is a separate cluster.
-			attachment.imageView = m_boundRenderTargets[i].m_texture->GetAttachmentViewVulkan( 0, 0, ( srgbMask & ( 1u << i ) ) != 0 );
+			// Mip 0: nothing in the AL binds a render target at another level.
+			attachment.imageView = m_boundRenderTargets[i].m_texture->GetAttachmentViewVulkan( 0, m_boundRenderTargetSlices[i], ( srgbMask & ( 1u << i ) ) != 0 );
 			attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 			attachment.loadOp = m_renderPassSource.m_rt[i + 1].loadOp;
 			attachment.storeOp = m_renderPassSource.m_rt[i + 1].storeOp;
