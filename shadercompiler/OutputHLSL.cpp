@@ -770,6 +770,32 @@ CodeStream& operator<<( CodeStream& os, const Type& type )
 	return os;
 }
 
+// A read-write texture bound to a register, whose elements are not one 32-bit integer. Those keep
+// the format dxc gives them (R32ui, R32i): Interlocked functions work on nothing else, and SPIR-V
+// requires the format to be named for them (VUID-StandaloneSpirv-OpImageTexelPointer-04658).
+static bool CanDropStorageImageFormat( const Symbol& symbol )
+{
+	switch( symbol.type.builtInType )
+	{
+	case OP_RWTEXTURE1D:
+	case OP_RWTEXTURE1DARRAY:
+	case OP_RWTEXTURE2D:
+	case OP_RWTEXTURE2DARRAY:
+	case OP_RWTEXTURE3D:
+	case OP_RWTEXTURE3DARRAY:
+		break;
+	default:
+		return false;
+	}
+	if( symbol.registerSpecifier.empty() )
+	{
+		return false;
+	}
+	const Type* element = symbol.type.templateParameter;
+	const bool isInteger = element && ( element->builtInType == OP_UINT || element->builtInType == OP_INT );
+	return !( isInteger && element->width <= 1 );
+}
+
 CodeStream& operator<<( CodeStream& os, const HLSL& hlsl )
 {
 	auto node = hlsl.node;
@@ -931,6 +957,10 @@ CodeStream& operator<<( CodeStream& os, const HLSL& hlsl )
 		case OP_NOPERSPECTIVE:
 			os << "noperspective ";
 			break;
+		}
+		if( os.storageImagesWithoutFormat && CanDropStorageImageFormat( *node->GetSymbol() ) )
+		{
+			os << "[[vk::image_format(\"unknown\")]] ";
 		}
 		os << node->GetSymbol()->type << " " << node->GetSymbol()->name;
 		if( node->GetChildOrNull( 0 ) )

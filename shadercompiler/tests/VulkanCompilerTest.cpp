@@ -120,6 +120,29 @@ float4 MainPS( float2 uv : TEXCOORD0 ) : SV_Target
 technique T0 { pass P0 { PixelShader = compile ps_5_0 MainPS(); } }
 )";
 
+// Storage images of every kind the compiler tells apart: float vectors and scalars, an integer
+// vector, and the scalar integers Interlocked functions work on -- as a texture and as a buffer.
+const char* STORAGE_IMAGES_EFFECT = R"(
+RWTexture2DArray<float4> Colour;
+RWTexture2D<float> Depth;
+RWTexture2D<uint2> Pairs;
+RWTexture2D<uint> Counter;
+RWBuffer<uint> Total;
+
+[numthreads( 8, 8, 1 )]
+void MainCS( uint3 id : SV_DispatchThreadID )
+{
+	uint previous;
+	InterlockedAdd( Counter[id.xy], 1, previous );
+	InterlockedAdd( Total[0], 1 );
+	Colour[id] = float4( 1, 2, 3, 4 );
+	Depth[id.xy] = Depth[id.xy] + 1;
+	Pairs[id.xy] = uint2( previous, 0 );
+}
+
+technique T0 { pass P0 { ComputeShader = compile cs_5_0 MainCS(); } }
+)";
+
 EffectData CompileSpirv( const char* src )
 {
 	EffectCompilerDX11 compiler;
@@ -312,7 +335,7 @@ TEST( VulkanCompiler, EmitsSpirvForEveryStage )
 		const uint32_t* words = ShaderWords( stage, wordCount );
 		ASSERT_GE( wordCount, 5u );
 		EXPECT_EQ( words[0], 0x07230203u );      // SPIR-V magic
-		EXPECT_EQ( words[1], 0x00010600u );      // SPIR-V 1.6 = vulkan1.3
+		EXPECT_EQ( words[1], 0x00010300u );      // SPIR-V 1.3: the Adreno 740 fails on 1.4 and later
 	}
 }
 
@@ -406,4 +429,27 @@ TEST( VulkanCompiler, ASecondResourceArrayIsRefusedRatherThanMisbound )
 	EXPECT_FALSE( compiled );
 	EXPECT_NE( output.find( "NormalMaps" ), std::string::npos ) << output;
 	EXPECT_NE( output.find( "register space 2" ), std::string::npos ) << output;
+}
+
+TEST( VulkanCompiler, StorageImagesNameNoFormatUnlessAtomicsNeedOne )
+{
+	EffectData data = CompileSpirv( STORAGE_IMAGES_EFFECT );
+	ASSERT_EQ( data.techniques[0].passes[0].stages.size(), 1u );
+	size_t wordCount = 0;
+	const uint32_t* words = ShaderWords( data.techniques[0].passes[0].stages[0], wordCount );
+
+	// OpTypeImage: result, sampled type, dim, depth, arrayed, multisampled, sampled (2 = storage), format.
+	const uint32_t OP_TYPE_IMAGE = 25, UNKNOWN = 0, R32UI = 33;
+	std::map<uint32_t, int> formats;
+	for( size_t i = 5; i < wordCount; i += std::max<size_t>( words[i] >> 16, 1u ) )
+	{
+		if( ( words[i] & 0xFFFF ) == OP_TYPE_IMAGE && words[i + 7] == 2 )
+		{
+			++formats[words[i + 8]];
+		}
+	}
+	// Colour, Depth and Pairs have none. Counter and Total keep the one their atomics need.
+	EXPECT_EQ( formats[UNKNOWN], 3 );
+	EXPECT_EQ( formats[R32UI], 2 );
+	EXPECT_EQ( formats.size(), 2u );
 }

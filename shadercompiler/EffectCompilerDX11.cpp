@@ -1488,6 +1488,7 @@ bool EffectCompilerDX11::CompileEffect( const char* source, size_t sourceLength,
 				}
 
 				CompilerInputStream os( state, ShadingLanguage::HLSL );
+				os.storageImagesWithoutFormat = compileOptions.spirv;
 				os << HLSL{ state.GetTree(), &state.GetSymbolTable() };
 
 				std::string entryPoint = ToString( shaderNode->GetChild( 1 )->GetSymbol()->name );
