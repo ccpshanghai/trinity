@@ -530,6 +530,7 @@ private:
 	VkBlendFactor m_dstBlendAlpha;
 	VkBlendOp m_blendOpAlpha;
 	void UpdateAlphaBlendVulkan();
+	void FillBufferVulkan( VkBuffer buffer, uint32_t value );
 
 	bool m_dirtyPso;
 	bool m_dirtyPass;

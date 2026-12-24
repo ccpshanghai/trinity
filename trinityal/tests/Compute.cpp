@@ -3,6 +3,8 @@
 #include "StdAfx.h"
 #include "WithValidRenderContextFixture.h"
 
+#include <algorithm>
+
 #if TRINITY_PLATFORM_SUPPORTS_COMPUTE
 
 struct Compute : public WithValidRenderContext
@@ -236,6 +238,31 @@ TEST_F( Compute, CanRead2DTextureInCS )
 	EXPECT_EQ( 10.0f, data[0] );
 	EXPECT_EQ( 2.5f, data[1] );
 	output.UnmapForReading( *renderContext );
+}
+
+// Each clear waits for the one before it, and the reader for the last. Nothing ordered them on
+// Vulkan; the validation layer says so when it checks synchronization.
+TEST_F( Compute, ClearsABufferAgain )
+{
+	ENSURE_GPU_OR_SKIP
+	const uint32_t count = 64;
+	Tr2BufferAL buffer;
+	ASSERT_HRESULT_SUCCEEDED( buffer.Create( PIXEL_FORMAT_R32_UINT, count, Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, nullptr, *renderContext ) );
+
+	auto expectAll = [&]( uint32_t expected ) {
+		const uint32_t* data = nullptr;
+		ASSERT_HRESULT_SUCCEEDED( buffer.MapForReading( data, *renderContext ) );
+		EXPECT_EQ( int( count ), int( std::count( data, data + count, expected ) ) ) << "expected " << expected << ", the first is " << data[0];
+		buffer.UnmapForReading( *renderContext );
+	};
+
+	const uint32_t first[4] = { 1, 1, 1, 1 };
+	const uint32_t second[4] = { 2, 2, 2, 2 };
+	ASSERT_HRESULT_SUCCEEDED( renderContext->ClearUav( buffer, first ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->ClearUav( buffer, second ) );
+	ASSERT_NO_FATAL_FAILURE( expectAll( 2 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->ClearUav( buffer, first ) );
+	ASSERT_NO_FATAL_FAILURE( expectAll( 1 ) );
 }
 
 

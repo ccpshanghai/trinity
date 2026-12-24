@@ -1512,9 +1512,7 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2BufferAL& buffer, const float va
 	}
 	uint32_t bits;
 	memcpy( &bits, &values[0], sizeof( bits ) );
-
-	EndRenderPassVulkan();
-	vkCmdFillBuffer( m_commandBuffer, buffer.m_buffer->GetBufferVulkan(), 0, VK_WHOLE_SIZE, bits );
+	FillBufferVulkan( buffer.m_buffer->GetBufferVulkan(), bits );
 	return S_OK;
 }
 
@@ -1529,10 +1527,46 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2BufferAL& buffer, const uint32_t
 	{
 		return E_INVALIDARG;
 	}
-
-	EndRenderPassVulkan();
-	vkCmdFillBuffer( m_commandBuffer, buffer.m_buffer->GetBufferVulkan(), 0, VK_WHOLE_SIZE, values[0] );
+	FillBufferVulkan( buffer.m_buffer->GetBufferVulkan(), values[0] );
 	return S_OK;
+}
+
+// A dispatch orders itself against everything around it. A clear next to a draw, or to another
+// clear -- the light lists are cleared once for each view -- has nothing but what is recorded here.
+void Tr2RenderContextAL::FillBufferVulkan( VkBuffer buffer, uint32_t value )
+{
+	// Transfer commands and barriers are illegal inside a render pass; SetPass reopens it.
+	EndRenderPassVulkan();
+
+	// The stages of CopySubBuffer, plus the clear's own.
+	const VkPipelineStageFlags2 users =
+		VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
+		VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+
+	VkBufferMemoryBarrier2 barrier = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+	barrier.srcStageMask = users;
+	barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+	barrier.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+	barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.buffer = buffer;
+	barrier.offset = 0;
+	barrier.size = VK_WHOLE_SIZE;
+	VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	dependencyInfo.bufferMemoryBarrierCount = 1;
+	dependencyInfo.pBufferMemoryBarriers = &barrier;
+	m_owner->CmdPipelineBarrier2Vulkan( m_commandBuffer, &dependencyInfo );
+
+	vkCmdFillBuffer( m_commandBuffer, buffer, 0, VK_WHOLE_SIZE, value );
+
+	barrier.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+	barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	barrier.dstStageMask = users;
+	barrier.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
+		VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
+		VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	m_owner->CmdPipelineBarrier2Vulkan( m_commandBuffer, &dependencyInfo );
 }
 
 // The copy Tr2SuballocatedBuffer::Expand grows a buffer with -- the shared buffer every
