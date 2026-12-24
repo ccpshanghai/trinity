@@ -780,6 +780,9 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// have unless writes-without-format is available.
 	// VUID-RuntimeSpirv-NonWritable-06340 and the fragmentStoresAndAtomics rule.
 	enabledFeatures.shaderStorageImageWriteWithoutFormat = physicalDevice.features.shaderStorageImageWriteWithoutFormat;
+	// The shader compiler declares storage images without a format (OutputHLSL.cpp), and an effect
+	// that reads one back, such as the fog's froxels, needs this half too.
+	enabledFeatures.shaderStorageImageReadWithoutFormat = physicalDevice.features.shaderStorageImageReadWithoutFormat;
 	enabledFeatures.fragmentStoresAndAtomics = physicalDevice.features.fragmentStoresAndAtomics;
 
 	// Tr2SamplerStateAL sets anisotropyEnable from the AL description, and without the

@@ -74,6 +74,8 @@ set(_SHADERS_DX11
     Shaders.DX11/AddConstantToBuffer.csh
     Shaders.DX11/AddVectors.csh
     Shaders.DX11/ConstantColor.psh
+    Shaders.DX11/FillTexture.csh
+    Shaders.DX11/FillTextureArray.csh
     Shaders.DX11/GroupShared.csh
     Shaders.DX11/InstancedRendering.vsh
     Shaders.DX11/LoadMsaaTexture.psh
@@ -95,6 +97,8 @@ set(_SHADERS_DX12
     Shaders.DX12/ClosestHit.rsh
     Shaders.DX12/ClosestHitWithMaterial.rsh
     Shaders.DX12/ConstantColor.psh
+    Shaders.DX12/FillTexture.csh
+    Shaders.DX12/FillTextureArray.csh
     Shaders.DX12/GroupShared.csh
     Shaders.DX12/InstancedRendering.vsh
     Shaders.DX12/LoadMsaaTexture.psh
@@ -118,6 +122,8 @@ set(_SHADERS_METAL
     Shaders.metal/ClosestHit.rsh
     Shaders.metal/ClosestHitWithMaterial.rsh
     Shaders.metal/ConstantColor.psh
+    Shaders.metal/FillTexture.csh
+    Shaders.metal/FillTextureArray.csh
     Shaders.metal/GroupShared.csh
     Shaders.metal/InstancedRendering.vsh
     Shaders.metal/LoadMsaaTexture.psh
@@ -140,6 +146,8 @@ set(_SHADERS_VULKAN
     Shaders.vulkan/AddConstantToBuffer.csh
     Shaders.vulkan/AddVectors.csh
     Shaders.vulkan/ConstantColor.psh
+    Shaders.vulkan/FillTexture.csh
+    Shaders.vulkan/FillTextureArray.csh
     Shaders.vulkan/GroupShared.csh
     Shaders.vulkan/InstancedRendering.vsh
     Shaders.vulkan/LoadMsaaTexture.psh

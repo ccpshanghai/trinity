@@ -239,6 +239,90 @@ TEST_F( Compute, CanRead2DTextureInCS )
 }
 
 
+// Fills each mip level through a UAV of its own and reads every one back. The reflection probe does
+// this with a cube and seven levels; Vulkan bound level 0 for all of them. The format is the probe's
+// too: a shader that declares another one writes undefined values.
+static void FillEveryMipLevel( Tr2PrimaryRenderContextAL& renderContext, const Tr2ShaderBytecodeAL& bytecode, Tr2ShaderRegisterAL::RegisterType uavType, Tr2RenderContextEnum::TextureType textureType )
+{
+	const uint32_t MIPS = 3;
+	const uint32_t SIZE = 8;
+	const uint32_t layers = textureType == TEX_TYPE_CUBE ? 6 : 1;
+
+	auto signature = Tr2ShaderSignatureAL()
+						 .Add( uavType, METAL_COMPUTE_UAV_REGISTER( 0 ) )
+						 .Add( Tr2ShaderRegisterAL::CONSTANT_BUFFER, 1 )
+						 .Add( Tr2ShaderThreadGroupSizeAL( 8, 8, 1 ) );
+	Tr2ShaderAL cs;
+	ASSERT_HRESULT_SUCCEEDED( cs.Create( COMPUTE_SHADER, bytecode, signature, "", renderContext ) );
+	Tr2ShaderAL shaders[] = { cs };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 1, renderContext ) );
+
+	Tr2TextureAL texture;
+	ASSERT_HRESULT_SUCCEEDED( texture.Create( Tr2BitmapDimensions( textureType, PIXEL_FORMAT_R11G11B10_FLOAT, SIZE, SIZE, 1, MIPS ), Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, renderContext ) );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetShaderProgram( sp ) );
+	Tr2ConstantBufferAL constants[MIPS];
+	for( uint32_t mip = 0; mip < MIPS; ++mip )
+	{
+		// 1, 2, 4 in red and twice that in green: exact in 11-bit floats.
+		const float value[4] = { float( 1 << mip ), float( 2 << mip ), 0.5f, 1.0f };
+		ASSERT_HRESULT_SUCCEEDED( constants[mip].Create( sizeof( value ), renderContext ) );
+		void* data = nullptr;
+		ASSERT_HRESULT_SUCCEEDED( constants[mip].Lock( &data, renderContext ) );
+		memcpy( data, value, sizeof( value ) );
+		ASSERT_HRESULT_SUCCEEDED( constants[mip].Unlock( renderContext ) );
+
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetConstants( constants[mip], COMPUTE_SHADER, 1 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetUav( COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), texture, mip ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.RunComputeShader( 1, 1, layers ) );
+	}
+	ASSERT_HRESULT_SUCCEEDED( renderContext.ResetResourceBindings() );
+
+	for( uint32_t layer = 0; layer < layers; ++layer )
+	{
+		for( uint32_t mip = 0; mip < MIPS; ++mip )
+		{
+			// R11G11B10: five exponent bits (bias 15) over six, six and five mantissa bits.
+			const uint32_t expected = ( ( 15 + mip ) << 6 ) | ( ( 16 + mip ) << 17 ) | ( 14u << 27 );
+			const void* data = nullptr;
+			uint32_t pitch = 0;
+			ASSERT_HRESULT_SUCCEEDED( texture.MapForReading( Tr2TextureSubresource( layer, mip ), data, pitch, renderContext ) );
+			const uint32_t size = SIZE >> mip;
+			uint32_t wrong = 0;
+			for( uint32_t y = 0; y < size; ++y )
+			{
+				auto row = reinterpret_cast<const uint32_t*>( static_cast<const uint8_t*>( data ) + y * pitch );
+				for( uint32_t x = 0; x < size; ++x )
+				{
+					wrong += row[x] != expected;
+				}
+			}
+			EXPECT_EQ( 0u, wrong ) << "mip " << mip << ", layer " << layer << ": expected 0x" << std::hex << expected
+								   << ", the first texel is 0x" << *static_cast<const uint32_t*>( data );
+			texture.UnmapForReading( renderContext );
+		}
+	}
+}
+
+TEST_F( Compute, WritesEachMipLevelOfATexture )
+{
+	ENSURE_GPU_OR_SKIP
+	uint8_t bytecode[] = {
+#include INCLUDE_SHADER_CODE( FillTexture.cs )
+	};
+	FillEveryMipLevel( *renderContext, bytecode, Tr2ShaderRegisterAL::UAV_TEXTURE2D, TEX_TYPE_2D );
+}
+
+TEST_F( Compute, WritesEachMipLevelOfACube )
+{
+	ENSURE_GPU_OR_SKIP
+	uint8_t bytecode[] = {
+#include INCLUDE_SHADER_CODE( FillTextureArray.cs )
+	};
+	FillEveryMipLevel( *renderContext, bytecode, Tr2ShaderRegisterAL::UAV_TEXTURE2DARRAY, TEX_TYPE_CUBE );
+}
+
 TEST_F( Compute, CanDispatchCSGroups )
 {
 	ENSURE_GPU_OR_SKIP
