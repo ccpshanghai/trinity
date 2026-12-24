@@ -6,6 +6,12 @@
 
 #include <cstdio>
 
+#ifdef _WIN32
+#include <initguid.h>
+#include <devguid.h>
+#include <setupapi.h>
+#endif
+
 namespace
 {
 
@@ -43,30 +49,30 @@ bool GetHexIdFromDeviceId( const char* deviceId, uint32_t& deviceIdHex )
 	return sscanf_s( found + strlen( deviceIdPrefix ), "%x", &deviceIdHex ) == 1;
 }
 
-const char* GetRegistryPathToLocalMachine( const char* registryPath )
-{
-	const char* rootPath = "\\Registry\\Machine\\";
-	if( strncmp( registryPath, rootPath, strlen( rootPath ) ) == 0 )
-	{
-		return registryPath + strlen( rootPath );
-	}
-	else
-	{
-		return registryPath;
-	}
-}
-
+// Asks for the display adapters that are present, not for the ones the desktop shows something on
+// (EnumDisplayDevices): in a remote session the desktop is on Microsoft's virtual adapter, and the
+// GPU that renders is not among them.
 bool GetDeviceRegistryKey( uint32_t deviceId, std::string& keyPath )
 {
-	DISPLAY_DEVICE dd;
-	dd.cb = sizeof( DISPLAY_DEVICE );
-
-	for( int i = 0; EnumDisplayDevices( nullptr, i, &dd, 0 ); ++i )
+	HDEVINFO devices = SetupDiGetClassDevsA( &GUID_DEVCLASS_DISPLAY, nullptr, nullptr, DIGCF_PRESENT );
+	if( devices == INVALID_HANDLE_VALUE )
 	{
+		return false;
+	}
+	ON_BLOCK_EXIT_WITH_UNUSED( [&] { SetupDiDestroyDeviceInfoList( devices ); } );
+
+	SP_DEVINFO_DATA data = { sizeof( SP_DEVINFO_DATA ) };
+	for( DWORD i = 0; SetupDiEnumDeviceInfo( devices, i, &data ); ++i )
+	{
+		// The hardware ids are a list of strings; the first is the most specific and names the device.
+		char hardwareIds[1024] = {};
+		char driver[256] = {};
 		uint32_t device;
-		if( GetHexIdFromDeviceId( dd.DeviceID, device ) && device == deviceId )
+		if( SetupDiGetDeviceRegistryPropertyA( devices, &data, SPDRP_HARDWAREID, nullptr, reinterpret_cast<BYTE*>( hardwareIds ), sizeof( hardwareIds ) - 1, nullptr ) &&
+			GetHexIdFromDeviceId( hardwareIds, device ) && device == deviceId &&
+			SetupDiGetDeviceRegistryPropertyA( devices, &data, SPDRP_DRIVER, nullptr, reinterpret_cast<BYTE*>( driver ), sizeof( driver ) - 1, nullptr ) )
 		{
-			keyPath = GetRegistryPathToLocalMachine( dd.DeviceKey );
+			keyPath = std::string( "SYSTEM\\CurrentControlSet\\Control\\Class\\" ) + driver;
 			return true;
 		}
 	}
