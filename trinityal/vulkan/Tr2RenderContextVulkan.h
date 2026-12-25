@@ -14,6 +14,7 @@
 #include "../Tr2RenderContextEnum.h"
 #include "../Tr2DrawUPHelper.h"
 #include "../include/Tr2ConstantBufferAL.h"
+#include "Tr2FrameConstantsVulkan.h"
 #include "Tr2ResourceBindingsVulkan.h"
 #include "../include/Tr2TextureAL.h"
 #include "../include/Tr2VertexLayoutAL.h"
@@ -33,11 +34,12 @@
 extern bool g_bindingCacheVulkan;
 
 // True (default): descriptor set 0, the constant buffers, is declared UNIFORM_BUFFER_DYNAMIC for
-// every program that can take it (Tr2ShaderProgramAL::Create), so one set per program layout and
-// buffers serves every slot of those buffers, and a Lock moves only the dynamic offset. False keeps
-// set 0 UNIFORM_BUFFER for every program. Read once, when the device is created: a program's layouts
-// are fixed when it is created. TRINITY_VULKAN_DYNAMIC_CONSTANTS=0 or 1 overrides it for the device
-// being created. trinity exposes it as the setting vulkanDynamicConstants.
+// every program that can take it (Tr2ShaderProgramAL::Create), so one set per program layout, blocks
+// of constant memory and buffer sizes serves every place in those blocks, and new contents move only
+// the dynamic offset. False keeps set 0 UNIFORM_BUFFER for every program. Read once, when the device
+// is created: a program's layouts are fixed when it is created. TRINITY_VULKAN_DYNAMIC_CONSTANTS=0 or
+// 1 overrides it for the device being created. trinity exposes it as the setting
+// vulkanDynamicConstants.
 extern bool g_dynamicConstantsVulkan;
 
 class Tr2ConstantBufferAL;
@@ -589,13 +591,11 @@ private:
 	// never traces never constructs a pipeline wrapper.
 	std::unique_ptr<Tr2RtPipelineStateAL> m_rtPipelineSource;
 
-	// Constant-buffer bindings (descriptor set 0), keyed by binding number. Set
-	// by SetConstants, written to a descriptor set and bound at SetPipeline time.
-	// What SetConstants bound, per binding number, and what the current descriptor set was
-	// last written with. The buffer is held live rather than as a VkBuffer handle because
-	// its contents MOVE: every Lock takes a fresh slot (Tr2ConstantBufferALVulkan), so the
-	// offset a descriptor has to carry is only known at bind time, and a slot that differs
-	// from the one last written is what marks the set dirty.
+	// Constant-buffer bindings (descriptor set 0), keyed by binding number: what SetConstants
+	// bound, and what the current descriptor set was last written with there (a null buffer when it
+	// names none of the caller's). SetConstants keeps the buffer itself, because where its contents
+	// are is only known once a draw commits them to the frame's constant memory
+	// (Tr2FrameConstantsVulkan); a place the set does not name is what outdates the set.
 	struct ConstantBinding
 	{
 		std::shared_ptr<TrinityALImpl::Tr2ConstantBufferAL> buffer;
@@ -604,11 +604,28 @@ private:
 		VkDeviceSize writtenRange = 0;
 	};
 	std::map<uint32_t, ConstantBinding> m_constantBuffers;
+	// The current set has to be looked up or written again, whatever its record says.
 	bool m_constantsDirty;
-	// A pool's budget of constant descriptor sets: one per SetConstants (or per Lock of a
-	// bound buffer) that changes something. 64 was enough while every object read the same
-	// constants; with each object bound at its own slot the EVE scene needs a few hundred. A
-	// frame that needs more takes another pool of the same size from its group.
+	// A binding of the program a draw is recorded with, once its constants are committed.
+	struct CommittedConstantVulkan
+	{
+		uint32_t number = 0;
+		// The caller's binding; null when SetConstants never set it.
+		ConstantBinding* bound = nullptr;
+		// Empty when nothing is set, or when the buffer that is set has been destroyed.
+		TrinityALImpl::ConstantPlacementVulkan placement;
+		// The bytes a shader may read: the buffer's size, at most maxUniformBufferRange.
+		VkDeviceSize range = 0;
+	};
+	// Every constant binding of the program, in binding-number order. Kept between draws so a draw
+	// allocates nothing.
+	std::vector<CommittedConstantVulkan> m_committedConstants;
+	// Fills m_committedConstants for `program`. On failure the frame may already hold some of the
+	// contents, but no descriptor set or record of one has changed.
+	ALResult CommitConstantsVulkan( const TrinityALImpl::Tr2ShaderProgramAL& program );
+	// A pool's budget of constant descriptor sets. With static set 0 every draw whose constants are
+	// at another place takes one, so a frame of several thousand draws needs several pools. A frame
+	// that needs more takes another pool of the same size from its group.
 	static const uint32_t CONSTANT_SETS_PER_POOL = 1024;
 
 	// The pools constant sets come from: one group per frame in flight, reset once the GPU
@@ -640,16 +657,16 @@ private:
 	std::vector<VkWriteDescriptorSet> m_constantWrites;
 	std::vector<VkDescriptorBufferInfo> m_constantBufferInfos;
 	std::vector<uint64_t> m_constantKey;
-	// Fills the scratch writes and the key above for `program`'s constant bindings, for a set
-	// not named yet, and records each binding's slot as written.
-	void ResolveConstantSetVulkan( const TrinityALImpl::Tr2ShaderProgramAL& program, VkDescriptorSetLayout layout );
-	// The same for a program whose set 0 is UNIFORM_BUFFER_DYNAMIC: every binding its layout
-	// declares is written, a buffer from offset 0 over one slot's range, and a binding the caller
-	// has not set gets the device's constant placeholder. The key is the layout, then per binding
-	// its buffer and range; the slots are the dynamic offsets, which the key leaves out.
-	void ResolveDynamicConstantSetVulkan( const TrinityALImpl::Tr2ShaderProgramAL& program, VkDescriptorSetLayout layout );
-	// The dynamic offsets of `program`'s bindings in binding-number order, the order
-	// vkCmdBindDescriptorSets takes them in: each set buffer's current slot, 0 for the placeholder.
+	// Fills the scratch writes and the key above from `constants`, for a set not named yet. A
+	// binding without a placement is not written.
+	void ResolveConstantSetVulkan( const std::vector<CommittedConstantVulkan>& constants, VkDescriptorSetLayout layout );
+	// The same for a program whose set 0 is UNIFORM_BUFFER_DYNAMIC: every binding is written, from
+	// offset 0 of its block over the buffer's range, and one without a placement gets the device's
+	// constant placeholder. The key is the layout, then per binding its block and range; the places
+	// in the blocks are the dynamic offsets, which the key leaves out.
+	void ResolveDynamicConstantSetVulkan( const std::vector<CommittedConstantVulkan>& constants, VkDescriptorSetLayout layout );
+	// The dynamic offsets of the program's bindings in binding-number order, the order
+	// vkCmdBindDescriptorSets takes them in: each placement's offset, 0 for the placeholder.
 	std::vector<uint32_t> m_constantDynamicOffsets;
 
 public:

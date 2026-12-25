@@ -14,17 +14,31 @@
 #include "../include/upscaling/Tr2UpscalingAL.h"
 #include "../Tr2AdapterStructures.h"
 #include "RecordingPointVulkan.h"
+#include "Tr2FrameConstantsVulkan.h"
 #include "Tr2MemoryBlocksVulkan.h"
 
+#include <CcpThread.h>
+#include <atomic>
 #include <functional>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
-// The most slots a constant-buffer or renaming vertex/index-buffer ring grows to; at the cap a
-// busy slot is waited for or spilled (Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan).
-// Default 4096; values below 1 count as 1. Read at every Lock and MapForWriting, so a change
-// applies from the next one. trinity exposes it as the setting vulkanRenameSlotCap.
+// 1: AssertRenderThreadVulkan stops the process when the render context's unlocked state is used
+// from another thread than the render thread; 0: it compiles to nothing. On in builds with asserts;
+// the CMake option of the same name turns it on in any other build.
+#ifndef TRINITYAL_CHECK_RENDER_THREAD
+#if CCP_ASSERT_ENABLED
+#define TRINITYAL_CHECK_RENDER_THREAD 1
+#else
+#define TRINITYAL_CHECK_RENDER_THREAD 0
+#endif
+#endif
+
+// The most slots a renaming vertex/index-buffer ring grows to; at the cap a busy slot is waited
+// for or spilled (Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan). Default 4096; values below
+// 1 count as 1. Read at every MapForWriting, so a change applies from the next one. trinity
+// exposes it as the setting vulkanRenameSlotCap.
 extern uint32_t g_bufferRingSlotCapVulkan;
 
 // g_bufferRingSlotCapVulkan as the rings use it: at least 1.
@@ -114,6 +128,26 @@ public:
 		( 1 << Tr2RenderContextEnum::HULL_SHADER ) |
 		( 1 << Tr2RenderContextEnum::DOMAIN_SHADER );
 
+	// Guards state of the render context that has no lock: the deferred destruction lists, the
+	// buffer rings at their cap, the upload memory and the frame's constant memory. The render
+	// thread is the one that created the device or, if later, began the last frame. On any other
+	// thread this logs `what` and both thread ids and stops the process where it is, so that a
+	// debugger or crash dump shows the caller. Does nothing unless TRINITYAL_CHECK_RENDER_THREAD
+	// is 1, and before the first device.
+	void AssertRenderThreadVulkan( const char* what ) const
+	{
+#if TRINITYAL_CHECK_RENDER_THREAD
+		const CcpThreadId_t renderThread = m_renderThread.load( std::memory_order_relaxed );
+		if( renderThread != CcpThreadId_t() && renderThread != CcpGetCurrentThreadId() )
+		{
+			StopOnWrongThreadVulkan( what, renderThread );
+		}
+#else
+		(void)what;
+#endif
+	}
+
+	// Destroys `object` once this frame slot's fence has passed. Render thread only.
 	template <typename T>
 	void DestroyLaterVulkan( T object, void( VKAPI_CALL *destroyFunction )( VkDevice, T, const VkAllocationCallbacks* ) )
 	{
@@ -121,6 +155,7 @@ public:
 		{
 			return;
 		}
+		AssertRenderThreadVulkan( "DestroyLaterVulkan" );
 		PendingDestroy pd = { (VkBuffer)object, (DestroyFunction)destroyFunction };
 		m_frameData[m_frameIndex].pendingDestroys.push_back( pd );
 	}
@@ -136,18 +171,20 @@ public:
 
 	// Returns `range` to the block pools (or frees its dedicated memory) once this frame slot's
 	// fence has passed, in order with the DestroyLaterVulkan calls around it. An invalid range is
-	// ignored. Every buffer's range goes this way, so no range is reused while the GPU may read it.
+	// ignored. Every range of a buffer that is released while the device lives goes this way, so
+	// none is reused while the GPU may read it. Render thread only.
 	void FreeMemoryRangeLaterVulkan( const TrinityALImpl::MemoryRangeVulkan& range )
 	{
 		if( !range.IsValid() )
 		{
 			return;
 		}
+		AssertRenderThreadVulkan( "FreeMemoryRangeLaterVulkan" );
 		PendingDestroy pd = { VK_NULL_HANDLE, nullptr, range };
 		m_frameData[m_frameIndex].pendingDestroys.push_back( pd );
 	}
 
-	// The device's buffer memory pools (Tr2BufferALVulkan, Tr2ConstantBufferALVulkan).
+	// The device's buffer memory pools (Tr2BufferALVulkan, Tr2FrameConstantsVulkan).
 	TrinityALImpl::Tr2MemoryBlocksVulkan& GetMemoryBlocksVulkan()
 	{
 		return m_memoryBlocks;
@@ -155,6 +192,16 @@ public:
 	const TrinityALImpl::Tr2MemoryBlocksVulkan& GetMemoryBlocksVulkan() const
 	{
 		return m_memoryBlocks;
+	}
+
+	// The memory the commands of the frame being recorded read constant buffers from.
+	TrinityALImpl::Tr2FrameConstantsVulkan& GetFrameConstantsVulkan()
+	{
+		return m_frameConstants;
+	}
+	const TrinityALImpl::Tr2FrameConstantsVulkan& GetFrameConstantsVulkan() const
+	{
+		return m_frameConstants;
 	}
 
 	VkBuffer GetZeroBufferVulkan() const;
@@ -326,7 +373,6 @@ public:
 	// The buffer rings whose cap events are counted apart.
 	enum BufferRingKindVulkan
 	{
-		BUFFER_RING_CONSTANT,  // Tr2ConstantBufferAL::Lock
 		BUFFER_RING_VERTEX,    // Tr2BufferAL::MapForWriting of a renaming vertex or index buffer
 		BUFFER_RING_KIND_COUNT
 	};
@@ -343,7 +389,7 @@ public:
 	// Decides, counts and carries out the cap case for a ring of `kind` whose next slot was last
 	// taken in `slotFrame`. With g_bufferRingNoOverwriteVulkan on, a slot of an earlier frame is
 	// waited for (WaitForFrameVulkan) and a slot the GPU cannot finish before this frame is
-	// submitted is spilled; nothing is overwritten and the queue is never drained. Main thread,
+	// submitted is spilled; nothing is overwritten and the queue is never drained. Render thread,
 	// while a frame is recording.
 	RingSlotAtCapVulkan ClaimRingSlotAtCapVulkan( BufferRingKindVulkan kind, uint64_t slotFrame );
 
@@ -361,10 +407,11 @@ public:
 	void ResetBufferRingEventCountsVulkan();
 
 	// Sizes the buffer rings ahead of a load, so their first frames do not grow them:
-	// - `constantSlots` and `vertexSlots`: the slots a lockable constant buffer and a renaming
-	//   vertex/index buffer start with, for buffers created from then on. Clamped to at least 2
-	//   and at most the slot cap (vulkanRenameSlotCap) when that is 2 or more. 0 keeps the current
-	//   count; the default is 4.
+	// - `constantSlots`: accepted and ignored. Constant buffers have no ring; the frame's constant
+	//   memory (GetFrameConstantsVulkan) grows by whole blocks and keeps them.
+	// - `vertexSlots`: the slots a renaming vertex/index buffer starts with, for buffers created
+	//   from then on. Clamped to at least 2 and at most the slot cap (vulkanRenameSlotCap) when
+	//   that is 2 or more. 0 keeps the current count; the default is 4.
 	// - `uploadBytes`: each frame slot's upload chunk grows to at least this size now, and a chunk
 	//   that is replaced later is never made smaller. 0 changes nothing.
 	// - `descriptorPools`: each frame slot gets at least this many constant descriptor pools now.
@@ -372,11 +419,7 @@ public:
 	// Holds until the device is destroyed. Main thread, while a frame is recording: a chunk the
 	// recording frame or an earlier one may still read is retired through DestroyLaterVulkan.
 	ALResult ReserveBufferRingsVulkan( uint32_t constantSlots, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools );
-	// The slot counts ReserveBufferRingsVulkan set, for Tr2ConstantBufferAL and Tr2BufferAL.
-	uint32_t GetInitialConstantSlotsVulkan() const
-	{
-		return m_initialConstantSlots;
-	}
+	// The slot count ReserveBufferRingsVulkan set, for Tr2BufferAL.
 	uint32_t GetInitialRenameSlotsVulkan() const
 	{
 		return m_initialRenameSlots;
@@ -411,8 +454,8 @@ public:
 		return m_pipelines.size() + m_pipelinesByKey.size();
 	}
 
-	// The device's minUniformBufferOffsetAlignment, for a constant buffer that hands out
-	// slots of itself at offsets (Tr2ConstantBufferALVulkan). Never below 16.
+	// The device's minUniformBufferOffsetAlignment, which every constant buffer's place in the
+	// frame's constant memory is aligned to. Never below 16.
 	VkDeviceSize GetUniformBufferOffsetAlignmentVulkan() const;
 
 	// trinity's upscaling contract (Tr2UpscalingAL.h). The primary context owns the one live
@@ -449,6 +492,16 @@ private:
 	void RunPendingDestroysVulkan( std::vector<PendingDestroy>& pendingDestroys );
 
 	TrinityALImpl::Tr2MemoryBlocksVulkan m_memoryBlocks;
+	TrinityALImpl::Tr2FrameConstantsVulkan m_frameConstants;
+
+	// AssertRenderThreadVulkan's render thread; 0 before the first device. Atomic because the
+	// threads the check is there to catch read it.
+	std::atomic<CcpThreadId_t> m_renderThread{ CcpThreadId_t() };
+	void NoteRenderThreadVulkan()
+	{
+		m_renderThread.store( CcpGetCurrentThreadId(), std::memory_order_relaxed );
+	}
+	void StopOnWrongThreadVulkan( const char* what, CcpThreadId_t renderThread ) const;
 
 	struct FrameData 
 	{
@@ -565,7 +618,6 @@ private:
 	uint64_t m_pipelinesPrepared[PIPELINE_KIND_COUNT];
 
 	// ReserveBufferRingsVulkan's sizes.
-	uint32_t m_initialConstantSlots;
 	uint32_t m_initialRenameSlots;
 	VkDeviceSize m_uploadReserve;
 

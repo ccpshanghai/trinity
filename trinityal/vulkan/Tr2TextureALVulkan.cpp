@@ -462,7 +462,7 @@ namespace TrinityALImpl
 			if( m_memory )
 			{
 				m_owner->DestroyLaterVulkan( m_memory, vkFreeMemory );
-				// Nulled, as Tr2BufferAL::Destroy and Tr2ConstantBufferAL::Destroy do: the
+				// Nulled, as Tr2BufferAL::Destroy does: the
 				// destructor calls Destroy again, and everything else this clears below made
 				// a second pass a no-op -- except the memory, which was queued a second time.
 				// One VkDeviceMemory freed twice at the end of every validated app run on

@@ -5,6 +5,7 @@
 
 #include "Resources/TriGeometryRes.h"
 
+#include "ContinueOnMainThread.h"
 #include "Tr2Renderer.h"
 #include "Shader/Tr2Shader.h"
 #include "Shader/Parameter/Tr2GeometryBufferParameter.h"
@@ -180,6 +181,12 @@ void Tr2RaytracingMesh::UpdateRtMesh( TriGeometryRes* geometry, uint32_t meshInd
 	if( m_geometry != geometry || m_meshIndex != meshIndex )
 	{
 		//Geometry has changed, invalidate everything.
+		if( m_geometry && m_geometry != geometry )
+		{
+			// This runs on worker threads, and the last reference destroys GPU resources. The queued
+			// action holds a reference until the main thread drops it.
+			ContinueOnMainThread( [released = m_geometry]() {} );
+		}
 		m_geometry = geometry;
 		m_meshIndex = meshIndex;
 		m_screenSize = screenSize;

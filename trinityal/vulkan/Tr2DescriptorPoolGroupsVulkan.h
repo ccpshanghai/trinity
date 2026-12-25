@@ -27,8 +27,9 @@ class Tr2PrimaryRenderContextAL;
 //   A group also remembers sets by what was written into them (Find, Remember), so a frame can
 //   bind a set again instead of writing the same one twice. The caller's key names everything the
 //   set was written with: the layout and each descriptor's handles. What a key names is destroyed
-//   through DestroyLaterVulkan, which runs in a later frame, so within the frame no handle in a
-//   key can come to mean another object. The sets are forgotten when their pools are reset.
+//   through DestroyLaterVulkan, which runs in a later frame, or only with the device (the blocks of
+//   constant memory), so within the frame no handle in a key can come to mean another object. The
+//   sets are forgotten when their pools are reset.
 //
 //   Shared by the resource bindings (set 1) and the render context's constant buffers (set 0);
 //   each owns its own groups, with its own pool shape.
@@ -61,10 +62,6 @@ public:
 	// Offers `set`, which Allocate returned in the frame now recording and which has been written
 	// with what `key` names, for later Finds of that frame. The set must not be written again.
 	void Remember( const std::vector<uint64_t>& key, uint64_t keyHash, VkDescriptorSet set ) throw();
-
-	// Forgets every remembered set of the frame now recording, for a caller that has to rewrite
-	// one of them.
-	void ForgetCached() throw();
 
 	// Makes sure there are at least `groups` groups of at least `pools` pools of shape `standard`,
 	// so frames that need no more create none while they record. Only adds pools, never resets

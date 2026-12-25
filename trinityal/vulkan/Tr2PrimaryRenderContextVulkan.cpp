@@ -564,7 +564,6 @@ Tr2PrimaryRenderContextAL::Tr2PrimaryRenderContextAL()
 	m_bufferRingEvents(),
 	m_pipelinesCreated(),
 	m_pipelinesPrepared(),
-	m_initialConstantSlots( 4 ),
 	m_initialRenameSlots( 4 ),
 	m_uploadReserve( 0 ),
 	m_needsSwapChainRebuild( false ),
@@ -647,6 +646,8 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	Tr2WindowHandle  focusWindow,
 	const Tr2PresentParametersAL& presentationParameters )
 {
+	// Before Destroy, which queues what the old device still holds.
+	NoteRenderThreadVulkan();
 	Destroy();
 
 	VkInstance instance;
@@ -1400,6 +1401,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 {
 	Tr2RenderContextAL::Destroy();
 
+	m_commandBufferRecording = false;
 	m_recordingFrame = 0;
 	m_flushedFrame = 0;
 	m_renderedFrameCache = 0;
@@ -1454,6 +1456,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 	}
 	DestroyUploadVulkan();
 	DestroyRtScratchVulkan();
+	m_frameConstants.Destroy( m_device, m_memoryBlocks );
 	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
 	{
 		if( m_frameData[i].commandBuffer != VK_NULL_HANDLE )
@@ -2413,6 +2416,7 @@ ALResult Tr2PrimaryRenderContextAL::AllocateUploadVulkan( VkDeviceSize size, VkD
 
 ALResult Tr2PrimaryRenderContextAL::AllocateUploadChunkVulkan( VkDeviceSize size, VkDeviceSize addressAlignment, VkBuffer& buffer, VkDeviceSize& offset, void*& mapped )
 {
+	AssertRenderThreadVulkan( "AllocateUploadChunkVulkan" );
 	UploadChunk& chunk = m_upload[m_frameIndex];
 	// 16-byte aligned starts: nothing a vkCmdCopyBuffer source needs, everything a caller
 	// writing vectors through the pointer is happier with. An address the GPU reads is aligned
@@ -2485,7 +2489,7 @@ ALResult Tr2PrimaryRenderContextAL::ReplaceUploadChunkVulkan( UploadChunk& chunk
 	return S_OK;
 }
 
-ALResult Tr2PrimaryRenderContextAL::ReserveBufferRingsVulkan( uint32_t constantSlots, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools )
+ALResult Tr2PrimaryRenderContextAL::ReserveBufferRingsVulkan( uint32_t, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools )
 {
 	// A ring needs two slots to rename at all; one slot is a buffer written in place.
 	const uint32_t cap = BufferRingSlotCapVulkan();
@@ -2493,10 +2497,6 @@ ALResult Tr2PrimaryRenderContextAL::ReserveBufferRingsVulkan( uint32_t constantS
 		slots = std::max( slots, 2u );
 		return cap >= 2 ? std::min( slots, cap ) : slots;
 	};
-	if( constantSlots )
-	{
-		m_initialConstantSlots = clampSlots( constantSlots );
-	}
 	if( vertexSlots )
 	{
 		m_initialRenameSlots = clampSlots( vertexSlots );
@@ -2709,6 +2709,7 @@ bool Tr2PrimaryRenderContextAL::WaitForFrameVulkan( uint64_t frame )
 
 Tr2PrimaryRenderContextAL::RingSlotAtCapVulkan Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan( BufferRingKindVulkan kind, uint64_t slotFrame )
 {
+	AssertRenderThreadVulkan( "ClaimRingSlotAtCapVulkan" );
 	if( !g_bufferRingNoOverwriteVulkan )
 	{
 		++m_bufferRingEvents[kind][BUFFER_RING_OVERWRITE];
@@ -2721,6 +2722,17 @@ Tr2PrimaryRenderContextAL::RingSlotAtCapVulkan Tr2PrimaryRenderContextAL::ClaimR
 	}
 	++m_bufferRingEvents[kind][BUFFER_RING_SPILL];
 	return RingSlotAtCapVulkan::SPILL;
+}
+
+void Tr2PrimaryRenderContextAL::StopOnWrongThreadVulkan( const char* what, CcpThreadId_t renderThread ) const
+{
+	CCP_AL_LOGERR( "vulkan: %s called on thread %llu, but the render thread is %llu; this state has no lock, stopping", what,
+		(unsigned long long)CcpGetCurrentThreadId(), (unsigned long long)renderThread );
+#ifdef _MSC_VER
+	__debugbreak();
+#else
+	__builtin_trap();
+#endif
 }
 
 void Tr2PrimaryRenderContextAL::ResetBufferRingEventCountsVulkan()
@@ -2736,6 +2748,8 @@ void Tr2PrimaryRenderContextAL::ResetBufferRingEventCountsVulkan()
 
 ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 {
+	NoteRenderThreadVulkan();
+
 	// The one place that is between frames by construction, so the one place a rebuild can
 	// happen. Anything Present discovered too late to act on lands here.
 	if( m_needsSwapChainRebuild )
@@ -2802,6 +2816,9 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 
 	RunPendingDestroysVulkan( m_frameData[m_frameIndex].pendingDestroys );
 
+	// Before the acquire, which can fail and leave the frame unbegun: the slot's blocks are taken
+	// back whenever its fence wait has passed.
+	m_frameConstants.BeginFrame( m_frameIndex, m_recordingFrame, m_renderedFrameCache );
 
 	CR_RETURN_HR( Vk2Al( vkAcquireNextImageKHR( m_device, m_swapChain, UINT64_MAX, m_frameData[m_frameIndex].imageAvailableSemaphore, VK_NULL_HANDLE, &m_currentImage ) ) );
 	// The fence above has been waited on, so nothing submitted for this slot is still in

@@ -110,7 +110,8 @@ namespace TrinityALImpl
 	// A buffer whose memory comes from the render context's block pools (Tr2MemoryBlocksVulkan),
 	// bound at the range's offset. `memoryUsage` only decides where the memory statistics count it.
 	// On failure both handles come back empty. Release with DestroyLaterVulkan( buffer ) and then
-	// FreeMemoryRangeLaterVulkan( range ).
+	// FreeMemoryRangeLaterVulkan( range ), or at teardown, with the device idle, with
+	// vkDestroyBuffer and then Tr2MemoryBlocksVulkan::Free.
 	ALResult CreatePooledBufferVulkan( VkBuffer& buffer, MemoryRangeVulkan& range, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags memoryProperty, MemoryUsageVulkan memoryUsage, Tr2PrimaryRenderContextAL& renderContext );
 	ALResult CreateImage( VkImage& image, VkDeviceMemory& memory, const Tr2BitmapDimensions& desc, const Tr2MsaaDesc& msaa, VkImageUsageFlags usage, VkImageCreateFlags flags, VkMemoryPropertyFlagBits memoryProperty, Tr2PrimaryRenderContextAL& renderContext );
 

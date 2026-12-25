@@ -144,16 +144,6 @@ void Tr2DescriptorPoolGroups::Remember( const std::vector<uint64_t>& key, uint64
 }
 
 // --------------------------------------------------------------------------------------
-void Tr2DescriptorPoolGroups::ForgetCached() throw()
-{
-	if( m_activeGroup != SIZE_MAX )
-	{
-		m_groups[m_activeGroup].sets.clear();
-		m_groups[m_activeGroup].keys.clear();
-	}
-}
-
-// --------------------------------------------------------------------------------------
 ALResult Tr2DescriptorPoolGroups::AddPool( Tr2PrimaryRenderContextAL& owner, const PoolShape& shape, PoolGroup& group ) throw()
 {
 	VkDescriptorPoolCreateInfo poolInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };

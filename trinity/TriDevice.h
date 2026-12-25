@@ -287,7 +287,7 @@ private:
 	Vector2 GetRenderResolution( uint32_t upscalingContextId );
 	PTr2UpscalingTechniqueInfoStructureList m_supportedUpscalingTechniques;
 
-	// ProbeBufferRing's rings and readbacks; null while no probe runs. Defined only on Vulkan.
+	// ProbeBufferRing's buffers and readbacks; null while no probe runs. Defined only on Vulkan.
 	std::shared_ptr<TriDeviceBufferRingProbe> m_bufferRingProbe;
 
 	bool SetPresentParameters( unsigned adapter, const Tr2PresentParametersAL& pp );
@@ -316,26 +316,28 @@ private:
 	// rebuild of presentation (RefreshDeviceResources, SetBackBufferSize, SetOutputWindow).
 	std::string GetPresentMode();
 
-	// What the constant-buffer and vertex/index-buffer rings did at their slot cap (the setting
-	// vulkanRenameSlotCap) since the device was created or ResetBufferRingOverflows, by key:
-	// constantWaits, constantSpills, constantOverwrites, vertexWaits, vertexSpills and
-	// vertexOverwrites. A wait blocked on the frame that last took the slot; a spill gave the
+	// What the vertex/index-buffer rings did at their slot cap (the setting vulkanRenameSlotCap)
+	// since the device was created or ResetBufferRingOverflows, by key: vertexWaits, vertexSpills
+	// and vertexOverwrites. A wait blocked on the frame that last took the slot; a spill gave the
 	// ring a fresh allocation because the slot belongs to the frame being recorded; an overwrite
 	// reused a busy slot, which happens only with the setting vulkanBufferRingNoOverwrite off.
-	// Empty on backends other than Vulkan.
+	// constantWaits, constantSpills and constantOverwrites are always 0: constant buffers have no
+	// ring. Empty on backends other than Vulkan.
 	std::map<std::string, uint64_t> GetBufferRingOverflows();
 	// One entry of GetBufferRingOverflows by key, for callers that cannot take a dictionary;
 	// 0 for an unknown key.
 	uint64_t GetBufferRingOverflowCount( const std::string& key );
 	void ResetBufferRingOverflows();
 
-	// A check that no ring slot is overwritten while the GPU may still read it. Each call takes
-	// `locks` slots of one probe ring of `kind` ("constant": a constant buffer's Lock; "vertex":
-	// a renaming vertex buffer's MapForWriting), writes a stamp no other lock wrote, and records
-	// a GPU copy of the slot right after the write. The probe's rings live until
-	// CheckBufferRingProbe, so calls in several frames share them. Returns the ring's slot count
-	// after the call, or -1 (logged) for an unknown kind, no recording frame, a failed lock or a
-	// backend other than Vulkan. Main thread, from Python between frames.
+	// A check that the GPU reads what a buffer held when the command was recorded, whatever is
+	// written to it later. Each call writes one probe buffer of `kind` `locks` times ("constant": a
+	// constant buffer, committed to the frame's constant memory as a draw does; "vertex": a renaming
+	// vertex buffer's MapForWriting), each time with a stamp no other lock wrote, and records a GPU
+	// copy of the contents right after each write. The probe's buffers live until
+	// CheckBufferRingProbe, so calls in several frames share them. Returns the blocks of constant
+	// memory the frame holds after the call ("constant") or the ring's slot count ("vertex"), or -1
+	// (logged) for an unknown kind, no recording frame, a failed lock or a backend other than
+	// Vulkan. Main thread, from Python between frames.
 	int32_t ProbeBufferRing( const std::string& kind, uint32_t locks );
 	// Waits for every copy ProbeBufferRing recorded (a FlushAndSyncVulkan) and returns how many
 	// copies read another stamp than their lock wrote; 0 means nothing was overwritten. Ends the
@@ -348,7 +350,8 @@ private:
 	// - dedicatedAllocations, dedicatedBytes: buffers with an allocation of their own (setting
 	//   vulkanSubAllocation off when they were created, or no block could be had);
 	// - the same four buffer counts per usage, prefixed vertex, index, constant or other, for
-	//   example vertexSubAllocations and constantDedicatedBytes.
+	//   example vertexSubAllocations and constantDedicatedBytes. constant counts the blocks of
+	//   constant memory the frames share; constant buffers themselves are CPU memory and not counted.
 	// Buffers only: images and the device's own upload and scratch memory are not counted. Empty
 	// on backends other than Vulkan.
 	std::map<std::string, uint64_t> GetVulkanMemoryStats();
@@ -371,9 +374,9 @@ private:
 
 	// Sizes the Vulkan buffer rings ahead of a load, so its first frames do not grow them. Each
 	// argument 0 leaves its part alone:
-	// - constantSlots, vertexSlots: the slots a lockable constant buffer and a renaming vertex or
-	//   index buffer start with, for buffers created from then on (default 4; at least 2, at most
-	//   the setting vulkanRenameSlotCap);
+	// - constantSlots: accepted and does nothing, because constant buffers have no ring;
+	// - vertexSlots: the slots a renaming vertex or index buffer starts with, for buffers created
+	//   from then on (default 4; at least 2, at most the setting vulkanRenameSlotCap);
 	// - uploadBytes: each frame slot's upload memory grows to at least this many bytes now and
 	//   never shrinks below it;
 	// - descriptorPools: each frame slot gets at least this many constant descriptor pools now.

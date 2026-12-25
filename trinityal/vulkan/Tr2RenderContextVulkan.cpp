@@ -782,13 +782,15 @@ ALResult Tr2RenderContextAL::SetConstants( const Tr2ConstantBufferAL& buffer, Tr
 	ConstantBinding& bound = m_constantBuffers[binding];
 	if( g_bindingCacheVulkan && bound.buffer == buffer.m_buffer )
 	{
-		// The same buffer again. BindConstantBuffers compares its slot with the one the set
-		// names, so a Lock since the last draw is still noticed.
 		return S_OK;
 	}
 	bound.buffer = buffer.m_buffer;
-	bound.writtenBuffer = VK_NULL_HANDLE;
-	m_constantsDirty = true;
+	// With the binding cache on, BindConstantBuffers compares where the contents are with what the
+	// set names, so another buffer in the same block of constant memory needs no other set.
+	if( !g_bindingCacheVulkan )
+	{
+		m_constantsDirty = true;
+	}
 	return S_OK;
 }
 
@@ -2117,39 +2119,29 @@ ALResult Tr2RenderContextAL::ReserveConstantPoolsVulkan( uint32_t pools )
 	return m_constantPools.Reserve( *m_owner, GetConstantPoolShapeVulkan(), Tr2PrimaryRenderContextAL::VIRTUAL_FRAMES, pools );
 }
 
-void Tr2RenderContextAL::ResolveConstantSetVulkan( const TrinityALImpl::Tr2ShaderProgramAL& program, VkDescriptorSetLayout layout )
+void Tr2RenderContextAL::ResolveConstantSetVulkan( const std::vector<CommittedConstantVulkan>& constants, VkDescriptorSetLayout layout )
 {
 	// Every write keeps a pointer into the buffer infos, so they are reserved up front: a
 	// reallocation would move them under a live pointer.
 	m_constantWrites.clear();
 	m_constantBufferInfos.clear();
-	m_constantWrites.reserve( m_constantBuffers.size() );
-	m_constantBufferInfos.reserve( m_constantBuffers.size() );
+	m_constantWrites.reserve( constants.size() );
+	m_constantBufferInfos.reserve( constants.size() );
 	m_constantKey.clear();
 	m_constantKey.push_back( uint64_t( layout ) );
-	for( auto it = begin( m_constantBuffers ); it != end( m_constantBuffers ); ++it )
+	for( const CommittedConstantVulkan& constant : constants )
 	{
-		// Only the bindings this program's layout declares. m_constantBuffers holds
-		// whatever the caller has set, which outlives any one shader program, and
-		// writing a descriptor to a binding the layout does not have is
-		// VUID-VkWriteDescriptorSet-dstBinding-00315.
-		if( program.m_constantBindings.find( it->first ) == program.m_constantBindings.end() )
+		if( constant.placement.buffer == VK_NULL_HANDLE )
 		{
 			continue;
 		}
-		// The slot the buffer's contents are in NOW, and only as far as they reach: a
-		// range of VK_WHOLE_SIZE from a slot's offset would run into the next slot.
-		ConstantBinding& bound = it->second;
-		bound.writtenBuffer = bound.buffer->GetBufferVulkan();
-		bound.writtenOffset = bound.buffer->GetOffsetVulkan();
-		bound.writtenRange = bound.buffer->GetSize();
-		VkDescriptorBufferInfo bufferInfo = { bound.writtenBuffer, bound.writtenOffset, bound.writtenRange };
+		VkDescriptorBufferInfo bufferInfo = { constant.placement.buffer, constant.placement.offset, constant.range };
 		m_constantBufferInfos.push_back( bufferInfo );
 		VkWriteDescriptorSet write = {
 			VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
 			nullptr,
 			VK_NULL_HANDLE, // named once the set is known
-			it->first,
+			constant.number,
 			0,
 			1,
 			VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -2158,44 +2150,39 @@ void Tr2RenderContextAL::ResolveConstantSetVulkan( const TrinityALImpl::Tr2Shade
 			nullptr
 		};
 		m_constantWrites.push_back( write );
-		m_constantKey.push_back( it->first );
-		m_constantKey.push_back( uint64_t( bound.writtenBuffer ) );
-		m_constantKey.push_back( uint64_t( bound.writtenOffset ) );
-		m_constantKey.push_back( uint64_t( bound.writtenRange ) );
+		m_constantKey.push_back( constant.number );
+		m_constantKey.push_back( uint64_t( bufferInfo.buffer ) );
+		m_constantKey.push_back( uint64_t( bufferInfo.offset ) );
+		m_constantKey.push_back( uint64_t( bufferInfo.range ) );
 	}
 }
 
-void Tr2RenderContextAL::ResolveDynamicConstantSetVulkan( const TrinityALImpl::Tr2ShaderProgramAL& program, VkDescriptorSetLayout layout )
+void Tr2RenderContextAL::ResolveDynamicConstantSetVulkan( const std::vector<CommittedConstantVulkan>& constants, VkDescriptorSetLayout layout )
 {
 	// Reserved up front for the same reason as in ResolveConstantSetVulkan.
 	m_constantWrites.clear();
 	m_constantBufferInfos.clear();
-	m_constantWrites.reserve( program.m_constantBindings.size() );
-	m_constantBufferInfos.reserve( program.m_constantBindings.size() );
+	m_constantWrites.reserve( constants.size() );
+	m_constantBufferInfos.reserve( constants.size() );
 	m_constantKey.clear();
 	m_constantKey.push_back( uint64_t( layout ) );
 	// A dynamic binding needs its offset at every bind whether or not a shader reads it, so the
 	// set leaves none undefined. The placeholder stands in for a buffer the caller has not set.
-	VkDescriptorBufferInfo placeholder = { m_owner->GetConstantPlaceholderVulkan(), 0, m_owner->GetConstantPlaceholderRangeVulkan() };
-	for( uint32_t number : program.m_constantBindings )
+	const VkDescriptorBufferInfo placeholder = { m_owner->GetConstantPlaceholderVulkan(), 0, m_owner->GetConstantPlaceholderRangeVulkan() };
+	for( const CommittedConstantVulkan& constant : constants )
 	{
 		VkDescriptorBufferInfo bufferInfo = placeholder;
-		auto found = m_constantBuffers.find( number );
-		if( found != m_constantBuffers.end() )
+		if( constant.placement.buffer != VK_NULL_HANDLE )
 		{
-			// The whole of one slot from offset 0; the slot itself is the dynamic offset.
-			ConstantBinding& bound = found->second;
-			bound.writtenBuffer = bound.buffer->GetBufferVulkan();
-			bound.writtenOffset = 0;
-			bound.writtenRange = bound.buffer->GetSize();
-			bufferInfo = { bound.writtenBuffer, 0, bound.writtenRange };
+			// From the start of the block; the place in it is the dynamic offset.
+			bufferInfo = { constant.placement.buffer, 0, constant.range };
 		}
 		m_constantBufferInfos.push_back( bufferInfo );
 		VkWriteDescriptorSet write = {
 			VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
 			nullptr,
 			VK_NULL_HANDLE, // named once the set is known
-			number,
+			constant.number,
 			0,
 			1,
 			VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
@@ -2207,6 +2194,45 @@ void Tr2RenderContextAL::ResolveDynamicConstantSetVulkan( const TrinityALImpl::T
 		m_constantKey.push_back( uint64_t( bufferInfo.buffer ) );
 		m_constantKey.push_back( uint64_t( bufferInfo.range ) );
 	}
+}
+
+ALResult Tr2RenderContextAL::CommitConstantsVulkan( const TrinityALImpl::Tr2ShaderProgramAL& program )
+{
+	const VkDeviceSize maxRange = m_owner->m_physicalDeviceProperties.limits.maxUniformBufferRange;
+	TrinityALImpl::Tr2FrameConstantsVulkan& frameConstants = m_owner->GetFrameConstantsVulkan();
+	m_committedConstants.clear();
+	// Only the bindings this program declares. m_constantBuffers holds whatever the caller has set,
+	// which outlives any one shader program; copying the rest would be wasted, and writing a
+	// descriptor to a binding the layout does not have is VUID-VkWriteDescriptorSet-dstBinding-00315.
+	for( uint32_t number : program.m_constantBindings )
+	{
+		CommittedConstantVulkan constant;
+		constant.number = number;
+		auto found = m_constantBuffers.find( number );
+		if( found != m_constantBuffers.end() )
+		{
+			constant.bound = &found->second;
+			const TrinityALImpl::Tr2ConstantBufferAL& buffer = *found->second.buffer;
+			// DestroyDeviceResources destroys buffers that are still bound. Such a binding counts
+			// as not set.
+			if( buffer.IsValid() )
+			{
+				FORWARD_HR( frameConstants.Commit( buffer, constant.placement, *m_owner ) );
+				constant.range = buffer.GetSize();
+				if( constant.range > maxRange )
+				{
+					constant.range = maxRange;
+					static std::atomic<bool> logged( false );
+					if( !logged.exchange( true ) )
+					{
+						CCP_AL_LOGWARN( "vulkan: a constant buffer of %u bytes is larger than the device's maxUniformBufferRange; shaders read only its first %u bytes. Logged once.", buffer.GetSize(), unsigned( maxRange ) );
+					}
+				}
+			}
+		}
+		m_committedConstants.push_back( constant );
+	}
+	return S_OK;
 }
 
 ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint, const TrinityALImpl::Tr2ShaderProgramAL* program )
@@ -2237,21 +2263,26 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 		m_constantsDirty = true;
 	}
 
-	// A buffer that was locked since the set was written has moved to another slot, and the
-	// set still names the old one. That is the per-object case exactly: Lock, write,
-	// SetConstants, draw -- SetConstants marks dirty too, but a caller that locks without
-	// rebinding is caught here as well. A dynamic set names no slot, so only a buffer that
-	// grew its ring into a new VkBuffer outdates it.
+	// All of them before the set is looked at: a commit that fails must leave the set and the
+	// record of what it was written with in step.
+	const ALResult committed = CommitConstantsVulkan( *program );
+	if( FAILED( committed ) )
+	{
+		m_constantsDirty = true;
+		return committed;
+	}
+
+	// The set is outdated when a buffer's contents are where it does not say. That covers a buffer
+	// that was locked since the last draw without another SetConstants, as well as another buffer.
+	// A dynamic set names only the block, so new contents in the same block leave it as it is.
 	if( !m_constantsDirty )
 	{
-		for( auto it = begin( m_constantBuffers ); it != end( m_constantBuffers ); ++it )
+		for( const CommittedConstantVulkan& constant : m_committedConstants )
 		{
-			if( program->m_constantBindings.find( it->first ) == program->m_constantBindings.end() )
-			{
-				continue;
-			}
-			if( it->second.writtenBuffer != it->second.buffer->GetBufferVulkan()
-				|| ( !dynamic && it->second.writtenOffset != it->second.buffer->GetOffsetVulkan() ) )
+			if( constant.bound &&
+				( constant.bound->writtenBuffer != constant.placement.buffer ||
+				  constant.bound->writtenRange != constant.range ||
+				  ( !dynamic && constant.bound->writtenOffset != constant.placement.offset ) ) )
 			{
 				m_constantsDirty = true;
 				break;
@@ -2263,11 +2294,11 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 	{
 		if( dynamic )
 		{
-			ResolveDynamicConstantSetVulkan( *program, constantLayout );
+			ResolveDynamicConstantSetVulkan( m_committedConstants, constantLayout );
 		}
 		else
 		{
-			ResolveConstantSetVulkan( *program, constantLayout );
+			ResolveConstantSetVulkan( m_committedConstants, constantLayout );
 		}
 		uint64_t keyHash = 0;
 		VkDescriptorSet cached = VK_NULL_HANDLE;
@@ -2278,77 +2309,70 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint,
 		}
 		if( cached != VK_NULL_HANDLE )
 		{
-			// Written earlier in this frame with the same buffers and slots; never written again.
+			// Written earlier in this frame with the same buffers, offsets and ranges; never
+			// written again.
 			CCP_STATS_INC( descriptorSetsReused );
 			m_constantSet = cached;
-			m_constantSetFrame = m_owner->GetRecordingFrameNumber();
 		}
 		else
 		{
 			// A fresh set rather than a rewrite of the bound one. vkUpdateDescriptorSets on a
 			// set that a command buffer has already bound invalidates that command buffer --
 			// "destroyed or updated without UPDATE_AFTER_BIND" -- and every command recorded
-			// afterwards is rejected. Nothing reached this before, because it needs two draws
-			// with different constants in one frame, which needed depth states to get to.
+			// afterwards is rejected, and earlier draws would read this draw's constants.
 			// The pools grow by another CONSTANT_SETS_PER_POOL whenever the frame's group runs
 			// out, so this fails only when creating a pool or allocating from a fresh one does.
+			// The draw fails with it, and the set stays dirty for the next one.
 			VkDescriptorSet fresh = VK_NULL_HANDLE;
 			HRESULT allocated;
 			{
 				TRINITYAL_ZONE( "AllocateConstantSet" );
 				allocated = m_constantPools.Allocate( *m_owner, constantLayout, GetConstantPoolShapeVulkan(), nullptr, fresh );
 			}
-			if( SUCCEEDED( allocated ) )
+			if( FAILED( allocated ) )
 			{
-				CCP_STATS_INC( constantSetsAllocated );
-				m_constantSet = fresh;
-				m_constantSetFrame = m_owner->GetRecordingFrameNumber();
-			}
-			else if( m_constantSet )
-			{
-				// Then the bound set is rewritten, as it always was before. Better a validation
-				// error than a dropped draw -- and better still a line that says why, once.
-				static bool logged = false;
-				if( !logged )
+				static std::atomic<bool> logged( false );
+				if( !logged.exchange( true ) )
 				{
-					logged = true;
-					CCP_AL_LOGERR( "constant descriptor set allocation failed (0x%08x); rewriting a bound set, and draws after it may read the wrong constants", unsigned( allocated ) );
+					CCP_AL_LOGERR( "vulkan: constant descriptor set allocation failed (0x%08x); draws and dispatches that need a new set fail. Logged once.", unsigned( allocated ) );
 				}
-				// The rewritten set may be a cached one, whose key no longer says what it holds.
-				m_constantPools.ForgetCached();
-			}
-			else
-			{
 				return allocated;
 			}
+			CCP_STATS_INC( constantSetsAllocated );
 
 			TRINITYAL_ZONE( "WriteConstantSet" );
 			for( auto& write : m_constantWrites )
 			{
-				write.dstSet = m_constantSet;
+				write.dstSet = fresh;
 			}
 			vkUpdateDescriptorSets( m_owner->m_device, uint32_t( m_constantWrites.size() ), m_constantWrites.data(), 0, nullptr );
+			m_constantSet = fresh;
 
-			// A rewritten bound set is not cached: an earlier draw's binding of it does not hold
-			// what the key says.
-			if( cacheSets && SUCCEEDED( allocated ) )
+			if( cacheSets )
 			{
-				m_constantPools.Remember( m_constantKey, keyHash, m_constantSet );
+				m_constantPools.Remember( m_constantKey, keyHash, fresh );
 			}
 		}
+		m_constantSetFrame = m_owner->GetRecordingFrameNumber();
 
+		for( const CommittedConstantVulkan& constant : m_committedConstants )
+		{
+			if( constant.bound )
+			{
+				constant.bound->writtenBuffer = constant.placement.buffer;
+				constant.bound->writtenOffset = dynamic ? 0 : constant.placement.offset;
+				constant.bound->writtenRange = constant.range;
+			}
+		}
 		m_constantsDirty = false;
 	}
 
 	m_constantDynamicOffsets.clear();
 	if( dynamic )
 	{
-		// Every set buffer's writtenBuffer is its current VkBuffer here, so its current slot is
-		// an offset into the buffer the set names.
-		for( uint32_t number : program->m_constantBindings )
+		for( const CommittedConstantVulkan& constant : m_committedConstants )
 		{
-			auto found = m_constantBuffers.find( number );
-			m_constantDynamicOffsets.push_back( found == m_constantBuffers.end() ? 0u : uint32_t( found->second.buffer->GetOffsetVulkan() ) );
+			m_constantDynamicOffsets.push_back( uint32_t( constant.placement.offset ) );
 		}
 	}
 	vkCmdBindDescriptorSets(

@@ -2,7 +2,7 @@
 
 // Device memory for the Vulkan AL's buffers, taken as ranges of a few large blocks instead of one
 // vkAllocateMemory per buffer. Each buffer keeps its own VkBuffer, bound at its range's offset, so
-// offsets inside a buffer stay 0-based. A range is freed only through
+// offsets inside a buffer stay 0-based. While frames are drawn, a range is freed only through
 // Tr2PrimaryRenderContextAL::FreeMemoryRangeLaterVulkan, once the frames that may read it are done.
 
 #pragma once
@@ -31,7 +31,7 @@ namespace TrinityALImpl
 	{
 		VERTEX,   // a Tr2BufferAL with vertex-buffer usage
 		INDEX,    // a Tr2BufferAL with index-buffer usage and no vertex-buffer usage
-		CONSTANT, // a Tr2ConstantBufferAL
+		CONSTANT, // a block of the frames' shared constant memory (Tr2FrameConstantsVulkan)
 		OTHER,    // any other Tr2BufferAL
 		COUNT
 	};
@@ -103,8 +103,9 @@ namespace TrinityALImpl
 			MemoryRangeVulkan& range );
 
 		// Returns `range` to its block, or frees its dedicated memory, now. The GPU must be done with
-		// it: callers go through FreeMemoryRangeLaterVulkan. A block left empty is freed unless it is
-		// the only empty block of its pool. A range of an earlier device is ignored.
+		// it: callers go through FreeMemoryRangeLaterVulkan, or have waited for the device to be idle.
+		// A block left empty is freed unless it is the only empty block of its pool. A range of an
+		// earlier device is ignored.
 		void Free( VkDevice device, const MemoryRangeVulkan& range );
 
 		// Frees every block and its memory, at device teardown, after the pending frees have run.
