@@ -1660,7 +1660,14 @@ CodeStream& operator<<( CodeStream& os, const MSL& msl )
 		}
 		else
 		{
-			os << node->GetType();
+			if( symbol->carriesLodBias )
+			{
+				os << "BiasedSampler";
+			}
+			else
+			{
+				os << node->GetType();
+			}
 			if( symbol->type.arrayDimensions > 0 && symbol->type.IsBuffer() )
 			{
 				isArrayOfTextures = true;

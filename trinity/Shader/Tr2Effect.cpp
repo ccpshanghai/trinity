@@ -1057,7 +1057,7 @@ bool Tr2Effect::PopulateParameters()
 						}
 					}
 
-					ConvertEffectConstant( *constant, input.constantValues, paramAdder );
+					ConvertEffectConstant( *constant, input.constantValues.data(), paramAdder );
 				}
 
 				for( auto sampler = input.resources.begin(); sampler != input.resources.end(); ++sampler )
@@ -1879,7 +1879,7 @@ void Tr2Effect::MapPassParameters(
 	}
 
 	unsigned int constantDefaultValueSize = stageInputDesc.m_constantValueSize;
-	const void* constantDefaultValues = stageInputDesc.constantValues;
+	const void* constantDefaultValues = stageInputDesc.constantValues.data();
 
 	CCP_ASSERT( constantSize >= constantDefaultValueSize );
 

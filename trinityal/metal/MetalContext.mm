@@ -240,8 +240,9 @@ id<MTLTexture> MetalContext::CreateMetalTexture( MTLTextureType metalTextureType
 void MetalContext::GenerateDummyTexture()
 {
 	constexpr uint32_t textureDim = 8;
-	// Enough size for TextureCube
-	uint32_t texData[textureDim][textureDim * textureDim];
+	// Zeros, which is what a shader reads through Direct3D's null view, and what the engine's shaders
+	// expect of a texture that is not set. Enough for the 3D texture, the largest.
+	const uint32_t texData[textureDim][textureDim * textureDim] = {};
 
 	struct TextureProperties
 	{
@@ -261,19 +262,6 @@ void MetalContext::GenerateDummyTexture()
 		TextureProperties{ MTLTextureType3D, textureDim, textureDim, textureDim, 1 },
 		TextureProperties{ MTLTextureType2DArray, textureDim, textureDim, 1, 1 },
 	};
-
-	// Generate texture data
-	for( int z = 0; z < textureDim; z++ )
-	{
-		for( int y = 0; y < textureDim; y++ )
-		{
-			for( int x = 0; x < textureDim; x++ )
-			{
-				uint32_t colorSquare = ( ( y + x ) % 2 );
-				texData[z][( y * textureDim ) + x] = colorSquare ? 0xFFE542FA : 0xFFFFFFFF;
-			}
-		}
-	}
 
 	for( uint32_t i = 0; i < METAL_NUM_DUMMY_TEXTURES; ++i )
 	{
@@ -299,7 +287,11 @@ void MetalContext::GenerateDummyTexture()
 		uint32_t bytesPerRow = sizeof( uint32_t ) * textureDim;
 		uint32_t bytesPerImage = bytesPerRow * textureDim;
 
-		m_primaryWorkQueue.UploadTexture( m_dummyTexture[i], texData, 0, 0, bytesPerRow, bytesPerImage, 0, false );
+		const uint32_t sliceCount = dummyTextureProperties[i].type == MTLTextureTypeCube ? 6 : 1;
+		for( uint32_t slice = 0; slice < sliceCount; ++slice )
+		{
+			m_primaryWorkQueue.UploadTexture( m_dummyTexture[i], texData, slice, 0, bytesPerRow, bytesPerImage, 0, false );
+		}
 	}
 
 	MTLSamplerDescriptor* samplerDescriptor = [[MTLSamplerDescriptor alloc] init];
@@ -366,6 +358,13 @@ id<MTLTexture> MetalContext::CreateSRGBViewOfMetalTexture( id<MTLTexture> textur
 	case MTLPixelFormatBC7_RGBAUnorm:
 		// Metal is nice enough to make the SRGB version always one greater than the base format
 		return [texture newTextureViewWithPixelFormat:MTLPixelFormat( (uint32_t)texture.pixelFormat + 1 )];
+	// ... except for ASTC
+	case MTLPixelFormatASTC_4x4_LDR:
+		return [texture newTextureViewWithPixelFormat:MTLPixelFormatASTC_4x4_sRGB];
+	case MTLPixelFormatASTC_6x6_LDR:
+		return [texture newTextureViewWithPixelFormat:MTLPixelFormatASTC_6x6_sRGB];
+	case MTLPixelFormatASTC_8x8_LDR:
+		return [texture newTextureViewWithPixelFormat:MTLPixelFormatASTC_8x8_sRGB];
 	default:
 		return texture;
 	}

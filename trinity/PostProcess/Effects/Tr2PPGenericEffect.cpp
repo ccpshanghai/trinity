@@ -178,7 +178,7 @@ void Tr2PPGenericEffect::UpdateEffectParameters()
 					{
 						continue;
 					}
-					AddBlendableParameter( constant, reinterpret_cast<const uint8_t*>( stage.constantValues ) );
+					AddBlendableParameter( constant, reinterpret_cast<const uint8_t*>( stage.constantValues.data() ) );
 				}
 				if( !m_requiresSourceTexture )
 				{

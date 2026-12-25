@@ -77,6 +77,7 @@ Symbol::Symbol() :
 	intrinsicType( nullptr ),
 	addressSpace( AddressSpace::None ),
 	resourceRefWrapped( false ),
+	carriesLodBias( false ),
 	used( false )
 {
 	name.start = name.end = nullptr;

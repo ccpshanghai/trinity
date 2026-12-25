@@ -130,6 +130,74 @@ ALResult CreateSampleTextureFromTexCoordPS( Tr2ShaderAL& shader, Tr2PrimaryRende
 	return shader.Create( PIXEL_SHADER, bytecode, input, "", renderContext );
 }
 
+// Draws `tex` into `rt`, which it makes, one pixel per texel. ASSERT_* needs a void function.
+void DrawTexelForTexel( const Tr2TextureAL& tex, ColorSpace colorSpace, uint32_t width, uint32_t height, Tr2TextureAL& rt, Tr2PrimaryRenderContextAL& renderContext )
+{
+	Tr2ShaderAL vs;
+	ASSERT_HRESULT_SUCCEEDED( CreateTexCoordAndPositionVS( vs, renderContext ) );
+	Tr2ShaderAL ps;
+	ASSERT_HRESULT_SUCCEEDED( CreateSampleTextureFromTexCoordPS( ps, renderContext ) );
+	Tr2ShaderAL shaders[] = { vs, ps };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 2, renderContext ) );
+
+	// A quad over the whole viewport with u running 0 to 1 left to right, so a render target the
+	// size of the texture maps one pixel to one texel and the readback below can name columns.
+	// The existing CanSampleBc1Texture quad covers the middle half with its u mirrored, which is
+	// fine for a screenshot and useless for an assertion.
+	const float vertices[] = {
+		-1.0f, -1.0f, 0.0f, 0.0f, 1.0f,
+		-1.0f,  1.0f, 0.0f, 0.0f, 0.0f,
+		 1.0f, -1.0f, 0.0f, 1.0f, 1.0f,
+		 1.0f,  1.0f, 0.0f, 1.0f, 0.0f,
+	};
+	const uint32_t vbStride = 5 * sizeof( float );
+	Tr2BufferAL vb;
+	ASSERT_HRESULT_SUCCEEDED( vb.Create( vbStride, sizeof( vertices ) / vbStride, Tr2GpuUsage::VERTEX_BUFFER,
+		Tr2CpuUsage::NONE, vertices, renderContext ) );
+
+	Tr2VertexDefinition definition;
+	definition.Add( Tr2VertexDefinition::FLOAT32_3, Tr2VertexDefinition::POSITION );
+	definition.Add( Tr2VertexDefinition::FLOAT32_2, Tr2VertexDefinition::TEXCOORD );
+	Tr2VertexLayoutAL vertexLayout;
+	ASSERT_HRESULT_SUCCEEDED( vertexLayout.Create( definition, renderContext ) );
+
+	// Point, and mip 0 only. Any filtering would blend the two halves across the seam and turn a
+	// per-column assertion into a tolerance argument.
+	Tr2SamplerStateAL sampl;
+	ASSERT_HRESULT_SUCCEEDED( sampl.Create(
+		Tr2SamplerDescription( TF_POINT, TA_CLAMP, 1, 0.0f, 0.0f ), renderContext ) );
+
+	ASSERT_HRESULT_SUCCEEDED( rt.Create(
+		Tr2BitmapDimensions( width, height, 1, PIXEL_FORMAT_B8G8R8A8_UNORM ),
+		Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, renderContext ) );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext.BeginScene() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.PushRenderTarget() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderTarget( rt ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.PushDepthStencil() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetDepthStencil( Tr2TextureAL() ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetViewport( Tr2Viewport( width, height ) ) );
+	// Opaque green, a colour the fixture does not contain: a pixel the quad failed to cover is
+	// then a named failure rather than something that happens to look plausible.
+	ASSERT_HRESULT_SUCCEEDED( renderContext.Clear( CLEARFLAGS_TARGET, 0xff00ff00, 1.0f ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetStreamSource( 0, vb, 0, vbStride ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetVertexLayout( vertexLayout ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetShaderProgram( sp ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_ZENABLE, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_ALPHABLENDENABLE, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_CULLMODE, CULLMODE_NONE ) );
+	// The direct binding model (upstream #90): bound after the program, whose register map
+	// names the slots.
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetSrv( PIXEL_SHADER, 0, tex, colorSpace ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetSampler( PIXEL_SHADER, 0, sampl ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetTopology( TOP_TRIANGLE_STRIP ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.DrawPrimitive( 0, 2 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.PopDepthStencil() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.PopRenderTarget() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.EndScene() );
+}
+
 } // namespace
 
 
@@ -200,70 +268,8 @@ TEST_F( Ktx2Astc, TheLoadedTextureSamplesAsTheImageItWas )
 		Tr2GpuUsage::SHADER_RESOURCE, initialData.data(), *renderContext ) );
 	EXPECT_EQ( PIXEL_FORMAT_ASTC_6x6_UNORM_SRGB, tex.GetFormat() );
 
-	Tr2ShaderAL vs;
-	ASSERT_HRESULT_SUCCEEDED( CreateTexCoordAndPositionVS( vs, *renderContext ) );
-	Tr2ShaderAL ps;
-	ASSERT_HRESULT_SUCCEEDED( CreateSampleTextureFromTexCoordPS( ps, *renderContext ) );
-	Tr2ShaderAL shaders[] = { vs, ps };
-	Tr2ShaderProgramAL sp;
-	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 2, *renderContext ) );
-
-	// A quad over the whole viewport with u running 0 to 1 left to right, so a render target the
-	// size of the texture maps one pixel to one texel and the readback below can name columns.
-	// The existing CanSampleBc1Texture quad covers the middle half with its u mirrored, which is
-	// fine for a screenshot and useless for an assertion.
-	const float vertices[] = {
-		-1.0f, -1.0f, 0.0f, 0.0f, 1.0f,
-		-1.0f,  1.0f, 0.0f, 0.0f, 0.0f,
-		 1.0f, -1.0f, 0.0f, 1.0f, 1.0f,
-		 1.0f,  1.0f, 0.0f, 1.0f, 0.0f,
-	};
-	const uint32_t vbStride = 5 * sizeof( float );
-	Tr2BufferAL vb;
-	ASSERT_HRESULT_SUCCEEDED( vb.Create( vbStride, sizeof( vertices ) / vbStride, Tr2GpuUsage::VERTEX_BUFFER,
-		Tr2CpuUsage::NONE, vertices, *renderContext ) );
-
-	Tr2VertexDefinition definition;
-	definition.Add( Tr2VertexDefinition::FLOAT32_3, Tr2VertexDefinition::POSITION );
-	definition.Add( Tr2VertexDefinition::FLOAT32_2, Tr2VertexDefinition::TEXCOORD );
-	Tr2VertexLayoutAL vertexLayout;
-	ASSERT_HRESULT_SUCCEEDED( vertexLayout.Create( definition, *renderContext ) );
-
-	// Point, and mip 0 only. Any filtering would blend the two halves across the seam and turn a
-	// per-column assertion into a tolerance argument.
-	Tr2SamplerStateAL sampl;
-	ASSERT_HRESULT_SUCCEEDED( sampl.Create(
-		Tr2SamplerDescription( TF_POINT, TA_CLAMP, 1, 0.0f, 0.0f ), *renderContext ) );
-
 	Tr2TextureAL rt;
-	ASSERT_HRESULT_SUCCEEDED( rt.Create(
-		Tr2BitmapDimensions( FIXTURE_WIDTH, FIXTURE_HEIGHT, 1, PIXEL_FORMAT_B8G8R8A8_UNORM ),
-		Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, *renderContext ) );
-
-	ASSERT_HRESULT_SUCCEEDED( renderContext->BeginScene() );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->PushRenderTarget() );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderTarget( rt ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->PushDepthStencil() );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetDepthStencil( Tr2TextureAL() ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetViewport( Tr2Viewport( FIXTURE_WIDTH, FIXTURE_HEIGHT ) ) );
-	// Opaque green, a colour the fixture does not contain: a pixel the quad failed to cover is
-	// then a named failure rather than something that happens to look plausible.
-	ASSERT_HRESULT_SUCCEEDED( renderContext->Clear( CLEARFLAGS_TARGET, 0xff00ff00, 1.0f ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, vb, 0, vbStride ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetVertexLayout( vertexLayout ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ZENABLE, 0 ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ALPHABLENDENABLE, 0 ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_CULLMODE, CULLMODE_NONE ) );
-	// The direct binding model (upstream #90): bound after the program, whose register map
-	// names the slots.
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSrv( PIXEL_SHADER, 0, tex ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSampler( PIXEL_SHADER, 0, sampl ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetTopology( TOP_TRIANGLE_STRIP ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->DrawPrimitive( 0, 2 ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->PopDepthStencil() );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->PopRenderTarget() );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->EndScene() );
+	ASSERT_NO_FATAL_FAILURE( DrawTexelForTexel( tex, COLOR_SPACE_LINEAR, FIXTURE_WIDTH, FIXTURE_HEIGHT, rt, *renderContext ) );
 
 	const void* data = nullptr;
 	uint32_t pitch = 0;
@@ -306,4 +312,37 @@ TEST_F( Ktx2Astc, TheLoadedTextureSamplesAsTheImageItWas )
 	EXPECT_EQ( half, red ) << "red texels in the left half";
 	EXPECT_EQ( half, blue ) << "blue texels in the right half";
 	EXPECT_EQ( 0u, other ) << "first wrong pixel at (" << firstBadX << ", " << firstBadY << ")";
+}
+
+// EVE's colour textures are in a UNORM format and are decoded only where a sampler says SRGBTexture.
+TEST_F( Ktx2Astc, IsDecodedOnlyWhenTheColorSpaceAsksForIt )
+{
+	ENSURE_GPU_OR_SKIP
+	ENSURE_ASTC_OR_SKIP
+
+	// One block of one colour (a "void extent" block): R, G and B 0x8080, alpha 1.
+	const uint8_t grey[16] = { 0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0xff, 0xff };
+	const std::pair<PixelFormat, uint32_t> formats[] = { { PIXEL_FORMAT_ASTC_4x4_UNORM, 4 }, { PIXEL_FORMAT_ASTC_6x6_UNORM, 6 }, { PIXEL_FORMAT_ASTC_8x8_UNORM, 8 } };
+	for( const auto& [format, size] : formats )
+	{
+		Tr2SubresourceData block;
+		block.m_sysMem = grey;
+		block.m_sysMemPitch = sizeof( grey );
+		block.m_sysMemSlicePitch = sizeof( grey );
+		Tr2TextureAL tex;
+		ASSERT_HRESULT_SUCCEEDED( tex.Create( Tr2BitmapDimensions( size, size, 1, format ), Tr2GpuUsage::SHADER_RESOURCE, &block, *renderContext ) );
+
+		// 0x80 is 0.5020; the sRGB curve takes it to 0.2159, which is 55.
+		const std::pair<ColorSpace, int> expected[] = { { COLOR_SPACE_LINEAR, 128 }, { COLOR_SPACE_SRGB, 55 } };
+		for( const auto& [colorSpace, value] : expected )
+		{
+			Tr2TextureAL rt;
+			ASSERT_NO_FATAL_FAILURE( DrawTexelForTexel( tex, colorSpace, size, size, rt, *renderContext ) );
+			const void* data = nullptr;
+			uint32_t pitch = 0;
+			ASSERT_HRESULT_SUCCEEDED( rt.MapForReading( Tr2TextureSubresource( 0 ), data, pitch, *renderContext ) );
+			EXPECT_NEAR( value, static_cast<const uint8_t*>( data )[0], 1 ) << size << "x" << size << ", color space " << colorSpace;
+			rt.UnmapForReading( *renderContext );
+		}
+	}
 }
