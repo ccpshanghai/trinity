@@ -4297,6 +4297,43 @@ TEST_F( Rendering, SamplesTheBorderColor )
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
 }
 
+// A shader that reads a texture nobody set gets black, as Direct3D's null view gives. The engine
+// counts on it: a lens flare asks the fog map how much of the sun is covered after the scene has
+// let go of it. Alpha is left out, Vulkan's stand-in for a 2D texture is opaque.
+TEST_F( Rendering, ReadsBlackWhereNoTextureIsSet )
+{
+	ENSURE_GPU_OR_SKIP
+	Tr2ShaderAL vs;
+	ASSERT_HRESULT_SUCCEEDED( CreateTexCoordAndPositionVS( vs, *renderContext ) );
+	Tr2ShaderAL ps;
+	ASSERT_HRESULT_SUCCEEDED( CreateSampleTextureFromTexCoordPS( ps, *renderContext ) );
+	Tr2ShaderAL shaders[] = { vs, ps };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 2, *renderContext ) );
+
+	Tr2TextureAL rt;
+	ASSERT_HRESULT_SUCCEEDED( rt.Create( Tr2BitmapDimensions( 16, 16, 1, PIXEL_FORMAT_R8G8B8A8_UNORM ), Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, *renderContext ) );
+	const float vertices[] = { -1, -1, 0, 0, 1, -1, 1, 0, 0, 0, 1, -1, 0, 1, 1, 1, 1, 0, 1, 0 };
+	Tr2BufferAL vb;
+	ASSERT_HRESULT_SUCCEEDED( vb.Create( 5 * sizeof( float ), 4, Tr2GpuUsage::VERTEX_BUFFER, Tr2CpuUsage::NONE, vertices, *renderContext ) );
+	Tr2VertexDefinition definition;
+	definition.Add( Tr2VertexDefinition::FLOAT32_3, Tr2VertexDefinition::POSITION );
+	definition.Add( Tr2VertexDefinition::FLOAT32_2, Tr2VertexDefinition::TEXCOORD );
+	Tr2VertexLayoutAL layout;
+	ASSERT_HRESULT_SUCCEEDED( layout.Create( definition, *renderContext ) );
+	Tr2SamplerStateAL sampler;
+	const float border[4] = {};
+	ASSERT_HRESULT_SUCCEEDED( sampler.Create( Tr2SamplerDescription( TF_POINT, TF_POINT, TF_POINT, false, TA_CLAMP, TA_CLAMP, TA_CLAMP, 0.f, 1, CMP_ALWAYS, border, 0.f, std::numeric_limits<float>::max() ), *renderContext ) );
+
+	Tr2TextureAL notSet;
+	uint32_t pixel = 0x12345678;
+	ASSERT_NO_FATAL_FAILURE( SampleInTheMiddle( *renderContext, sp, layout, vb, notSet, sampler, rt, 16, 16, pixel ) );
+	EXPECT_EQ( 0u, pixel & 0xffffff ) << std::hex << "got 0x" << pixel;
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
+}
+
 // The widest texture an adapter says it takes can be made. 8192 is the least any device these
 // backends run on offers; Vulkan used to answer 4096 for all of them.
 TEST_F( Rendering, CanCreateTheWidestTexture )
