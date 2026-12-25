@@ -1,5 +1,6 @@
 // Copyright © 2024 CCP ehf.
 
+#include <algorithm>
 #include "gtest/gtest.h"
 #include "EffectCompilerMetal.h"
 #include "EffectData.h"
@@ -871,4 +872,45 @@ technique t0
 	const std::string call = source.substr( sample, source.find( ';', sample ) - sample );
 	EXPECT_NE( call.find( "bias(" ), std::string::npos ) << call;
 	EXPECT_NE( call.find( "SceneBias" ), std::string::npos ) << call;
+}
+
+// tex[int3( x, y, layer )] used to be taken apart twice: Metal then read position ( x, x ) of layer y.
+TEST( MetalConversion, IndexingATextureArraySplitsTheLayerOnce )
+{
+	if( !g_metalCompilerAvailable )
+	{
+		GTEST_SKIP() << "Skipping test: Metal compiler is not available.";
+	}
+
+	const char* src = R"SRC(
+Texture2DArray<float4> tex;
+RWTexture2DArray<float4> result;
+
+[numthreads( 1, 1, 1 )]
+void cs( uint3 id : SV_DispatchThreadID )
+{
+	result[id] = tex[id];
+}
+
+technique t0
+{
+	pass p0
+	{
+		ComputeShader = compile cs_5_0 cs();
+	}
+}
+)SRC";
+
+	const auto data = Compile<EffectCompilerMetal>( src );
+	std::string source;
+	for( const auto& stage : data.techniques[0].passes[0].stages )
+	{
+		source += stage.source;
+	}
+	const size_t read = source.find( ".read(" );
+	ASSERT_NE( read, std::string::npos ) << source;
+	std::string call = source.substr( read, source.find( ';', read ) - read );
+	call.erase( std::remove_if( call.begin(), call.end(), []( char c ) { return c == ' ' || c == '\n'; } ), call.end() );
+	EXPECT_NE( call.find( "(id).xy,(id).z" ), std::string::npos ) << call;
+	EXPECT_EQ( call.find( ".xy)" ), std::string::npos ) << call;
 }

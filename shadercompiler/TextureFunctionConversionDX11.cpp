@@ -1114,7 +1114,6 @@ ASTNode* PatchMetalTextureCalls( ParserState& state, ASTNode* node, bool rightHa
 
 				node = dot;
 			}
-			SplitCoordVec( call, textureType, 0 );
 		}
 		else
 		{
