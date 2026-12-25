@@ -158,7 +158,6 @@ typedef TrackableStdVector<Tr2EffectParameterAnnotation> Tr2EffectParameterAnnot
 // Tr2HighLevelShader)
 typedef TrackableStdMap<const char*, Tr2EffectParameterAnnotationMap> Tr2EffectAnnotationMap;
 
-const int SHADER_CONSTANTS_MAX = 256 * sizeof( Vector4 );
 
 // ----------------------------------------------------------------------------------
 // Description:
@@ -187,8 +186,8 @@ struct Tr2EffectStageInput
 	Tr2EffectConstantVector constants;
 	// Size of default constant buffer (in bytes)
 	unsigned m_constantValueSize;
-	// Default constant buffer contents
-	char constantValues[SHADER_CONSTANTS_MAX];
+	// Default constant buffer contents, with zeros for the constants beyond m_constantValueSize
+	std::vector<char> constantValues;
 	// Shader pipeline inputs
 	Tr2ShaderSignatureAL signature;
 	Tr2EffectParameterAnnotationMap annotation;

@@ -13,7 +13,6 @@ const BlueSharedString ANY_TECHNIQUE = BlueSharedString();
 Tr2EffectStageInput::Tr2EffectStageInput() :
 	m_exists( false ), samplers( "Tr2EffectStageInput::samplers" ), resources( "Tr2EffectStageInput::resources" ), uavs( "Tr2EffectStageInput::uavs" ), constants( "Tr2EffectStageInput::constants" ), annotation( "Tr2EffectStageInput::annotation" ), m_shader( INVALID ), m_constantValueSize( 0 )
 {
-	constantValues[0] = 0;
 }
 
 Tr2EffectDescription::Tr2EffectDescription() :
@@ -378,20 +377,22 @@ void ReadInput( Tr2EffectStageInput& input, EffectStream& stream, unsigned versi
 	unsigned constantValueSize = stream.Read<uint32_t>();
 
 	input.m_constantValueSize = constantValueSize;
-	if( constantValueSize > SHADER_CONSTANTS_MAX )
+	uint32_t constantsEnd = constantValueSize;
+	for( const auto& constant : input.constants )
 	{
-		input.m_constantValueSize = SHADER_CONSTANTS_MAX;
+		constantsEnd = std::max( constantsEnd, uint32_t( constant.offset + constant.size ) );
 	}
+	input.constantValues.assign( constantsEnd, 0 );
 	if( version < 5 )
 	{
 		if( constantValueSize )
 		{
-			memcpy( input.constantValues, stream.ReadRaw( constantValueSize ), input.m_constantValueSize );
+			memcpy( input.constantValues.data(), stream.ReadRaw( constantValueSize ), input.m_constantValueSize );
 		}
 	}
-	else
+	else if( auto values = stream.ReadStringOptional( constantValueSize ) )
 	{
-		memcpy( input.constantValues, stream.ReadStringOptional( constantValueSize ), input.m_constantValueSize );
+		memcpy( input.constantValues.data(), values, input.m_constantValueSize );
 	}
 
 	uint8_t textureCount = SanityCheck( stream.Read<uint8_t>(), 64u );
@@ -622,10 +623,9 @@ bool Tr2EffectDescription::Read( const void* data,
 						{
 							if( c.offset + c.size > pass.stageInputs[type].m_constantValueSize )
 							{
-								std::fill( pass.stageInputs[type].constantValues + pass.stageInputs[type].m_constantValueSize, pass.stageInputs[type].constantValues + c.offset + c.size, 0 );
 								pass.stageInputs[type].m_constantValueSize = c.offset + c.size;
 							}
-							reinterpret_cast<uint32_t*>( pass.stageInputs[type].constantValues + c.offset )[0] = sampler->second.sampler.GetIndexInHeap();
+							reinterpret_cast<uint32_t*>( pass.stageInputs[type].constantValues.data() + c.offset )[0] = sampler->second.sampler.GetIndexInHeap();
 						}
 					}
 				}
