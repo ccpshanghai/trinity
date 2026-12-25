@@ -830,3 +830,45 @@ technique t0
 	EXPECT_EQ( reciprocals( "float4 ps( float4 pos : SV_Position, float2 uv : TEXCOORD0 ) : SV_Target { return pos.w + uv.x; }", 1 ), 1 );
 	EXPECT_EQ( reciprocals( "float4 ps( float2 pos : VPOS ) : SV_Target { return pos.x; }", 1 ), 0 );
 }
+
+// The only level of detail bias Metal has on every device is the shader's own
+// (Tr2SamplerStateALMetal.mm), and the scene's bias for upscaling goes this way.
+TEST( MetalConversion, SampleBiasReachesTheSampleCall )
+{
+	if( !g_metalCompilerAvailable )
+	{
+		GTEST_SKIP() << "Skipping test: Metal compiler is not available.";
+	}
+
+	const char* src = R"SRC(
+Texture2D<float4> tex;
+SamplerState sampl;
+float SceneBias;
+
+float4 vs( float4 pos : POSITION ) : SV_Position
+{
+	return pos;
+}
+
+float4 ps( float2 uv : TEXCOORD0 ) : SV_Target
+{
+	return tex.SampleBias( sampl, uv, SceneBias );
+}
+
+technique t0
+{
+	pass p0
+	{
+		vertexshader = compile vs_3_0 vs();
+		pixelshader = compile ps_3_0 ps();
+	}
+}
+)SRC";
+
+	const std::string source = Compile<EffectCompilerMetal>( src ).techniques[0].passes[0].stages[1].source;
+	const size_t sample = source.find( ".sample(" );
+	ASSERT_NE( sample, std::string::npos );
+	const std::string call = source.substr( sample, source.find( ';', sample ) - sample );
+	EXPECT_NE( call.find( "bias(" ), std::string::npos ) << call;
+	EXPECT_NE( call.find( "SceneBias" ), std::string::npos ) << call;
+}
