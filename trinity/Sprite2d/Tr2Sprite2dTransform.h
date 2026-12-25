@@ -25,6 +25,8 @@ public:
 	Vector2 TransformPoint( float x, float y );
 
 private:
+	friend class Tr2UiSprite2dObject;
+
 	// Center of rotation as relative coordinates - (0,0) is top-left, (0.5,0.5) is
 	// center.
 	Vector2 m_rotationCenter;

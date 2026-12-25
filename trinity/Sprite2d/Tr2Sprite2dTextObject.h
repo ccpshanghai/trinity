@@ -45,6 +45,8 @@ public:
 	virtual void FontMeasurerChanged( Tr2FontMeasurer* p );
 
 private:
+	friend class Tr2UiSprite2dRenderer;
+
 	Tr2FontMeasurerPtr m_fontMeasurer;
 
 	float m_pickRadius;

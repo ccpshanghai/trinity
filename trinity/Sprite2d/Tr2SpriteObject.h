@@ -9,7 +9,10 @@
 #include "ITr2SpriteObject.h"
 #include "ITr2Sprite2dRenderer.h"
 #include "ITr2Sprite2dTexture.h"
+#include "UI/Layout/Tr2UiLayout.h"
+class Tr2Sprite2dContainerBase;
 class Tr2Sprite2dScene;
+class Tr2UiNode;
 
 BLUE_DECLARE( Tr2SpriteObject );
 BLUE_DECLARE( Tr2Sprite2dPickingMask );
@@ -61,6 +64,12 @@ public:
 	bool OnModified( Be::Var* value );
 
 protected:
+	friend class Tr2UiSprite2dObject;
+	friend class Tr2UiSprite2dRenderer;
+
+	// This object as a container, or null if it does not have children
+	virtual Tr2Sprite2dContainerBase* AsContainer();
+
 	bool m_isDirty;
 
 	// Note that these are weak references, to avoid a circular reference
@@ -80,6 +89,14 @@ protected:
 #if BLUE_WITH_PYTHON
 	PyObject* m_associatedObject;
 #endif
+
+	// For the UI tree, which lays out the objects it draws with (Tr2UiSprite2dRenderer). The kind
+	// of any other object stays None, and nothing looks at these.
+	Tr2UiLayoutComponent m_layout;
+	Tr2UiNode* m_uiNode; // not counted; null once the node is gone
+
+	// How many objects the UI tree has
+	static int32_t s_uiObjectCount;
 };
 
 class Tr2SpriteObject : public Tr2SpriteObjectBase
@@ -93,6 +110,8 @@ public:
 	void SetColor( Color val );
 
 protected:
+	friend class Tr2UiSprite2dObject;
+
 	void SetRegularRenderState( Tr2Sprite2dScene* renderer );
 	void SetGlowRenderState( Tr2Sprite2dScene* renderer );
 	void SetShadowRenderState( Tr2Sprite2dScene* renderer );

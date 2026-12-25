@@ -162,6 +162,8 @@ public:
 	virtual void ReleaseResources( TriStorage s );
 
 private:
+	friend class Tr2UiSprite2dRenderer;
+
 	bool OnPrepareResources();
 	bool SelectEffect();
 	void IssueDrawCall();

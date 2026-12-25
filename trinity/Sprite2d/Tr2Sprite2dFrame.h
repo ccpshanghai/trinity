@@ -34,6 +34,8 @@ public:
 	ITr2SpriteObject* PickPoint( float x, float y, Tr2Sprite2dScene* renderer );
 
 private:
+	friend class Tr2UiSprite2dObject;
+
 	void PrepareVertices( Tr2Sprite2dVertexBase* v, float sourceWidth, float sourceHeight, const Vector2& vertOffset, const Vector2& scale ) const;
 
 	// Resource path used to load a Tr2Sprite2dTexture stored in m_texture

@@ -1399,6 +1399,10 @@ set(_SOURCES
     Sprite2d/Tr2SpriteObject.cpp
     Sprite2d/Tr2SpriteObject.h
     Sprite2d/Tr2SpriteObject_Blue.cpp
+    Sprite2d/Tr2UiSprite2dRenderer.cpp
+    Sprite2d/Tr2UiSprite2dRenderer.h
+    Sprite2d/Tr2UiSprite2dRenderer_Blue.cpp
+    UI/ITr2UiRenderer.h
     UI/IUILib.h
     UI/Scancodes.cpp
     UI/Scancodes.h
@@ -1417,6 +1421,18 @@ set(_SOURCES
     UI/Tr2PresentParameters.cpp
     UI/Tr2PresentParameters.h
     UI/Tr2PresentParameters_Blue.cpp
+    UI/Tr2UiContainerNode.cpp
+    UI/Tr2UiContainerNode.h
+    UI/Tr2UiContainerNode_Blue.cpp
+    UI/Tr2UiNode.cpp
+    UI/Tr2UiNode.h
+    UI/Tr2UiNode_Blue.cpp
+    UI/Tr2UiScene.cpp
+    UI/Tr2UiScene.h
+    UI/Tr2UiScene_Blue.cpp
+    UI/Tr2UiVisibleNode.cpp
+    UI/Tr2UiVisibleNode.h
+    UI/Tr2UiVisibleNode_Blue.cpp
     UI/UIChoosers.cpp
     UI/UIChoosers.h
     UI/WindowIcon.cpp
@@ -1940,6 +1956,7 @@ function(set_shared_trinity_properties target)
             CcpParser
 			GPUOpen::VulkanMemoryAllocator
             CarbonMesh
+            TrinityUiLayout
     )
 
     target_sources(${target} PRIVATE ${_SOURCES})

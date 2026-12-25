@@ -749,6 +749,31 @@ int Tr2FontMeasurer::GetFontSize() const
 	return m_fontSize;
 }
 
+void Tr2FontMeasurer::SetLetterSpace( int space )
+{
+	m_letterSpace = space;
+}
+
+void Tr2FontMeasurer::SetCursorX( int x )
+{
+	m_cursorX = x;
+}
+
+int Tr2FontMeasurer::GetCursorX() const
+{
+	return m_cursorX;
+}
+
+int Tr2FontMeasurer::GetAscender() const
+{
+	return m_ascender;
+}
+
+int Tr2FontMeasurer::GetDescender() const
+{
+	return m_descender;
+}
+
 void Tr2FontMeasurer::PrepareSprites( Tr2Sprite2dScene* renderer, const Vector2& translation, const Color& color, Tr2SpriteObjectEffect sfx, Tr2SpriteObjectBlendMode blendMode, Tr2SpriteTarget target, float glowBrightness, bool dropShadow, const Vector2& shadowOffset, const Color& shadowColor, Tr2SpriteObjectEffect shadowSfx )
 {
 	TRINITY_STATS_ZONE( __FUNCTION__ );

@@ -33,10 +33,18 @@ public:
 		const IList* theList );
 
 protected:
+	friend class Tr2UiSprite2dObject;
+	friend class Tr2UiSprite2dRenderer;
+
+	Tr2Sprite2dContainerBase* AsContainer() override;
+
 	float m_opacity;
 
 	PITr2SpriteObjectVector m_children;
 	PITr2SpriteObjectVector m_background;
+
+	// For the UI tree, see Tr2SpriteObjectBase::m_layout
+	Tr2UiArrangeProps m_arrange;
 };
 
 class Tr2Sprite2dContainer : public Tr2Sprite2dContainerBase
@@ -53,6 +61,8 @@ public:
 	void SetDirty();
 
 protected:
+	friend class Tr2UiSprite2dObject;
+
 	void GatherSpritesHelper( Tr2Sprite2dScene* renderer );
 
 protected:

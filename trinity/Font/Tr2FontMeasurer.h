@@ -80,6 +80,18 @@ public:
 	void SetFontSize( int size );
 	int GetFontSize() const;
 
+	// The space between letters, in pixels
+	void SetLetterSpace( int space );
+
+	// Where AddText puts the next character
+	void SetCursorX( int x );
+	int GetCursorX() const;
+
+	// How far the current line reaches above the baseline, and below it (negative), in pixels.
+	// Adding an empty text is enough to get the ones of the font.
+	int GetAscender() const;
+	int GetDescender() const;
+
 	float GetFadeLeftStart() const;
 	void SetFadeLeftStart( float val );
 

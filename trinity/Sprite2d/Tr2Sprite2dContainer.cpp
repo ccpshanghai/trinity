@@ -32,6 +32,12 @@ Tr2Sprite2dContainerBase::~Tr2Sprite2dContainerBase()
 		}
 	}
 }
+
+Tr2Sprite2dContainerBase* Tr2Sprite2dContainerBase::AsContainer()
+{
+	return this;
+}
+
 void Tr2Sprite2dContainerBase::SetChildDirty( ITr2SpriteObject* child )
 {
 	m_isDirty = true;

@@ -5,6 +5,8 @@
 
 #include "Tr2Sprite2dScene.h"
 
+int32_t Tr2SpriteObjectBase::s_uiObjectCount = 0;
+
 Tr2SpriteObjectBase::Tr2SpriteObjectBase() :
 	m_isDirty( true ),
 	m_parent( nullptr ),
@@ -18,12 +20,23 @@ Tr2SpriteObjectBase::Tr2SpriteObjectBase() :
 	,
 	m_associatedObject( nullptr )
 #endif
+	,
+	m_uiNode( nullptr )
 {
 }
 
 Tr2SpriteObjectBase::~Tr2SpriteObjectBase()
 {
 	CCP_ASSERT( !m_parent );
+	if( m_layout.kind != Tr2UiLayoutKind::None )
+	{
+		--s_uiObjectCount;
+	}
+}
+
+Tr2Sprite2dContainerBase* Tr2SpriteObjectBase::AsContainer()
+{
+	return nullptr;
 }
 
 void Tr2SpriteObjectBase::SetParent( ITr2SpriteObject* parent )
