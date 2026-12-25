@@ -6,6 +6,7 @@
 #include "Tr2TextureALMetal.h"
 #include "Tr2RenderContextMetal.h"
 #include "MetalContext.h"
+#include <TargetConditionals.h>
 #include "ALLog.h"
 #include "../BcDecompress.h"
 
@@ -177,6 +178,13 @@ ALResult Tr2TextureAL::Create( const Tr2BitmapDimensions& desc,
 
 	// TODO: MTLTextureUsagePixelFormatView has been removed but might be necessary in the future (e.g. if we need a special pixel format/component layout).
 	MTLTextureUsage metalTextureUsage = 0;
+#if TARGET_OS_SIMULATOR
+	// The sRGB view of a texture (MetalContext::CreateSRGBViewOfMetalTexture) needs no usage of its
+	// own by Apple's documentation, and devices and macOS accept it. The simulator's API validation
+	// does not, and ends the app at start-up. Only here, because the usage keeps the GPU of a real
+	// device from compressing the texture.
+	metalTextureUsage |= MTLTextureUsagePixelFormatView;
+#endif
 
 	MetalContext* metalContext = renderContext.GetMetalContext();
 	MetalWorkQueue* workQueue = renderContext.GetMetalWorkQueue();
