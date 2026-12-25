@@ -2971,6 +2971,83 @@ TEST_F( Rendering, CanSampleUnassignedTexture )
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetTopology( Tr2RenderContextEnum::TOP_TRIANGLES ) );
 }
 
+// A device reset, after a resize or a return from the background, destroys every AL resource first
+// (TriDevice::RefreshDeviceResources). What an unset texture reads from has to be there again.
+TEST_F( Rendering, UnassignedTextureIsBlackAfterDeviceReset )
+{
+	ENSURE_GPU_OR_SKIP
+	using namespace Tr2RenderContextEnum;
+
+	DestroyDeviceResources( AL_MEMORY_VIDEO | AL_MEMORY_MANAGED );
+	renderContext->ReleaseDeviceResources();
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetPresentParameters( 0, presentParameters ) );
+#if TRINITY_PLATFORM == TRINITY_VULKAN
+	// Drivers can read black where nothing was bound, so the picture alone does not tell.
+	ASSERT_NE( VkImageView( VK_NULL_HANDLE ), renderContext->GetDummyImageViewVulkan() );
+#endif
+
+	Tr2ShaderAL vs;
+	ASSERT_HRESULT_SUCCEEDED( CreateTexCoordAndPositionVS( vs, *renderContext ) );
+	Tr2ShaderAL ps;
+	ASSERT_HRESULT_SUCCEEDED( CreateSampleTextureFromTexCoordPS( ps, *renderContext ) );
+	Tr2ShaderAL shaders[] = { vs, ps };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 2, *renderContext ) );
+
+	// Position and texture coordinate, over the whole target
+	const float vertices[] = {
+		-1.0f, -1.0f, 0.0f, 0.0f, 1.0f,
+		-1.0f, 1.0f, 0.0f, 0.0f, 0.0f,
+		1.0f, -1.0f, 0.0f, 1.0f, 1.0f,
+		1.0f, 1.0f, 0.0f, 1.0f, 0.0f,
+	};
+	const uint32_t vbStride = 5 * sizeof( float );
+	Tr2BufferAL vb;
+	ASSERT_HRESULT_SUCCEEDED( vb.Create( vbStride, sizeof( vertices ) / vbStride, Tr2GpuUsage::VERTEX_BUFFER, Tr2CpuUsage::NONE, vertices, *renderContext ) );
+	Tr2VertexDefinition definition;
+	definition.Add( Tr2VertexDefinition::FLOAT32_3, Tr2VertexDefinition::POSITION );
+	definition.Add( Tr2VertexDefinition::FLOAT32_2, Tr2VertexDefinition::TEXCOORD );
+	Tr2VertexLayoutAL vertexLayout;
+	ASSERT_HRESULT_SUCCEEDED( vertexLayout.Create( definition, *renderContext ) );
+
+	const uint32_t size = 8;
+	Tr2TextureAL rt;
+	ASSERT_HRESULT_SUCCEEDED( rt.Create( Tr2BitmapDimensions( size, size, 1, PIXEL_FORMAT_B8G8R8A8_UNORM ), Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, *renderContext ) );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->BeginScene() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PushRenderTarget() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderTarget( rt ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PushDepthStencil() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetDepthStencil( Tr2TextureAL() ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetViewport( Tr2Viewport( size, size ) ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->Clear( CLEARFLAGS_TARGET, 0xffff0000, 1.0f ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, vb, 0, vbStride ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetVertexLayout( vertexLayout ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ZENABLE, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ALPHABLENDENABLE, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_CULLMODE, CULLMODE_NONE ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetTopology( TOP_TRIANGLE_STRIP ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->DrawPrimitive( 0, 2 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PopDepthStencil() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PopRenderTarget() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->EndScene() );
+
+	const void* mapped = nullptr;
+	uint32_t pitch = 0;
+	ASSERT_HRESULT_SUCCEEDED( rt.MapForReading( Tr2TextureSubresource( 0 ), mapped, pitch, *renderContext ) );
+	ASSERT_NE( nullptr, mapped );
+	const uint8_t* pixel = static_cast<const uint8_t*>( mapped ) + size / 2 * pitch + size / 2 * 4;
+	EXPECT_EQ( 0, pixel[0] );
+	EXPECT_EQ( 0, pixel[1] );
+	EXPECT_EQ( 0, pixel[2] ) << "the target was cleared to red";
+	rt.UnmapForReading( *renderContext );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetTopology( TOP_TRIANGLES ) );
+}
+
 TEST_F( Rendering, CanLockTextureTwice )
 {
 	ENSURE_GPU_OR_SKIP
