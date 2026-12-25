@@ -116,7 +116,7 @@ int main( int argc, char** argv )
 #if defined( __ANDROID__ )
 
 #include "AndroidTestHost.h"
-#include <CCPLog.h>
+#include <CcpLog.h>
 #include <android/native_activity.h>
 #include <android/native_window.h>
 #include <android/log.h>
