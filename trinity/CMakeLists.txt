@@ -33,6 +33,9 @@ else()
     find_package(carbon-destiny CONFIG REQUIRED)
 endif()
 
+# Built as a target of its own, so that no include path of blue or trinity reaches it.
+add_subdirectory(UI/Layout)
+
 set(PUBLIC_HEADER_FILES
     include/ITr2AnimationUpdater.h
     include/ITr2BoundingBox.h
