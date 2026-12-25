@@ -1580,6 +1580,9 @@ bool EffectCompilerDX11::CompileEffect( const char* source, size_t sourceLength,
 								// undefined. With it, OpDemoteToHelperInvocation as under 1.3 core. The
 								// flag is an allowlist: dxc may use only the extensions named here.
 								L"-fspv-extension=SPV_EXT_demote_to_helper_invocation",
+								// SV_Position.w read by a pixel shader is the distance along the view in
+								// Direct3D and one over it in Vulkan; effects were written for the first.
+								L"-fvk-use-dx-position-w",
 								L"-Zpc",
 								// The language the effects were written in. DXC defaults to HLSL 2021,
 								// where `||` and `&&` on vectors are errors ("operands for short-circuiting
