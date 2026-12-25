@@ -6,6 +6,7 @@
 #include "Tr2TextureALMetal.h"
 #include "Tr2RenderContextMetal.h"
 #include "MetalContext.h"
+#include <TargetConditionals.h>
 #include "ALLog.h"
 #include "../BcDecompress.h"
 
@@ -177,6 +178,13 @@ ALResult Tr2TextureAL::Create( const Tr2BitmapDimensions& desc,
 
 	// TODO: MTLTextureUsagePixelFormatView has been removed but might be necessary in the future (e.g. if we need a special pixel format/component layout).
 	MTLTextureUsage metalTextureUsage = 0;
+#if TARGET_OS_SIMULATOR
+	// The sRGB view of a texture (MetalContext::CreateSRGBViewOfMetalTexture) needs no usage of its
+	// own by Apple's documentation, and devices and macOS accept it. The simulator's API validation
+	// does not, and ends the app at start-up. Only here, because the usage keeps the GPU of a real
+	// device from compressing the texture.
+	metalTextureUsage |= MTLTextureUsagePixelFormatView;
+#endif
 
 	MetalContext* metalContext = renderContext.GetMetalContext();
 	MetalWorkQueue* workQueue = renderContext.GetMetalWorkQueue();
@@ -335,10 +343,8 @@ ALResult Tr2TextureAL::Create( const Tr2BitmapDimensions& desc,
 						m_debugDecompressedOnCreate = true;
 						// Debug-only (regression coverage for the index fix above):
 						// records which source this (slice, mip) iteration actually
-						// consumed. Not reachable via MapForReading, which only ever
-						// supports face 0 (CCP_ASSERT( region.m_startFace == 0 &&
-						// region.m_endFace == 1 ) below), so this is the narrowest
-						// observable proof that each slice decompresses its own data.
+						// consumed, the narrowest observable proof that each slice
+						// decompresses its own data.
 						m_debugDecompressedSources.push_back( decompressSource.m_sysMem );
 						workQueue->UploadTexture( m_mtlTexture,
 												  decompressed.get(),
@@ -540,8 +546,6 @@ std::shared_ptr<Tr2ReadbackAL> Tr2TextureAL::CreateReadback( const Tr2TextureSub
 		return nil;
 	}
 
-	CCP_ASSERT( region.m_startFace == 0 && region.m_endFace == 1 );
-
 	MTLOrigin readOrigin;
 	MTLSize readSize;
 	uint32_t readMipLevel = region.m_startMipLevel;
@@ -579,6 +583,7 @@ std::shared_ptr<Tr2ReadbackAL> Tr2TextureAL::CreateReadback( const Tr2TextureSub
 															   bufferSize / std::max( 1u, m_desc.GetDepth() ),
 															   readOrigin,
 															   readSize,
+															   region.m_startFace,
 															   readMipLevel,
 															   false );
 
@@ -610,8 +615,6 @@ ALResult Tr2TextureAL::MapForReading( const Tr2TextureSubresource& region,
 	{
 		return E_INVALIDARG;
 	}
-
-	CCP_ASSERT( region.m_startFace == 0 && region.m_endFace == 1 );
 
 	MTLOrigin readOrigin;
 	MTLSize readSize;
@@ -664,6 +667,7 @@ ALResult Tr2TextureAL::MapForReading( const Tr2TextureSubresource& region,
 															   bufferSize / std::max( 1u, m_desc.GetDepth() ),
 															   readOrigin,
 															   readSize,
+															   region.m_startFace,
 															   readMipLevel,
 															   true );
 
@@ -990,16 +994,17 @@ ALResult Tr2TextureAL::CopySubresourceRegion( const Tr2TextureSubresource& destS
 	{
 		for( uint32_t mip = 0; mip < mips; ++mip )
 		{
+			// The boxes are those of the range's first level; every further one halves them.
 			renderContext.GetMetalWorkQueue()->CopyTextureToTexture(
 				source.GetMetalTexture(),
 				src.m_startFace + slice,
 				src.m_startMipLevel + mip,
-				MTLOriginMake( src.m_box.left, src.m_box.top, src.m_box.front ),
-				MTLSizeMake( src.GetWidth(), src.GetHeight(), src.GetDepth() ),
+				MTLOriginMake( src.m_box.left >> mip, src.m_box.top >> mip, src.m_box.front >> mip ),
+				MTLSizeMake( std::max( src.GetWidth() >> mip, 1u ), std::max( src.GetHeight() >> mip, 1u ), std::max( src.GetDepth() >> mip, 1u ) ),
 				GetMetalTexture(),
 				dst.m_startFace + slice,
 				dst.m_startMipLevel + mip,
-				MTLOriginMake( dst.m_box.left, dst.m_box.top, dst.m_box.front ) );
+				MTLOriginMake( dst.m_box.left >> mip, dst.m_box.top >> mip, dst.m_box.front >> mip ) );
 		}
 	}
 

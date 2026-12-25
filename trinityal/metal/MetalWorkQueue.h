@@ -209,6 +209,7 @@ public:
 								 uint32_t bytesPerSlice,
 								 MTLOrigin origin,
 								 MTLSize size,
+								 uint32_t slice,
 								 uint32_t mipLevel,
 								 bool waitForData );
 
@@ -258,7 +259,8 @@ public:
 	void ResolveMsaa( id<MTLTexture> source, id<MTLTexture> destination );
 
 	void SetVertexDescriptor( MTLVertexDescriptor& vertexDescriptor );
-	void SetShaders( id<MTLFunction> vertexFunction,
+	void SetShaders( uint64_t programId,
+					 id<MTLFunction> vertexFunction,
 					 id<MTLFunction> fragmentFunction,
 					 id<MTLFunction> computeFunction,
 					 MTLSize threadGroupSize,
@@ -519,6 +521,10 @@ private:
 
 	id<MTLDepthStencilState> m_depthStencilStateCache[METAL_DEPTHSTENCIL_CACHE_SIZE];
 
+	// Tr2ShaderProgramAL::GetPipelineId of the program the functions below come from. Part of every
+	// pipeline's key: a cached pipeline outlives its functions, and a new function can get a
+	// released one's address.
+	uint64_t m_programId;
 	id<MTLFunction> m_vertexFunction;
 	id<MTLFunction> m_fragmentFunction;
 	id<MTLFunction> m_computeFunction;

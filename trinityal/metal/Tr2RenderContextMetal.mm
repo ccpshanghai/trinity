@@ -994,7 +994,8 @@ ALResult Tr2RenderContextAL::SetShaderProgram( const Tr2ShaderProgramAL& shaderP
 	m_shaderProgram = shaderProgram;
 
 	// Move this into shaderProgram itself to remove need for getters.
-	m_workQueue->SetShaders( shaderProgram.m_program->GetVertexShader(),
+	m_workQueue->SetShaders( shaderProgram.m_program->GetPipelineId(),
+							 shaderProgram.m_program->GetVertexShader(),
 							 shaderProgram.m_program->GetFragmentShader(),
 							 shaderProgram.m_program->GetComputeKernel(),
 							 shaderProgram.m_program->GetThreadGroupSize(),

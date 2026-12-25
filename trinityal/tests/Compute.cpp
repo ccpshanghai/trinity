@@ -194,20 +194,21 @@ TEST_F( Compute, CanRead2DTextureInCS )
 	Tr2ShaderProgramAL sp;
 	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 1, *renderContext ) );
 
-	float data1[] = { 1.f, 2.f, 3.f, 4.f };
-	float data2[] = { 100.f };
+	// 1, 2, 3, 4 and 100 as half floats: a device need not filter 32-bit ones, and the S23 does not.
+	uint16_t data1[] = { 0x3c00, 0x4000, 0x4200, 0x4400 };
+	uint16_t data2[] = { 0x5640 };
 
 	Tr2SubresourceData texData[2];
 	texData[0].m_sysMem = data1;
-	texData[0].m_sysMemPitch = 2 * sizeof( float );
+	texData[0].m_sysMemPitch = 2 * sizeof( uint16_t );
 	texData[0].m_sysMemSlicePitch = sizeof( data1 );
 	texData[1].m_sysMem = data2;
-	texData[1].m_sysMemPitch = sizeof( float );
+	texData[1].m_sysMemPitch = sizeof( uint16_t );
 	texData[1].m_sysMemSlicePitch = sizeof( data2 );
 
 
 	Tr2TextureAL input;
-	ASSERT_HRESULT_SUCCEEDED( input.Create( Tr2BitmapDimensions( 2, 2, 2, PIXEL_FORMAT_R32_FLOAT ), Tr2GpuUsage::SHADER_RESOURCE, texData, *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( input.Create( Tr2BitmapDimensions( 2, 2, 2, PIXEL_FORMAT_R16_FLOAT ), Tr2GpuUsage::SHADER_RESOURCE, texData, *renderContext ) );
 
 	float border[4] = { 0 };
 	Tr2SamplerStateAL sampl;

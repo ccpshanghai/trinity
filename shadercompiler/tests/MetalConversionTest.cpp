@@ -775,3 +775,100 @@ technique t0
 	EXPECT_NE( data.techniques[0].passes[0].stages[0].source.find( "[[ instance_id ]]" ), std::string::npos );
 	EXPECT_NE( data.techniques[0].passes[0].stages[0].source.find( "[[ base_instance ]]" ), std::string::npos );
 }
+
+// In a pixel shader SV_Position.w is the distance along the view in Direct3D and one over it in
+// Metal. Effects read it as Direct3D has it: a particle that fades out near the camera faded out
+// everywhere, and burning debris had no glow. The entry point has to turn it over before the
+// effect's own function gets it, and leave a position without a w alone.
+TEST( MetalConversion, ThePixelPositionsWIsADistanceAsInDirect3D )
+{
+	if( !g_metalCompilerAvailable )
+	{
+		GTEST_SKIP() << "Skipping test: Metal compiler is not available.";
+	}
+
+	const std::string before = R"SRC(
+struct VSOut
+{
+	float4 position : SV_Position;
+	float2 uv : TEXCOORD0;
+};
+
+VSOut vs( float4 pos : POSITION, float2 uv : TEXCOORD0 )
+{
+	VSOut output;
+	output.position = pos;
+	output.uv = uv;
+	return output;
+}
+)SRC";
+	const std::string after = R"SRC(
+technique t0
+{
+	pass p0
+	{
+		vertexshader = compile vs_3_0 vs();
+		pixelshader = compile ps_3_0 ps();
+	}
+}
+)SRC";
+	const auto reciprocals = [&]( const char* ps, int stage ) {
+		auto data = Compile<EffectCompilerMetal>( ( before + ps + after ).c_str() );
+		const std::string source = data.techniques[0].passes[0].stages[stage].source;
+		const std::string turnedOver = ").w ) = ( ( 1.000000 ) / (";
+		int count = 0;
+		for( size_t at = source.find( turnedOver ); at != std::string::npos; at = source.find( turnedOver, at + 1 ) )
+		{
+			++count;
+		}
+		return count;
+	};
+
+	const char* inAStruct = "float4 ps( VSOut vsOut ) : SV_Target { return vsOut.position.w; }";
+	EXPECT_EQ( reciprocals( inAStruct, 1 ), 1 );
+	EXPECT_EQ( reciprocals( inAStruct, 0 ), 0 ) << "the vertex shader's position is no pixel position";
+	EXPECT_EQ( reciprocals( "float4 ps( float4 pos : SV_Position, float2 uv : TEXCOORD0 ) : SV_Target { return pos.w + uv.x; }", 1 ), 1 );
+	EXPECT_EQ( reciprocals( "float4 ps( float2 pos : VPOS ) : SV_Target { return pos.x; }", 1 ), 0 );
+}
+
+// The only level of detail bias Metal has on every device is the shader's own
+// (Tr2SamplerStateALMetal.mm), and the scene's bias for upscaling goes this way.
+TEST( MetalConversion, SampleBiasReachesTheSampleCall )
+{
+	if( !g_metalCompilerAvailable )
+	{
+		GTEST_SKIP() << "Skipping test: Metal compiler is not available.";
+	}
+
+	const char* src = R"SRC(
+Texture2D<float4> tex;
+SamplerState sampl;
+float SceneBias;
+
+float4 vs( float4 pos : POSITION ) : SV_Position
+{
+	return pos;
+}
+
+float4 ps( float2 uv : TEXCOORD0 ) : SV_Target
+{
+	return tex.SampleBias( sampl, uv, SceneBias );
+}
+
+technique t0
+{
+	pass p0
+	{
+		vertexshader = compile vs_3_0 vs();
+		pixelshader = compile ps_3_0 ps();
+	}
+}
+)SRC";
+
+	const std::string source = Compile<EffectCompilerMetal>( src ).techniques[0].passes[0].stages[1].source;
+	const size_t sample = source.find( ".sample(" );
+	ASSERT_NE( sample, std::string::npos );
+	const std::string call = source.substr( sample, source.find( ';', sample ) - sample );
+	EXPECT_NE( call.find( "bias(" ), std::string::npos ) << call;
+	EXPECT_NE( call.find( "SceneBias" ), std::string::npos ) << call;
+}
