@@ -116,6 +116,7 @@ int main( int argc, char** argv )
 #if defined( __ANDROID__ )
 
 #include "AndroidTestHost.h"
+#include "Tr2FramePacingAL.h"
 #include <CcpLog.h>
 #include <android/native_activity.h>
 #include <android/native_window.h>
@@ -389,6 +390,10 @@ extern "C" __attribute__( ( visibility( "default" ) ) ) void ANativeActivity_onC
 	// persists the cache; there is no extra to switch it off, because a cold cache is the
 	// only thing it can cost and the two-run measurement wants it on by default.
 	g_pipelineCacheDirectory = strdup( activity->internalDataPath );
+	// For the screen's size (Tr2VideoAdapterInfo). Swappy would take them too and pace the tests.
+	Tr2FramePacingAL::g_androidJavaVM = reinterpret_cast<int64_t>( activity->vm );
+	Tr2FramePacingAL::g_androidActivity = reinterpret_cast<int64_t>( activity->env->NewGlobalRef( activity->clazz ) );
+	Tr2FramePacingAL::g_swappy = false;
 
 	activity->callbacks->onNativeWindowCreated = onNativeWindowCreated;
 	activity->callbacks->onNativeWindowDestroyed = onNativeWindowDestroyed;

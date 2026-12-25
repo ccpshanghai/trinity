@@ -7,23 +7,14 @@ using namespace Tr2RenderContextEnum;
 
 namespace
 {
-// A platform can have no desktop, and then it has no display mode to report.
-// Tr2VideoAdapterInfoALVulkan.cpp's GetAdapterDisplayMode has two arms: a Win32 one
-// that reads the real mode through EnumDisplaySettings, and a fallback for everywhere
-// else that sets width = height = 0 on purpose -- the surface dictates the extent
-// (GetSwapChainExtent always takes currentExtent on Android), and a made-up 1080p
-// there would only masquerade as information. GetAdapterModeCount and GetAdapterMode
-// forward to that same fallback.
-//
-// The two display-mode tests below assume every platform has a real mode to
-// enumerate. On Android that assumption is what is wrong, not the AL, so they skip by
-// name here instead of asserting through it (M6 spec, section 4: skips named). The
-// condition mirrors the AL's own rather than naming Android -- a Vulkan target
-// without Win32 is exactly the arm that reports no mode.
+// Where there is neither a desktop nor a phone's screen to ask, the AL reports 0x0 on purpose
+// (Tr2VideoAdapterInfoALVulkan.cpp): the surface dictates the extent, and a made-up 1080p would
+// only masquerade as information. The two display mode tests below then skip by name. The condition
+// mirrors the AL's own.
 //
 // Counting note: GTEST_SKIP reports as Passed on the console. Skip counts come from
 // the XML (result="skipped"), never from the console totals.
-#if ( TRINITY_PLATFORM == TRINITY_VULKAN ) && !defined( _WIN32 )
+#if ( TRINITY_PLATFORM == TRINITY_VULKAN ) && !defined( _WIN32 ) && !defined( __ANDROID__ )
 constexpr bool s_hasDesktopDisplayMode = false;
 #else
 constexpr bool s_hasDesktopDisplayMode = true;
