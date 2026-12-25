@@ -145,6 +145,13 @@ const Be::ClassInfo* Tr2FontManager::ExposeToBlue()
 			"\n:type pitch: Optional[int]"
 			"\n:rtype: None" )
 
+		MAP_PROPERTY(
+			"fallbackFont",
+			GetFallbackFont,
+			SetFallbackFont,
+			"The font a character is taken from when the requested font has no glyph for it."
+			"\nAn empty string restores the default." )
+
 		MAP_ATTRIBUTE(
 			"glyphCacheBudget",
 			m_glyphCacheBudget,

@@ -175,16 +175,8 @@ unsigned int Tr2FontMeasurer::AddText( const std::wstring& text )
 {
 	TRINITY_STATS_ZONE( __FUNCTION__ );
 
-	const char* font;
-
-	if( !m_font.empty() )
-	{
-		font = m_font.c_str();
-	}
-	else
-	{
-		font = TR2_FONT_FALLBACK;
-	}
+	const char* fallbackFont = g_fontManager->GetFallbackFont().c_str();
+	const char* font = m_font.empty() ? fallbackFont : m_font.c_str();
 
 	while( !m_currentFace || !m_currentFtFace )
 	{
@@ -193,7 +185,7 @@ unsigned int Tr2FontMeasurer::AddText( const std::wstring& text )
 
 		if( !m_currentFtFace )
 		{
-			if( font == TR2_FONT_FALLBACK )
+			if( font == fallbackFont )
 			{
 				// We've already tried the fallback, no point in continuing.
 				// If we get here something must be wrong with the installation.
@@ -205,7 +197,7 @@ unsigned int Tr2FontMeasurer::AddText( const std::wstring& text )
 			CCP_LOGERR( "%s: font %s not found", __FUNCTION__, font );
 
 			// Requested font not found, use the fallback instead.
-			font = TR2_FONT_FALLBACK;
+			font = fallbackFont;
 			m_currentFace = 0;
 			continue;
 		}
@@ -229,6 +221,9 @@ unsigned int Tr2FontMeasurer::AddText( const std::wstring& text )
 		m_imgType.width = m_fontSize;
 		m_imgType.height = m_fontSize;
 		m_imgType.flags = g_fontManager->GetLoadFlag();
+
+		// The fallback face is set up at the font size, so it has to follow a change of size too
+		m_fallbackFace = 0;
 
 		// We have a font - don't need to try again
 		break;
@@ -296,12 +291,12 @@ unsigned int Tr2FontMeasurer::AddText( const std::wstring& text )
 			if( !m_fallbackFace )
 			{
 				// Set up for handling fall back for characters not in the current font
-				m_fallbackFace = g_fontManager->GetFaceID( TR2_FONT_FALLBACK );
+				m_fallbackFace = g_fontManager->GetFaceID( fallbackFont );
 				m_ftFallbackFace = g_fontManager->LookupFace( m_fallbackFace );
 
 				if( !m_ftFallbackFace )
 				{
-					CCP_LOGERR( "%s: fallback font %s not found - check your installation", __FUNCTION__, TR2_FONT_FALLBACK );
+					CCP_LOGERR( "%s: fallback font %s not found - check your installation", __FUNCTION__, fallbackFont );
 					break;
 				}
 

@@ -88,6 +88,7 @@ Tr2FontManager::Tr2FontManager( IRoot* lockobj ) :
 	m_cmCache( NULL ),
 	m_sbitCache( NULL ),
 	m_ftLib( NULL ),
+	m_fallbackFont( TR2_FONT_FALLBACK ),
 	m_loadflag( FT_LOAD_DEFAULT ),
 	m_maxFaces( 15 ),
 	m_maxSizes( 40 ),
@@ -704,12 +705,22 @@ int Tr2FontManager::PyLookupKerningXP( int faceID, int charCode1, int charCode2 
 	return kerning >> 6;
 }
 
+const std::string& Tr2FontManager::GetFallbackFont() const
+{
+	return m_fallbackFont;
+}
+
+void Tr2FontManager::SetFallbackFont( const std::string& font )
+{
+	m_fallbackFont = font.empty() ? TR2_FONT_FALLBACK : font;
+}
+
 std::pair<int, int> Tr2FontManager::LookupFaceIDAndGlyphIndex( const std::string& faceName, int charCode )
 {
 	std::string faceNameUsed;
 	if( faceName.empty() )
 	{
-		faceNameUsed = TR2_FONT_FALLBACK;
+		faceNameUsed = g_fontManager->GetFallbackFont();
 		CCP_LOGWARN( "trinity.fontMan.LookupGlyphIndex - no font given, using fallback font" );
 	}
 	else
@@ -723,7 +734,7 @@ std::pair<int, int> Tr2FontManager::LookupFaceIDAndGlyphIndex( const std::string
 
 	if( glyphIndex <= 0 )
 	{
-		faceID = g_fontManager->GetFaceID( TR2_FONT_FALLBACK );
+		faceID = g_fontManager->GetFaceID( g_fontManager->GetFallbackFont().c_str() );
 		glyphIndex = g_fontManager->LookupGlyphIndex( faceID, charCode );
 	}
 

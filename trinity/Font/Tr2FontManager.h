@@ -20,6 +20,7 @@ BLUE_DECLARE( Tr2AtlasTexture );
 
 typedef uintptr_t FaceID;
 
+// The fallback font until SetFallbackFont names another.
 extern const char* TR2_FONT_FALLBACK;
 
 //////////////////////////////////////////////////////////////////////////
@@ -49,6 +50,11 @@ public:
 
 	// Gets a face ID from font name
 	FaceID GetFaceID( const char* font );
+
+	// The font a character is taken from when the requested font has no glyph for it. A text
+	// measurer picks up a change the next time its font or font size is set, or on Reset.
+	const std::string& GetFallbackFont() const;
+	void SetFallbackFont( const std::string& font );
 
 	// Returns the FreeType FT_Face structure behind the face ID
 	FT_Face LookupFace( const FaceID& faceID );
@@ -122,6 +128,8 @@ protected:
 
 private:
 	int PyLookupKerningXP( int faceID, int charCode1, int charCode2 );
+
+	std::string m_fallbackFont;
 
 	int m_loadflag;
 
