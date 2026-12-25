@@ -194,7 +194,15 @@ size_t Tr2RenderContextAL::RenderPassSource::GetHash() const
 
 size_t Tr2RenderContextAL::PipelineSource::GetHash() const
 {
-	return CcpHashFNV1( this, sizeof( *this ) );
+	// The bytes of this struct name the program and the layout by address, and a pipeline
+	// outlives its program in the cache: a new program at a freed address was drawn with the
+	// old one's pipeline. The ids tell them apart. They have the key's upper half to
+	// themselves, because CcpHashFNV1 is 32 bits and the cache compares nothing but the key.
+	const uint64_t ids[] = {
+		m_shaderProgram.m_program ? m_shaderProgram.m_program->m_pipelineId : 0,
+		m_layout.m_layout ? m_layout.m_layout->m_pipelineId : 0,
+	};
+	return size_t( ( uint64_t( CcpHashFNV1( ids, sizeof( ids ) ) ) << 32 ) | CcpHashFNV1( this, sizeof( *this ) ) );
 }
 
 Tr2RenderContextAL::Tr2RenderContextAL() throw( )
@@ -202,6 +210,7 @@ Tr2RenderContextAL::Tr2RenderContextAL() throw( )
 	m_dirtyPass( true ),
 	m_owner( nullptr ),
 	m_readOnlyDepth( false ),
+	m_depthWriteRequested( false ),
 	m_srgbWrite( false ),
 	m_renderingActive( false ),
 	m_commandBuffer( VK_NULL_HANDLE ),
@@ -212,6 +221,9 @@ Tr2RenderContextAL::Tr2RenderContextAL() throw( )
 	m_primitiveToVertexCount( 0, 0 ),
 	m_topology( Tr2RenderContextEnum::TOP_TRIANGLES ),
 	m_separateAlphaBlend( false ),
+	m_srcBlendAlpha( VK_BLEND_FACTOR_ONE ),
+	m_dstBlendAlpha( VK_BLEND_FACTOR_ZERO ),
+	m_blendOpAlpha( VK_BLEND_OP_ADD ),
 	m_viewportSet( false )
 {
 	memset( &m_pipelineSource, 0, sizeof( m_pipelineSource ) );
@@ -310,6 +322,7 @@ void Tr2RenderContextAL::Destroy() throw( )
 	for( uint32_t i = 0; i < RENDER_TARGET_COUNT; ++i )
 	{
 		m_boundRenderTargets[i] = Tr2TextureAL();
+		m_boundRenderTargetSlices[i] = 0;
 		m_rtStack[i].clear();
 	}
 	m_boundDepthStencil = Tr2TextureAL();
@@ -500,7 +513,7 @@ ALResult Tr2RenderContextAL::Clear(
 			EndRenderPassVulkan();
 			m_boundRenderTargets[slot].m_texture->TransitionForTransferWriteVulkan( m_commandBuffer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL );
 
-			VkImageSubresourceRange subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+			VkImageSubresourceRange subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, m_boundRenderTargetSlices[slot], 1 };
 			vkCmdClearColorImage( m_commandBuffer, m_boundRenderTargets[slot].m_texture->GetImageVulkan(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clearColor, 1, &subresourceRange );
 
 			m_dirtyPass = true;
@@ -825,7 +838,8 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 		m_dirtyPso = true;
 		return S_OK;
 	case Tr2RenderContextEnum::RS_ZWRITEENABLE:
-		m_pipelineSource.m_depthStencilState.depthWriteEnable = value != 0;
+		m_depthWriteRequested = value != 0;
+		m_pipelineSource.m_depthStencilState.depthWriteEnable = m_depthWriteRequested && !m_readOnlyDepth;
 		m_dirtyPso = true;
 		return S_OK;
 	case Tr2RenderContextEnum::RS_ZFUNC:
@@ -842,6 +856,30 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 	case Tr2RenderContextEnum::RS_CULLMODE:
 		m_pipelineSource.m_rasterizationState.cullMode =
 			CullOverride() >= 0 ? VkCullModeFlags( CullOverride() ) : VkCullModeFlags( value - 1 );
+		m_dirtyPso = true;
+		return S_OK;
+	case Tr2RenderContextEnum::RS_DEPTHBIAS:
+	case Tr2RenderContextEnum::RS_ZBIAS:
+	case Tr2RenderContextEnum::RS_SLOPESCALEDEPTHBIAS:
+	{
+		// The value is a float's bits, in the units Vulkan shares with Direct3D: steps of the
+		// depth format, and multiples of the polygon's own slope.
+		VkPipelineRasterizationStateCreateInfo& raster = m_pipelineSource.m_rasterizationState;
+		float& bias = state == Tr2RenderContextEnum::RS_SLOPESCALEDEPTHBIAS ? raster.depthBiasSlopeFactor : raster.depthBiasConstantFactor;
+		memcpy( &bias, &value, sizeof( bias ) );
+		raster.depthBiasEnable = raster.depthBiasConstantFactor != 0.0f || raster.depthBiasSlopeFactor != 0.0f;
+		m_dirtyPso = true;
+		return S_OK;
+	}
+	case Tr2RenderContextEnum::RS_DEPTH_CLIP_ENABLE:
+		// Vulkan's depth clamp is Direct3D's clipping switched off: what lies outside the depth
+		// range is drawn at its edge. The sun's shadow map is drawn like this, or a caster between
+		// the sun and the split's near plane throws no shadow.
+		if( value == 0 && ( !m_owner || !m_owner->m_enabledFeatures.depthClamp ) )
+		{
+			return E_NOTIMPL;
+		}
+		m_pipelineSource.m_rasterizationState.depthClampEnable = value == 0;
 		m_dirtyPso = true;
 		return S_OK;
 	case Tr2RenderContextEnum::RS_ALPHABLENDENABLE:
@@ -865,33 +903,27 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 			return E_INVALIDARG;
 		}
 		const VkBlendFactor factor = s_blendFactorMap[value];
-		const bool isAlphaState = ( state == Tr2RenderContextEnum::RS_SRCBLENDALPHA ) ||
-								  ( state == Tr2RenderContextEnum::RS_DESTBLENDALPHA );
-		const bool isSource = ( state == Tr2RenderContextEnum::RS_SRCBLEND ) ||
-							  ( state == Tr2RenderContextEnum::RS_SRCBLENDALPHA );
-		if( isAlphaState )
-		{
-			// An explicit alpha factor means the caller wants the two channels to differ,
-			// so stop deriving one from the other. dx12 tracks the same thing.
-			m_separateAlphaBlend = true;
-		}
 		for( uint32_t i = 0; i < RENDER_TARGET_COUNT; ++i )
 		{
 			VkPipelineColorBlendAttachmentState& blend = m_pipelineSource.m_attachmentBlend[i];
-			if( isAlphaState )
+			if( state == Tr2RenderContextEnum::RS_SRCBLEND )
 			{
-				( isSource ? blend.srcAlphaBlendFactor : blend.dstAlphaBlendFactor ) = factor;
+				blend.srcColorBlendFactor = factor;
 			}
-			else
+			else if( state == Tr2RenderContextEnum::RS_DESTBLEND )
 			{
-				( isSource ? blend.srcColorBlendFactor : blend.dstColorBlendFactor ) = factor;
-				if( !m_separateAlphaBlend )
-				{
-					( isSource ? blend.srcAlphaBlendFactor : blend.dstAlphaBlendFactor ) = AlphaFactorFor( factor );
-				}
+				blend.dstColorBlendFactor = factor;
 			}
 		}
-		m_dirtyPso = true;
+		if( state == Tr2RenderContextEnum::RS_SRCBLENDALPHA )
+		{
+			m_srcBlendAlpha = factor;
+		}
+		else if( state == Tr2RenderContextEnum::RS_DESTBLENDALPHA )
+		{
+			m_dstBlendAlpha = factor;
+		}
+		UpdateAlphaBlendVulkan();
 		return S_OK;
 	}
 
@@ -903,26 +935,25 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 			return E_INVALIDARG;
 		}
 		const VkBlendOp op = s_blendOpMap[value];
-		const bool isAlphaState = ( state == Tr2RenderContextEnum::RS_BLENDOPALPHA );
-		for( uint32_t i = 0; i < RENDER_TARGET_COUNT; ++i )
+		if( state == Tr2RenderContextEnum::RS_BLENDOPALPHA )
 		{
-			VkPipelineColorBlendAttachmentState& blend = m_pipelineSource.m_attachmentBlend[i];
-			if( isAlphaState )
+			m_blendOpAlpha = op;
+		}
+		else
+		{
+			for( uint32_t i = 0; i < RENDER_TARGET_COUNT; ++i )
 			{
-				blend.alphaBlendOp = op;
-			}
-			else
-			{
-				blend.colorBlendOp = op;
-				if( !m_separateAlphaBlend )
-				{
-					blend.alphaBlendOp = op;
-				}
+				m_pipelineSource.m_attachmentBlend[i].colorBlendOp = op;
 			}
 		}
-		m_dirtyPso = true;
+		UpdateAlphaBlendVulkan();
 		return S_OK;
 	}
+
+	case Tr2RenderContextEnum::RS_SEPARATEALPHABLENDENABLE:
+		m_separateAlphaBlend = value != 0;
+		UpdateAlphaBlendVulkan();
+		return S_OK;
 
 	case Tr2RenderContextEnum::RS_COLORWRITEENABLE:
 		// D3D's channel bits are R=1, G=2, B=4, A=8, and VkColorComponentFlagBits uses the
@@ -952,6 +983,21 @@ ALResult Tr2RenderContextAL::SetRenderState( Tr2RenderContextEnum::RenderState s
 	default:
 		return E_NOTIMPL;
 	}
+}
+
+// What the alpha channel blends with: its own factors and operation while
+// RS_SEPARATEALPHABLENDENABLE is on, otherwise what follows from the colour ones. The caller's own
+// are kept either way, for the state to come back on.
+void Tr2RenderContextAL::UpdateAlphaBlendVulkan()
+{
+	for( uint32_t i = 0; i < RENDER_TARGET_COUNT; ++i )
+	{
+		VkPipelineColorBlendAttachmentState& blend = m_pipelineSource.m_attachmentBlend[i];
+		blend.srcAlphaBlendFactor = m_separateAlphaBlend ? m_srcBlendAlpha : AlphaFactorFor( blend.srcColorBlendFactor );
+		blend.dstAlphaBlendFactor = m_separateAlphaBlend ? m_dstBlendAlpha : AlphaFactorFor( blend.dstColorBlendFactor );
+		blend.alphaBlendOp = m_separateAlphaBlend ? m_blendOpAlpha : blend.colorBlendOp;
+	}
+	m_dirtyPso = true;
 }
 
 uint32_t Tr2RenderContextAL::SrgbWriteMaskVulkan() const
@@ -994,10 +1040,9 @@ ALResult Tr2RenderContextAL::SetRenderStates( const uint32_t* stateValuePairs, u
 		// LESS_OR_EQUAL default and every fragment failed against a depth buffer cleared to the
 		// reversed-Z far plane of 0. A blank frame, from a state nobody asked about.
 		//
-		// Five states in that one block are still E_NOTIMPL here: FILLMODE, ALPHATESTENABLE,
-		// DEPTHBIAS, SLOPESCALEDEPTHBIAS and SEPARATEALPHABLENDENABLE. Each is asked for with the
-		// value this backend already defaults to, which is why skipping them is right and not
-		// merely survivable. Implementing them is AL work, and it is not what this fixes.
+		// Two states in that one block are still E_NOTIMPL here, FILLMODE and ALPHATESTENABLE.
+		// Each is asked for with the value this backend already defaults to, which is why
+		// skipping them is right and not merely survivable.
 		SetRenderState( Tr2RenderContextEnum::RenderState( state ), value );
 	}
 	return S_OK;
@@ -1027,7 +1072,7 @@ ALResult Tr2RenderContextAL::SetRenderTarget( const Tr2TextureAL& renderTarget, 
 	// went into Final Result, and an EVE scene of 43 draws a frame put nothing on the swap
 	// chain. dx12 compares the texture itself here (Tr2RenderContextDx12.cpp:985); this is
 	// that comparison, on the image rather than the wrapper for the back buffer's sake.
-	if( !SameImageVulkan( renderTarget, m_boundRenderTargets[slot] ) )
+	if( !SameImageVulkan( renderTarget, m_boundRenderTargets[slot] ) || slice != m_boundRenderTargetSlices[slot] )
 	{
 		m_dirtyPass = true;
 	}
@@ -1043,6 +1088,7 @@ ALResult Tr2RenderContextAL::SetRenderTarget( const Tr2TextureAL& renderTarget, 
 		++g_drawLogBindCount;
 	}
 	m_boundRenderTargets[slot] = renderTarget;
+	m_boundRenderTargetSlices[slot] = slice;
 
 	// A new render target gets a viewport of its own size, as on Metal
 	// (Tr2RenderContextMetal.mm, SetRenderTarget). Tr2EffectStateManager::SetRenderTarget resets
@@ -1156,7 +1202,7 @@ ALResult Tr2RenderContextAL::PushRenderTarget( uint32_t slot ) throw()
 	{
 		return E_INVALIDARG;
 	}
-	m_rtStack[slot].push_back( m_boundRenderTargets[slot] );
+	m_rtStack[slot].push_back( { m_boundRenderTargets[slot], m_boundRenderTargetSlices[slot] } );
 	return S_OK;
 }
 
@@ -1170,9 +1216,9 @@ ALResult Tr2RenderContextAL::PopRenderTarget( uint32_t slot ) throw()
 	{
 		return E_INVALIDCALL;
 	}
-	Tr2TextureAL rt = m_rtStack[slot].back();
+	const auto rt = m_rtStack[slot].back();
 	m_rtStack[slot].pop_back();
-	return SetRenderTarget( rt, slot );
+	return SetRenderTarget( rt.first, slot, rt.second );
 }
 
 ALResult Tr2RenderContextAL::PushDepthStencil() throw()
@@ -1466,9 +1512,7 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2BufferAL& buffer, const float va
 	}
 	uint32_t bits;
 	memcpy( &bits, &values[0], sizeof( bits ) );
-
-	EndRenderPassVulkan();
-	vkCmdFillBuffer( m_commandBuffer, buffer.m_buffer->GetBufferVulkan(), 0, VK_WHOLE_SIZE, bits );
+	FillBufferVulkan( buffer.m_buffer->GetBufferVulkan(), bits );
 	return S_OK;
 }
 
@@ -1483,10 +1527,46 @@ ALResult Tr2RenderContextAL::ClearUav( const Tr2BufferAL& buffer, const uint32_t
 	{
 		return E_INVALIDARG;
 	}
-
-	EndRenderPassVulkan();
-	vkCmdFillBuffer( m_commandBuffer, buffer.m_buffer->GetBufferVulkan(), 0, VK_WHOLE_SIZE, values[0] );
+	FillBufferVulkan( buffer.m_buffer->GetBufferVulkan(), values[0] );
 	return S_OK;
+}
+
+// A dispatch orders itself against everything around it. A clear next to a draw, or to another
+// clear -- the light lists are cleared once for each view -- has nothing but what is recorded here.
+void Tr2RenderContextAL::FillBufferVulkan( VkBuffer buffer, uint32_t value )
+{
+	// Transfer commands and barriers are illegal inside a render pass; SetPass reopens it.
+	EndRenderPassVulkan();
+
+	// The stages of CopySubBuffer, plus the clear's own.
+	const VkPipelineStageFlags2 users =
+		VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
+		VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+
+	VkBufferMemoryBarrier2 barrier = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+	barrier.srcStageMask = users;
+	barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+	barrier.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+	barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.buffer = buffer;
+	barrier.offset = 0;
+	barrier.size = VK_WHOLE_SIZE;
+	VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+	dependencyInfo.bufferMemoryBarrierCount = 1;
+	dependencyInfo.pBufferMemoryBarriers = &barrier;
+	m_owner->CmdPipelineBarrier2Vulkan( m_commandBuffer, &dependencyInfo );
+
+	vkCmdFillBuffer( m_commandBuffer, buffer, 0, VK_WHOLE_SIZE, value );
+
+	barrier.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+	barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	barrier.dstStageMask = users;
+	barrier.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
+		VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
+		VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	m_owner->CmdPipelineBarrier2Vulkan( m_commandBuffer, &dependencyInfo );
 }
 
 // The copy Tr2SuballocatedBuffer::Expand grows a buffer with -- the shared buffer every
@@ -1657,10 +1737,8 @@ ALResult Tr2RenderContextAL::SetPass()
 		attachment.resolveMode = VK_RESOLVE_MODE_NONE;
 		if( m_renderPassSource.m_rt[i + 1].format != VK_FORMAT_UNDEFINED && m_boundRenderTargets[i].IsValid() )
 		{
-			// Mip 0, slice 0: nothing in the AL binds a render target at another level yet,
-			// and the slice argument to SetRenderTarget is not plumbed through either. Both
-			// belong with mip generation, which is a separate cluster.
-			attachment.imageView = m_boundRenderTargets[i].m_texture->GetAttachmentViewVulkan( 0, 0, ( srgbMask & ( 1u << i ) ) != 0 );
+			// Mip 0: nothing in the AL binds a render target at another level.
+			attachment.imageView = m_boundRenderTargets[i].m_texture->GetAttachmentViewVulkan( 0, m_boundRenderTargetSlices[i], ( srgbMask & ( 1u << i ) ) != 0 );
 			attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 			attachment.loadOp = m_renderPassSource.m_rt[i + 1].loadOp;
 			attachment.storeOp = m_renderPassSource.m_rt[i + 1].storeOp;
@@ -1691,7 +1769,10 @@ ALResult Tr2RenderContextAL::SetPass()
 			depthAttachment.imageView = m_boundDepthStencil.m_texture->GetAttachmentViewVulkan( 0, 0 );
 			depthAttachment.imageLayout = depthLayout;
 			depthAttachment.loadOp = m_renderPassSource.m_rt[0].loadOp;
-			depthAttachment.storeOp = m_renderPassSource.m_rt[0].storeOp;
+			// Nothing to store from a read-only aspect, and STORE counts as a write at the end
+			// of the pass: the next transition out of the read-only layout, which waits for
+			// reads only, would race it (synchronization validation: WRITE_AFTER_WRITE).
+			depthAttachment.storeOp = m_readOnlyDepth ? VK_ATTACHMENT_STORE_OP_NONE : m_renderPassSource.m_rt[0].storeOp;
 			haveDepth = true;
 		}
 		if( aspect & VK_IMAGE_ASPECT_STENCIL_BIT )
@@ -1701,7 +1782,7 @@ ALResult Tr2RenderContextAL::SetPass()
 			stencilAttachment.imageView = m_boundDepthStencil.m_texture->GetAttachmentViewVulkan( 0, 0 );
 			stencilAttachment.imageLayout = depthLayout;
 			stencilAttachment.loadOp = m_renderPassSource.m_rt[0].stencilLoadOp;
-			stencilAttachment.storeOp = m_renderPassSource.m_rt[0].stencilStoreOp;
+			stencilAttachment.storeOp = m_readOnlyDepth ? VK_ATTACHMENT_STORE_OP_NONE : m_renderPassSource.m_rt[0].stencilStoreOp;
 			haveStencil = true;
 		}
 		if( width == 0 )
@@ -1962,6 +2043,20 @@ ALResult Tr2RenderContextAL::BindConstantBuffers( VkPipelineBindPoint bindPoint 
 
 ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned groupDimY, unsigned groupDimZ ) throw( )
 {
+	return DispatchVulkan( groupDimX, groupDimY, groupDimZ, VK_NULL_HANDLE, 0 );
+}
+
+ALResult Tr2RenderContextAL::RunComputeShaderIndirect( Tr2BufferAL& indirectParams, unsigned offset ) throw( )
+{
+	if( !indirectParams.IsValid() )
+	{
+		return E_INVALIDARG;
+	}
+	return DispatchVulkan( 0, 0, 0, indirectParams.m_buffer->GetBufferVulkan(), offset );
+}
+
+ALResult Tr2RenderContextAL::DispatchVulkan( uint32_t groupDimX, uint32_t groupDimY, uint32_t groupDimZ, VkBuffer indirectParams, VkDeviceSize offset )
+{
 	if( m_owner )
 	{
 		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
@@ -2057,7 +2152,16 @@ ALResult Tr2RenderContextAL::RunComputeShader( unsigned groupDimX, unsigned grou
 	}
 
 	if( DrawLogEnabled() ) { TrinityALImpl::CountDispatchVulkan(); }
-	vkCmdDispatch( m_commandBuffer, groupDimX, groupDimY, groupDimZ );
+	if( indirectParams != VK_NULL_HANDLE )
+	{
+		// The barrier above also covers these arguments, which a dispatch before this one may
+		// have written.
+		vkCmdDispatchIndirect( m_commandBuffer, indirectParams, offset );
+	}
+	else
+	{
+		vkCmdDispatch( m_commandBuffer, groupDimX, groupDimY, groupDimZ );
+	}
 
 	// And the other side: what this dispatch wrote is visible to whatever comes next.
 	m_owner->CmdPipelineBarrier2Vulkan( m_commandBuffer, &dependencyInfo );

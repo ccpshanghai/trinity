@@ -6,7 +6,8 @@ struct VS_OUTPUT
 	float2 TexCoord : TEXCOORD;
 };
 
-RWTexture2D<float4> Output: register( u1, space1 );
+// No format, as the shader compiler declares it: dxc would make up Rgba32f.
+[[vk::image_format("unknown")]] RWTexture2D<float4> Output: register( u1, space1 );
 
 float4 main(VS_OUTPUT In) : SV_Target
 {

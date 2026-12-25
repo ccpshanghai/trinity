@@ -123,6 +123,14 @@ namespace
 		{
 			CCP_AL_LOGERR( "Vulkan validation error: %s", pMessage );
 		}
+#if !defined( __ANDROID__ )
+		// Warnings reach the log too, which on Android the line above does: a run is judged by
+		// its log, and the debugger's output is not in it.
+		else
+		{
+			CCP_AL_LOGWARN( "Vulkan validation warning: %s", pMessage );
+		}
+#endif
 		return VK_FALSE;
 	}
 
@@ -749,10 +757,15 @@ ALResult Tr2VideoAdapterInfo::GetAdapterMode( unsigned adapterIndex,
 	return S_OK;
 }
 
-ALResult Tr2VideoAdapterInfo::GetAdapterMaxTextureWidth( unsigned/*adapterIndex*/,
+ALResult Tr2VideoAdapterInfo::GetAdapterMaxTextureWidth( unsigned adapterIndex,
 	unsigned& maxWidth )
 {
-	maxWidth = 4096;
+	CHECK_INIT;
+	CHECK_VALID_ADAPTER;
+
+	// Asked of the device. The 4096 that used to be here is only what Vulkan guarantees, and it
+	// made the cascaded shadow map a quarter of its size in each direction.
+	maxWidth = s_deviceInfo[s_adapters[adapterIndex].m_deviceInfoIndex].vulkanDevice.properties.limits.maxImageDimension2D;
 	return S_OK;
 }
 

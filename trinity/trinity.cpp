@@ -185,6 +185,7 @@ PyObject* InitializeForPython()
 extern bool g_requestDeviceDebugLayer;
 extern bool g_requestDebugMarkers;
 extern bool g_requestDred;
+extern bool g_requestGpuBasedValidation;
 extern bool g_gpuTimersEnabled;
 bool g_bindlessRenderingEnabled = true;
 TRI_REGISTER_SETTING( "bindlessRenderingEnabled", g_bindlessRenderingEnabled );
@@ -251,6 +252,14 @@ void InitializeTrinity()
 	if( !debugArg.empty() )
 	{
 		g_requestDeviceDebugLayer = debugArg == L"1";
+	}
+
+	// deviceDebug's GPU-based validation (DX12), on unless this says 0: a run that plays a whole
+	// scene with the debug layer on needs it off.
+	auto gpuValidationArg = BeOS->GetStartupArgValue( L"gpuValidation" );
+	if( !gpuValidationArg.empty() )
+	{
+		g_requestGpuBasedValidation = gpuValidationArg != L"0";
 	}
 
 	auto dredArg = BeOS->GetStartupArgValue( L"dred" );

@@ -34,6 +34,8 @@ namespace TrinityALImpl
 		VkVertexInputRate m_streamRates[4];
 		uint32_t m_streamCount;
 		bool m_isValid;
+		// See Tr2ShaderProgramAL::m_pipelineId.
+		uint64_t m_pipelineId = 0;
 
 		// ::-qualified for the same reason as the other impl headers: an unqualified
 		// friend inside namespace TrinityALImpl names a namespace-local phantom on clang.

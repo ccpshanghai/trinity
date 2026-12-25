@@ -3,6 +3,8 @@
 #include "StdAfx.h"
 #include "WithValidRenderContextFixture.h"
 
+#include <algorithm>
+
 using namespace Tr2RenderContextEnum;
 
 struct Rendering : public WithValidRenderContext
@@ -3929,6 +3931,459 @@ TEST_F( Rendering, CanLoadMsaaRenderTarget )
 	};
 
 	RunLoop( frame );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
+}
+
+// Draws the four vertices with `sampler` on the first `width` x `height` pixels of `rt` and reads the
+// one in the middle, 0xAABBGGRR.
+static void SampleInTheMiddle( Tr2PrimaryRenderContextAL& renderContext, Tr2ShaderProgramAL& sp, Tr2VertexLayoutAL& layout, Tr2BufferAL& vb, Tr2TextureAL& texture, Tr2SamplerStateAL& sampler, Tr2TextureAL& rt, uint32_t width, uint32_t height, uint32_t& pixel )
+{
+	ASSERT_HRESULT_SUCCEEDED( renderContext.BeginScene() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.PushRenderTarget() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderTarget( rt ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.PushDepthStencil() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetDepthStencil( Tr2TextureAL() ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.Clear( CLEARFLAGS_TARGET, 0xff000000, 1.0f ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetViewport( Tr2Viewport( width, height ) ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetStreamSource( 0, vb, 0, 5 * sizeof( float ) ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetVertexLayout( layout ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetShaderProgram( sp ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetTopology( TOP_TRIANGLE_STRIP ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_ZENABLE, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_ALPHABLENDENABLE, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_CULLMODE, CULLMODE_NONE ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetSrv( PIXEL_SHADER, 0, texture ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetSampler( PIXEL_SHADER, 0, sampler ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.DrawPrimitive( 0, 2 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.PopDepthStencil() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.PopRenderTarget() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.EndScene() );
+
+	const void* mapped = nullptr;
+	uint32_t pitch = 0;
+	ASSERT_HRESULT_SUCCEEDED( rt.MapForReading( Tr2TextureSubresource( 0 ), mapped, pitch, renderContext ) );
+	memcpy( &pixel, static_cast<const uint8_t*>( mapped ) + height / 2 * pitch + width / 2 * 4, sizeof( pixel ) );
+	rt.UnmapForReading( renderContext );
+}
+
+// Which mip levels a sampler reads, for each combination of filters the effects use. Every level of
+// the texture holds one value, 20 apart, so the pixel says what was sampled. All backends follow
+// Direct3D's rules: one anisotropic filter makes all three anisotropic, and a mip filter of NONE
+// stays on the most detailed level. The anisotropic cases sample whole levels: how a driver blends
+// two of them there is its own business, and NVIDIA's DX12 and Vulkan drivers differ in it.
+TEST_F( Rendering, SamplesTheMipLevelsOfEveryFilter )
+{
+	ENSURE_GPU_OR_SKIP
+	Tr2ShaderAL vs;
+	ASSERT_HRESULT_SUCCEEDED( CreateTexCoordAndPositionVS( vs, *renderContext ) );
+	Tr2ShaderAL ps;
+	ASSERT_HRESULT_SUCCEEDED( CreateSampleTextureFromTexCoordPS( ps, *renderContext ) );
+	Tr2ShaderAL shaders[] = { vs, ps };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 2, *renderContext ) );
+
+	const uint32_t LEVELS = 7;
+	const uint32_t TEXELS = 64;
+	std::vector<uint32_t> pixels[LEVELS];
+	Tr2SubresourceData data[LEVELS];
+	for( uint32_t level = 0; level < LEVELS; ++level )
+	{
+		const uint32_t size = TEXELS >> level;
+		pixels[level].assign( size * size, 0xff000000 | ( ( level + 1 ) * 20 * 0x010101 ) );
+		data[level] = { pixels[level].data(), size * 4, size * size * 4 };
+	}
+	Tr2TextureAL texture;
+	ASSERT_HRESULT_SUCCEEDED( texture.Create( Tr2BitmapDimensions( TEXELS, TEXELS, LEVELS, PIXEL_FORMAT_R8G8B8A8_UNORM ), Tr2GpuUsage::SHADER_RESOURCE, Tr2CpuUsage::NONE, data, *renderContext ) );
+
+	const uint32_t RT_SIZE = 64;
+	Tr2TextureAL rt;
+	ASSERT_HRESULT_SUCCEEDED( rt.Create( Tr2BitmapDimensions( RT_SIZE, RT_SIZE, 1, PIXEL_FORMAT_R8G8B8A8_UNORM ), Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, *renderContext ) );
+
+	// The whole texture over the whole viewport, x y z u v.
+	const float vertices[] = { -1, -1, 0, 0, 1, -1, 1, 0, 0, 0, 1, -1, 0, 1, 1, 1, 1, 0, 1, 0 };
+	const uint32_t stride = 5 * sizeof( float );
+	Tr2BufferAL vb;
+	ASSERT_HRESULT_SUCCEEDED( vb.Create( stride, 4, Tr2GpuUsage::VERTEX_BUFFER, Tr2CpuUsage::NONE, vertices, *renderContext ) );
+	Tr2VertexDefinition definition;
+	definition.Add( Tr2VertexDefinition::FLOAT32_3, Tr2VertexDefinition::POSITION );
+	definition.Add( Tr2VertexDefinition::FLOAT32_2, Tr2VertexDefinition::TEXCOORD );
+	Tr2VertexLayoutAL layout;
+	ASSERT_HRESULT_SUCCEEDED( layout.Create( definition, *renderContext ) );
+
+	struct
+	{
+		TextureFilter min, mag, mip;
+		uint32_t anisotropy;
+		float bias;
+		uint32_t width, height; // pixels the 64 x 64 texels are drawn on
+		float level;            // the one Direct3D samples
+	} const cases[] = {
+		{ TF_LINEAR, TF_LINEAR, TF_LINEAR, 1, 0.f, 16, 16, 2.f },
+		{ TF_LINEAR, TF_LINEAR, TF_LINEAR, 1, 0.5f, 16, 16, 2.5f },
+		{ TF_LINEAR, TF_LINEAR, TF_LINEAR, 1, -0.5f, 16, 16, 1.5f },
+		{ TF_LINEAR, TF_LINEAR, TF_POINT, 1, 0.25f, 16, 16, 2.f },
+		{ TF_LINEAR, TF_LINEAR, TF_NONE, 1, 0.f, 16, 16, 0.f },
+		{ TF_ANISOTROPIC, TF_ANISOTROPIC, TF_ANISOTROPIC, 16, 0.f, 16, 16, 2.f },
+		{ TF_ANISOTROPIC, TF_ANISOTROPIC, TF_ANISOTROPIC, 16, 1.f, 16, 16, 3.f },
+		{ TF_ANISOTROPIC, TF_LINEAR, TF_LINEAR, 16, 0.f, 64, 16, 0.f },
+		{ TF_ANISOTROPIC, TF_LINEAR, TF_POINT, 16, 0.f, 64, 16, 0.f },
+		{ TF_ANISOTROPIC, TF_LINEAR, TF_NONE, 16, 0.f, 16, 16, 0.f },
+		// Squeezed in one direction: isotropic filters go by the coarse one, anisotropic by the fine one.
+		{ TF_LINEAR, TF_LINEAR, TF_LINEAR, 1, 0.f, 64, 16, 2.f },
+		{ TF_ANISOTROPIC, TF_ANISOTROPIC, TF_ANISOTROPIC, 16, 0.f, 64, 16, 0.f },
+		{ TF_LINEAR, TF_ANISOTROPIC, TF_LINEAR, 16, 0.f, 64, 16, 0.f },
+	};
+	for( const auto& c : cases )
+	{
+		const float border[4] = { 0 };
+		Tr2SamplerStateAL sampler;
+		ASSERT_HRESULT_SUCCEEDED( sampler.Create( Tr2SamplerDescription( c.min, c.mag, c.mip, false, TA_CLAMP, TA_CLAMP, TA_CLAMP, c.bias, c.anisotropy, CMP_ALWAYS, border, 0.f, std::numeric_limits<float>::max() ), *renderContext ) );
+
+		uint32_t pixel = 0;
+		ASSERT_NO_FATAL_FAILURE( SampleInTheMiddle( *renderContext, sp, layout, vb, texture, sampler, rt, c.width, c.height, pixel ) );
+		EXPECT_NEAR( c.level, ( pixel & 0xff ) / 20.f - 1.f, 0.1f )
+			<< "min " << c.min << " mag " << c.mag << " mip " << c.mip << ", anisotropy " << c.anisotropy
+			<< ", bias " << c.bias << ", on " << c.width << " x " << c.height;
+	}
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
+}
+
+// For the tests of a render state: draws quads that fill a small target of their own, with the
+// colour ( u, v, 0, 1 ) of their vertices, and counts the pixels.
+struct QuadsOnATarget
+{
+	static const uint32_t SIZE_IN_PIXELS = 64;
+	static const uint32_t PIXELS = SIZE_IN_PIXELS * SIZE_IN_PIXELS;
+	static const uint32_t STRIDE = 5 * sizeof( float );
+
+	Tr2ShaderProgramAL m_program;
+	Tr2BufferAL m_vertices;
+	Tr2VertexLayoutAL m_layout;
+	Tr2TextureAL m_target;
+	Tr2TextureAL m_depth;
+
+	// `vertices` holds four per quad, a triangle strip: x y z u v.
+	void Create( const float* vertices, uint32_t quads, Tr2PrimaryRenderContextAL& renderContext )
+	{
+		Tr2ShaderAL vs;
+		ASSERT_HRESULT_SUCCEEDED( CreateTexCoordAndPositionVS( vs, renderContext ) );
+		Tr2ShaderAL ps;
+		ASSERT_HRESULT_SUCCEEDED( CreateOutputTexCoordPS( ps, renderContext ) );
+		Tr2ShaderAL shaders[] = { vs, ps };
+		ASSERT_HRESULT_SUCCEEDED( m_program.Create( shaders, 2, renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( m_vertices.Create( STRIDE, quads * 4, Tr2GpuUsage::VERTEX_BUFFER, Tr2CpuUsage::NONE, vertices, renderContext ) );
+		Tr2VertexDefinition definition;
+		definition.Add( Tr2VertexDefinition::FLOAT32_3, Tr2VertexDefinition::POSITION );
+		definition.Add( Tr2VertexDefinition::FLOAT32_2, Tr2VertexDefinition::TEXCOORD );
+		ASSERT_HRESULT_SUCCEEDED( m_layout.Create( definition, renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( m_target.Create( Tr2BitmapDimensions( SIZE_IN_PIXELS, SIZE_IN_PIXELS, 1, PIXEL_FORMAT_R8G8B8A8_UNORM ), Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( m_depth.Create( Tr2BitmapDimensions( SIZE_IN_PIXELS, SIZE_IN_PIXELS, 1, PIXEL_FORMAT_D32_FLOAT ), Tr2GpuUsage::DEPTH_STENCIL, renderContext ) );
+	}
+
+	void Begin( uint32_t clearColor, Tr2PrimaryRenderContextAL& renderContext )
+	{
+		ASSERT_HRESULT_SUCCEEDED( renderContext.BeginScene() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.PushRenderTarget() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.PushDepthStencil() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderTarget( m_target ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetDepthStencil( m_depth ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.Clear( CLEARFLAGS_TARGET | CLEARFLAGS_ZBUFFER, clearColor, 1.0f ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetStreamSource( 0, m_vertices, 0, STRIDE ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetVertexLayout( m_layout ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetShaderProgram( m_program ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetTopology( TOP_TRIANGLE_STRIP ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_CULLMODE, CULLMODE_NONE ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_ALPHABLENDENABLE, 0 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_ZENABLE, 1 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_ZWRITEENABLE, 1 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderState( RS_ZFUNC, CMP_ALWAYS ) );
+	}
+
+	// Ends the drawing and returns how many pixels hold `color` in the bits of `mask`.
+	void End( uint32_t color, uint32_t mask, uint32_t& count, Tr2PrimaryRenderContextAL& renderContext )
+	{
+		ASSERT_HRESULT_SUCCEEDED( renderContext.PopDepthStencil() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.PopRenderTarget() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetShaderProgram( Tr2ShaderProgramAL() ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.EndScene() );
+
+		const void* mapped = nullptr;
+		uint32_t pitch = 0;
+		ASSERT_HRESULT_SUCCEEDED( m_target.MapForReading( Tr2TextureSubresource( 0 ), mapped, pitch, renderContext ) );
+		count = 0;
+		for( uint32_t y = 0; y < SIZE_IN_PIXELS; ++y )
+		{
+			const uint32_t* row = reinterpret_cast<const uint32_t*>( static_cast<const uint8_t*>( mapped ) + y * pitch );
+			count += uint32_t( std::count_if( row, row + SIZE_IN_PIXELS, [=]( uint32_t pixel ) { return ( pixel & mask ) == color; } ) );
+		}
+		m_target.UnmapForReading( renderContext );
+	}
+};
+
+// Depth bias, constant and by slope, on two copies of one sloping quad. The copies have the same
+// depth everywhere, so whether the second is seen is up to the bias alone. Shadow maps are drawn with
+// it, to keep a surface from shadowing itself in stripes. Vulkan ignored all of these states.
+TEST_F( Rendering, DepthBiasMovesASurface )
+{
+	ENSURE_GPU_OR_SKIP
+	// The first is black, the second red.
+	const float vertices[] = {
+		-1, -1, 0.3f, 0, 0, -1, 1, 0.3f, 0, 0, 1, -1, 0.7f, 0, 0, 1, 1, 0.7f, 0, 0,
+		-1, -1, 0.3f, 1, 0, -1, 1, 0.3f, 1, 0, 1, -1, 0.7f, 1, 0, 1, 1, 0.7f, 1, 0
+	};
+	QuadsOnATarget quads;
+	ASSERT_NO_FATAL_FAILURE( quads.Create( vertices, 2, *renderContext ) );
+
+	auto bits = []( float f ) {
+		uint32_t u;
+		memcpy( &u, &f, sizeof( u ) );
+		return u;
+	};
+
+	struct
+	{
+		CompareFunc compare;
+		float constant, slope;
+		bool seen;
+	} const cases[] = {
+		{ CMP_LESS, 0.f, 0.f, false },
+		{ CMP_LESSEQUAL, 0.f, 0.f, true },
+		{ CMP_LESS, -64.f, 0.f, true },
+		{ CMP_LESSEQUAL, 64.f, 0.f, false },
+		{ CMP_LESS, 0.f, -1.f, true },
+		{ CMP_LESSEQUAL, 0.f, 1.f, false },
+		{ CMP_LESS, 0.f, 0.f, false },
+	};
+	for( const auto& c : cases )
+	{
+		ASSERT_NO_FATAL_FAILURE( quads.Begin( 0xff00ff00, *renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->DrawPrimitive( 0, 2 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ZFUNC, c.compare ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_DEPTHBIAS, bits( c.constant ) ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_SLOPESCALEDEPTHBIAS, bits( c.slope ) ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->DrawPrimitive( 4, 2 ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_DEPTHBIAS, 0 ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_SLOPESCALEDEPTHBIAS, 0 ) );
+		uint32_t count = 0;
+		ASSERT_NO_FATAL_FAILURE( quads.End( c.seen ? 0x0000ff : 0, 0xffffff, count, *renderContext ) );
+		EXPECT_EQ( QuadsOnATarget::PIXELS + 0, count ) << "compare " << c.compare << ", bias " << c.constant << ", slope " << c.slope;
+	}
+}
+
+// With clipping off, what lies outside the depth range is drawn, at the range's edge. The sun's shadow
+// map relies on it for casters in front of a split's near plane. Vulkan clipped them away.
+TEST_F( Rendering, DepthClipOffDrawsWhatLiesOutsideTheDepthRange )
+{
+	ENSURE_GPU_OR_SKIP
+	// Red in front of the near plane, green behind the far plane.
+	const float vertices[] = {
+		-1, -1, -0.5f, 1, 0, -1, 1, -0.5f, 1, 0, 1, -1, -0.5f, 1, 0, 1, 1, -0.5f, 1, 0,
+		-1, -1, 1.5f, 0, 1, -1, 1, 1.5f, 0, 1, 1, -1, 1.5f, 0, 1, 1, 1, 1.5f, 0, 1
+	};
+	QuadsOnATarget quads;
+	ASSERT_NO_FATAL_FAILURE( quads.Create( vertices, 2, *renderContext ) );
+
+	struct
+	{
+		bool clip;
+		uint32_t quad;
+		CompareFunc compare; // against the cleared depth of 1
+		bool seen;
+	} const cases[] = {
+		{ true, 0, CMP_ALWAYS, false },
+		{ true, 1, CMP_ALWAYS, false },
+		{ false, 0, CMP_LESS, true },
+		{ false, 1, CMP_EQUAL, true },
+		{ true, 0, CMP_ALWAYS, false },
+	};
+	for( const auto& c : cases )
+	{
+		ASSERT_NO_FATAL_FAILURE( quads.Begin( 0xff000000, *renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ZFUNC, c.compare ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_DEPTH_CLIP_ENABLE, c.clip ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->DrawPrimitive( c.quad * 4, 2 ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_DEPTH_CLIP_ENABLE, 1 ) );
+		uint32_t count = 0;
+		ASSERT_NO_FATAL_FAILURE( quads.End( !c.seen ? 0 : c.quad == 0 ? 0x0000ff : 0x00ff00, 0xffffff, count, *renderContext ) );
+		EXPECT_EQ( QuadsOnATarget::PIXELS + 0, count ) << "clip " << c.clip << ", quad " << c.quad;
+	}
+}
+
+// The alpha channel's own blend factors count only while RS_SEPARATEALPHABLENDENABLE is on; otherwise
+// alpha blends as colour does. On Vulkan, naming one switched it on for good.
+TEST_F( Rendering, SeparateAlphaBlendIsSwitchedOnAndOff )
+{
+	ENSURE_GPU_OR_SKIP
+	const float vertices[] = { -1, -1, 0.5f, 1, 0, -1, 1, 0.5f, 1, 0, 1, -1, 0.5f, 1, 0, 1, 1, 0.5f, 1, 0 };
+	QuadsOnATarget quads;
+	ASSERT_NO_FATAL_FAILURE( quads.Create( vertices, 1, *renderContext ) );
+
+	// Colour keeps the target's 0; alpha becomes the shader's 1 with its own factors, and keeps the
+	// target's 0x40 with colour's.
+	const bool separate[] = { false, true, false, true };
+	for( bool on : separate )
+	{
+		ASSERT_NO_FATAL_FAILURE( quads.Begin( 0x40000000, *renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ALPHABLENDENABLE, 1 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_BLENDOP, BO_ADD ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_SRCBLEND, BM_ZERO ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_DESTBLEND, BM_ONE ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_BLENDOPALPHA, BO_ADD ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_SRCBLENDALPHA, BM_ONE ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_DESTBLENDALPHA, BM_ZERO ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_SEPARATEALPHABLENDENABLE, on ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->DrawPrimitive( 0, 2 ) );
+		EXPECT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_SEPARATEALPHABLENDENABLE, 0 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ALPHABLENDENABLE, 0 ) );
+		uint32_t count = 0;
+		ASSERT_NO_FATAL_FAILURE( quads.End( on ? 0xff000000 : 0x40000000, 0xffffffff, count, *renderContext ) );
+		EXPECT_EQ( QuadsOnATarget::PIXELS + 0, count ) << "separate " << on;
+	}
+}
+
+// The three border colours a static sampler can have. Vulkan gave every sampler the transparent one.
+TEST_F( Rendering, SamplesTheBorderColor )
+{
+	ENSURE_GPU_OR_SKIP
+	Tr2ShaderAL vs;
+	ASSERT_HRESULT_SUCCEEDED( CreateTexCoordAndPositionVS( vs, *renderContext ) );
+	Tr2ShaderAL ps;
+	ASSERT_HRESULT_SUCCEEDED( CreateSampleTextureFromTexCoordPS( ps, *renderContext ) );
+	Tr2ShaderAL shaders[] = { vs, ps };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 2, *renderContext ) );
+
+	const uint32_t texels[4] = { 0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff0000ff };
+	Tr2SubresourceData data = { texels, 8, 16 };
+	Tr2TextureAL texture;
+	ASSERT_HRESULT_SUCCEEDED( texture.Create( Tr2BitmapDimensions( 2, 2, 1, PIXEL_FORMAT_R8G8B8A8_UNORM ), Tr2GpuUsage::SHADER_RESOURCE, Tr2CpuUsage::NONE, &data, *renderContext ) );
+	Tr2TextureAL rt;
+	ASSERT_HRESULT_SUCCEEDED( rt.Create( Tr2BitmapDimensions( 16, 16, 1, PIXEL_FORMAT_R8G8B8A8_UNORM ), Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, *renderContext ) );
+
+	// Coordinates from 2 to 3, all outside the texture.
+	const float vertices[] = { -1, -1, 0, 2, 3, -1, 1, 0, 2, 2, 1, -1, 0, 3, 3, 1, 1, 0, 3, 2 };
+	Tr2BufferAL vb;
+	ASSERT_HRESULT_SUCCEEDED( vb.Create( 5 * sizeof( float ), 4, Tr2GpuUsage::VERTEX_BUFFER, Tr2CpuUsage::NONE, vertices, *renderContext ) );
+	Tr2VertexDefinition definition;
+	definition.Add( Tr2VertexDefinition::FLOAT32_3, Tr2VertexDefinition::POSITION );
+	definition.Add( Tr2VertexDefinition::FLOAT32_2, Tr2VertexDefinition::TEXCOORD );
+	Tr2VertexLayoutAL layout;
+	ASSERT_HRESULT_SUCCEEDED( layout.Create( definition, *renderContext ) );
+
+	struct
+	{
+		float color[4];
+		uint32_t pixel;
+	} const cases[] = {
+		{ { 0, 0, 0, 0 }, 0x00000000 },
+		{ { 0, 0, 0, 1 }, 0xff000000 },
+		{ { 1, 1, 1, 1 }, 0xffffffff },
+	};
+	for( const auto& c : cases )
+	{
+		Tr2SamplerStateAL sampler;
+		ASSERT_HRESULT_SUCCEEDED( sampler.Create( Tr2SamplerDescription( TF_LINEAR, TF_LINEAR, TF_LINEAR, false, TA_BORDER, TA_BORDER, TA_BORDER, 0.f, 1, CMP_ALWAYS, c.color, 0.f, std::numeric_limits<float>::max() ), *renderContext ) );
+		uint32_t pixel = 0x12345678;
+		ASSERT_NO_FATAL_FAILURE( SampleInTheMiddle( *renderContext, sp, layout, vb, texture, sampler, rt, 16, 16, pixel ) );
+		EXPECT_EQ( c.pixel, pixel ) << std::hex << "wanted 0x" << c.pixel << ", got 0x" << pixel;
+	}
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
+}
+
+// The widest texture an adapter says it takes can be made. 8192 is the least any device these
+// backends run on offers; Vulkan used to answer 4096 for all of them.
+TEST_F( Rendering, CanCreateTheWidestTexture )
+{
+	ENSURE_GPU_OR_SKIP
+	unsigned width = 0;
+	ASSERT_HRESULT_SUCCEEDED( Tr2VideoAdapterInfo::GetAdapterMaxTextureWidth( 0, width ) );
+	EXPECT_GE( width, 8192u );
+	Tr2TextureAL texture;
+	EXPECT_HRESULT_SUCCEEDED( texture.Create( Tr2BitmapDimensions( width, 4, 1, PIXEL_FORMAT_R8G8B8A8_UNORM ), Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::NONE, *renderContext ) );
+}
+
+// The reflection probe draws a cube a face at a time. Vulkan cleared and drew the first face
+// whichever one was named, so the reflections showed the last view drawn and five empty sides.
+TEST_F( Rendering, RendersToEveryCubeFace )
+{
+	ENSURE_GPU_OR_SKIP
+	Tr2ShaderAL vs;
+	ASSERT_HRESULT_SUCCEEDED( CreatePositionOnlyVS( vs, *renderContext ) );
+	Tr2ShaderAL ps;
+	ASSERT_HRESULT_SUCCEEDED( CreateConstantColorPS( ps, *renderContext ) );
+	Tr2ShaderAL shaders[] = { vs, ps };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 2, *renderContext ) );
+
+	// The left half.
+	const float vertices[] = { -1, -1, 0, -1, 1, 0, 0, -1, 0, 0, 1, 0 };
+	const uint32_t stride = 3 * sizeof( float );
+	Tr2BufferAL vb;
+	ASSERT_HRESULT_SUCCEEDED( vb.Create( stride, 4, Tr2GpuUsage::VERTEX_BUFFER, Tr2CpuUsage::NONE, vertices, *renderContext ) );
+	Tr2VertexDefinition definition;
+	definition.Add( Tr2VertexDefinition::FLOAT32_3, Tr2VertexDefinition::POSITION );
+	Tr2VertexLayoutAL layout;
+	ASSERT_HRESULT_SUCCEEDED( layout.Create( definition, *renderContext ) );
+
+	const uint32_t SIZE_IN_PIXELS = 16;
+	Tr2TextureAL cube;
+	ASSERT_HRESULT_SUCCEEDED( cube.Create( Tr2BitmapDimensions( TEX_TYPE_CUBE, PIXEL_FORMAT_R8G8B8A8_UNORM, SIZE_IN_PIXELS, SIZE_IN_PIXELS, 1, 1 ), Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, *renderContext ) );
+	Tr2TextureAL other;
+	ASSERT_HRESULT_SUCCEEDED( other.Create( Tr2BitmapDimensions( SIZE_IN_PIXELS, SIZE_IN_PIXELS, 1, PIXEL_FORMAT_R8G8B8A8_UNORM ), Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, *renderContext ) );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->BeginScene() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PushRenderTarget() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PushDepthStencil() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetDepthStencil( Tr2TextureAL() ) );
+	for( uint32_t face = 0; face < 6; ++face )
+	{
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderTarget( cube, 0, face ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->Clear( CLEARFLAGS_TARGET, 0xff000000 | ( ( face + 1 ) * 20 * 0x010101 ), 1.0f ) );
+		// Another target in between: the face has to come back with the texture.
+		ASSERT_HRESULT_SUCCEEDED( renderContext->PushRenderTarget() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderTarget( other ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->Clear( CLEARFLAGS_TARGET, 0xff000000, 1.0f ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->PopRenderTarget() );
+
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetViewport( Tr2Viewport( SIZE_IN_PIXELS, SIZE_IN_PIXELS ) ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, vb, 0, stride ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetVertexLayout( layout ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetTopology( TOP_TRIANGLE_STRIP ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ZENABLE, 0 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ALPHABLENDENABLE, 0 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_CULLMODE, CULLMODE_NONE ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->DrawPrimitive( 0, 2 ) );
+	}
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PopDepthStencil() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PopRenderTarget() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->EndScene() );
+
+	uint32_t drawn = 0;
+	for( uint32_t face = 0; face < 6; ++face )
+	{
+		const void* mapped = nullptr;
+		uint32_t pitch = 0;
+		ASSERT_HRESULT_SUCCEEDED( cube.MapForReading( Tr2TextureSubresource( face, 0 ), mapped, pitch, *renderContext ) );
+		const uint32_t* row = reinterpret_cast<const uint32_t*>( static_cast<const uint8_t*>( mapped ) + SIZE_IN_PIXELS / 2 * pitch );
+		const uint32_t left = row[SIZE_IN_PIXELS / 4], right = row[SIZE_IN_PIXELS * 3 / 4];
+		cube.UnmapForReading( *renderContext );
+		const uint32_t cleared = 0xff000000 | ( ( face + 1 ) * 20 * 0x010101 );
+		EXPECT_EQ( cleared, right ) << "face " << face << " was cleared to 0x" << std::hex << cleared << " and holds 0x" << right;
+		if( face == 0 )
+		{
+			drawn = left;
+		}
+		EXPECT_NE( cleared, left ) << "nothing was drawn on face " << face;
+		EXPECT_EQ( drawn, left ) << "face " << face;
+	}
 
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );

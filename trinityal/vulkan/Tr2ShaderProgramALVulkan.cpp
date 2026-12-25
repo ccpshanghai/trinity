@@ -277,6 +277,7 @@ namespace TrinityALImpl
 
 		CR_RETURN_HR( Vk2Al( vkCreatePipelineLayout( renderContext.m_device, &layoutInfo, nullptr, &m_pipelineLayout ) ) );
 		m_owner = &renderContext;
+		m_pipelineId = NextPipelineIdVulkan();
 
 		m_registerMap = Tr2RegisterMapAL( shaders, count );
 

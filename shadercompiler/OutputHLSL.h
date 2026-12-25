@@ -26,6 +26,11 @@ public:
 	virtual void Unindent() = 0;
 
 	ShadingLanguage shadingLanguage;
+
+	// SPIR-V only: declare storage images without a format. HLSL's RWTexture2D<float4> names no
+	// texel format, so dxc makes one up (Rgba32f), and writing a B10G11R11 or RGBA16F image through
+	// it leaves undefined values.
+	bool storageImagesWithoutFormat = false;
 };
 
 class CompilerInputStream : public CodeStream

@@ -780,12 +780,18 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// have unless writes-without-format is available.
 	// VUID-RuntimeSpirv-NonWritable-06340 and the fragmentStoresAndAtomics rule.
 	enabledFeatures.shaderStorageImageWriteWithoutFormat = physicalDevice.features.shaderStorageImageWriteWithoutFormat;
+	// The shader compiler declares storage images without a format (OutputHLSL.cpp), and an effect
+	// that reads one back, such as the fog's froxels, needs this half too.
+	enabledFeatures.shaderStorageImageReadWithoutFormat = physicalDevice.features.shaderStorageImageReadWithoutFormat;
 	enabledFeatures.fragmentStoresAndAtomics = physicalDevice.features.fragmentStoresAndAtomics;
 
 	// Tr2SamplerStateAL sets anisotropyEnable from the AL description, and without the
 	// feature that is VUID-VkSamplerCreateInfo-anisotropyEnable-01070 -- a live error in
 	// the inventory, not a hypothetical one.
 	enabledFeatures.samplerAnisotropy = physicalDevice.features.samplerAnisotropy;
+
+	// RS_DEPTH_CLIP_ENABLE off, which the sun's shadow map is drawn with.
+	enabledFeatures.depthClamp = physicalDevice.features.depthClamp;
 
 	// Tr2PipelineStatsQueryAL cannot be implemented at all without this.
 	enabledFeatures.pipelineStatisticsQuery = physicalDevice.features.pipelineStatisticsQuery;
