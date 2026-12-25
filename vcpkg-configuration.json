@@ -8,8 +8,8 @@
     {
       "kind": "git",
       "repository": "https://github.com/ccpshanghai/vcpkg-registry.git",
-      "reference": "feat/mobile-exp-base-libs-upgrade",
-      "baseline": "4e33e397c56e984b60153e7c54495a6dafb58056",
+      "reference": "mobile-exp",
+      "baseline": "a486a61467c77888bfdc2ae2adf439951589606c",
       "packages": [
         "python3",
         "carbon-*",
