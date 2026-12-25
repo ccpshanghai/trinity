@@ -99,6 +99,8 @@ private:
 	// The async management itself is done in BlueAsyncRes.
 	virtual LoadingResult DoLoad();
 	virtual bool DoPrepare();
+	// A .dds path opens its .ktx2 sibling, as TriTextureRes does (OpenTextureStream).
+	virtual bool DoOpenStream();
 
 private:
 	friend class Tr2TextureAtlas;
@@ -122,6 +124,10 @@ private:
 
 	// Resource path this texture was loaded from
 	std::string m_resPath;
+
+	// The path actually opened: empty unless the .ktx2 sibling was. ImageIO picks its handler
+	// by extension, so this, not m_path, is what LoadParameters carries.
+	std::wstring m_actualPath;
 
 	void* m_data;
 	uint32_t m_dataSize;

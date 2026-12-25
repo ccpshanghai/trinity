@@ -15,6 +15,7 @@ IBlueResource* CreateTr2AtlasTextureRes( const wchar_t* name )
 }
 
 BLUE_REGISTER_RESOURCE_EXTENSION( L"ddsatlas", CreateTr2AtlasTextureRes );
+BLUE_REGISTER_RESOURCE_EXTENSION( L"ktx2atlas", CreateTr2AtlasTextureRes );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"sddatlas", CreateTr2AtlasTextureRes );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"pngatlas", CreateTr2AtlasTextureRes );
 BLUE_REGISTER_RESOURCE_EXTENSION( L"jpgatlas", CreateTr2AtlasTextureRes );

@@ -182,6 +182,12 @@ void Tr2AtlasTexture::ReleaseResources( TriStorage s )
 	}
 }
 
+// Called on background thread
+bool Tr2AtlasTexture::DoOpenStream()
+{
+	return TriTextureRes::OpenTextureStream( m_path, m_dataStream, m_actualPath );
+}
+
 BlueAsyncRes::LoadingResult Tr2AtlasTexture::DoLoad()
 {
 	if( !m_dataStream )
@@ -191,15 +197,18 @@ BlueAsyncRes::LoadingResult Tr2AtlasTexture::DoLoad()
 
 	m_loadedBitmap.reset( CCP_NEW( "Tr2AtlasTexture::m_loadedBitmap" ) ImageIO::HostBitmap );
 
-	ImageIO::Result result = ImageIO::ReadImage( *m_dataStream, ImageIO::LoadParameters( m_path.c_str() ), *m_loadedBitmap );
+	const std::wstring& loadedPath = m_actualPath.empty() ? m_path : m_actualPath;
+	ImageIO::Result result = ImageIO::ReadImage( *m_dataStream, ImageIO::LoadParameters( loadedPath.c_str() ), *m_loadedBitmap );
 
 	if( result )
 	{
+		// A format that ImageIO cannot decode (ASTC) stays as it is. No atlas has that format, so
+		// DoPrepare gives the picture a texture of its own.
 		m_loadedBitmap->ConvertFormat( PIXEL_FORMAT_B8G8R8A8_UNORM );
 	}
 	else
 	{
-		CCP_LOGWARN( "Tr2AtlasTexture: failed to load '%S' - %s", m_path.c_str(), result.GetErrorMessage().c_str() );
+		CCP_LOGWARN( "Tr2AtlasTexture: failed to load '%S' - %s", loadedPath.c_str(), result.GetErrorMessage().c_str() );
 	}
 	return result ? LR_SUCCESS : LR_FAILED;
 }
