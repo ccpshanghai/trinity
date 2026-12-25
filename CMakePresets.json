@@ -367,7 +367,7 @@
       "inherits": "x64-linux",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/.cmake-build-x64-linux-vulkan",
-      "description": "Desktop Wayland on this machine. BUILD_TESTING stays OFF so the DX12 AL suite and vulkan-tests are not pulled into this triplet. VCPKG_OVERLAY_PORTS is linux-overlay-ports: only the ports whose Linux change the registry does not carry, each the registry's current port (same version and port-version) plus that change; every other port comes from the registry. carbon-parser copies its Linux commit's file from ../external/parser over the pinned REF when that checkout exists; vcpkg does not hash that file, so an edit there rebuilds nothing until the portfile itself changes.",
+      "description": "Desktop Wayland on this machine. BUILD_TESTING stays OFF so the DX12 AL suite and vulkan-tests are not pulled into this triplet. VCPKG_OVERLAY_PORTS is linux-overlay-ports: only the ports whose Linux change the registry does not carry, each the registry's current port (same version and port-version) plus that change; every other port comes from the registry.",
       "environment": {
         "VCPKG_OVERLAY_PORTS": "${sourceDir}/linux-overlay-ports"
       },
