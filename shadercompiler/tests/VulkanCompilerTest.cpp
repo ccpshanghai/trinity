@@ -453,3 +453,55 @@ TEST( VulkanCompiler, StorageImagesNameNoFormatUnlessAtomicsNeedOne )
 	EXPECT_EQ( formats[R32UI], 2 );
 	EXPECT_EQ( formats.size(), 2u );
 }
+
+// In a pixel shader SV_Position.w is the distance along the view in Direct3D and one over it in
+// Vulkan. Effects read it as Direct3D has it: a particle that fades out near the camera faded out
+// everywhere, and burning debris had no glow. The module has to turn it over after reading it.
+TEST( VulkanCompiler, ThePixelPositionsWIsADistanceAsInDirect3D )
+{
+	EffectData data = CompileSpirv( R"(
+struct Interpolants { float4 position : SV_Position; };
+
+Interpolants VSMain( float3 position : POSITION )
+{
+	Interpolants o;
+	o.position = float4( position, 4 );
+	return o;
+}
+
+float4 PSMain( Interpolants input ) : SV_Target
+{
+	return input.position.w;
+}
+
+technique Main
+{
+	pass P0
+	{
+		VertexShader = compile vs_5_0 VSMain();
+		PixelShader = compile ps_5_0 PSMain();
+	}
+}
+)" );
+	const auto& stages = data.techniques[0].passes[0].stages;
+	ASSERT_EQ( stages.size(), 2u );
+	size_t wordCount = 0;
+	const uint32_t* words = ShaderWords( stages[1], wordCount );
+
+	// OpConstant: type, result, value. OpFDiv: type, result, numerator, denominator.
+	const uint32_t OP_CONSTANT = 43, OP_F_DIV = 136, ONE = 0x3f800000;
+	std::set<uint32_t> ones;
+	int reciprocals = 0;
+	for( size_t i = 5; i < wordCount; i += std::max<size_t>( words[i] >> 16, 1u ) )
+	{
+		if( ( words[i] & 0xFFFF ) == OP_CONSTANT && words[i + 3] == ONE )
+		{
+			ones.insert( words[i + 2] );
+		}
+		if( ( words[i] & 0xFFFF ) == OP_F_DIV && ones.count( words[i + 3] ) )
+		{
+			++reciprocals;
+		}
+	}
+	EXPECT_EQ( reciprocals, 1 );
+}
