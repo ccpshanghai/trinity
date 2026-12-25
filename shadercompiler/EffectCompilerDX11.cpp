@@ -2292,9 +2292,8 @@ bool EffectCompilerDX11::CompileEffect( const char* source, size_t sourceLength,
 			std::string code = os.str();
 			library.source = code;
 
-			// Let only one thread compile this permutation. Every step is checked and says why it
-			// failed: a failed status used to be read only on Vulkan, and on DX12 a source error
-			// then returned without printing DXC's messages.
+			// Let only one thread compile this permutation. Every step is checked, and a failure is
+			// reported with the library's name.
 			const std::string subject = "ray tracing library '" + libraryName + "'";
 			auto syncData = CompileOnce( code, workQueue, [&]( SyncData& entry ) {
 				CComPtr<IDxcBlobEncoding> src;
