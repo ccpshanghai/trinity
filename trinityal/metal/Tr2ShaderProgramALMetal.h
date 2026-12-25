@@ -37,6 +37,9 @@ public:
 	const std::vector<Tr2ShaderPipelineInputAL>& GetInputs() const;
 	size_t GetInputsHash() const;
 
+	// What the pipeline caches know this program by: a number no other program ever gets.
+	uint64_t GetPipelineId() const;
+
 private:
 	id<MTLFunction>
 		CompileShader( const ::Tr2ShaderAL& shader, NSString* entryFunction, Tr2PrimaryRenderContextAL& renderContext );
@@ -46,6 +49,7 @@ private:
 	id<MTLFunction> m_computeFunction;
 	std::vector<Tr2ShaderPipelineInputAL> m_iaInputs;
 	size_t m_iaInputsHash;
+	uint64_t m_pipelineId;
 	ShaderResourceMask m_resourceMask[Tr2RenderContextEnum::SHADER_TYPE_COUNT];
 	MetalContext* m_metalContext;
 	Tr2RegisterMapAL m_registerMap;

@@ -7,6 +7,8 @@
 #include "Tr2PrimaryRenderContextMetal.h"
 #include "ALLog.h"
 
+#include <atomic>
+
 using namespace Tr2RenderContextEnum;
 
 
@@ -18,6 +20,7 @@ Tr2ShaderProgramAL::Tr2ShaderProgramAL() :
 	m_fragmentFunction( nil ),
 	m_computeFunction( nil ),
 	m_iaInputsHash( 0 ),
+	m_pipelineId( 0 ),
 	m_threadGroupSize( MTLSizeMake( 1, 1, 1 ) )
 {
 	for( uint32_t i = 0; i < Tr2RenderContextEnum::SHADER_TYPE_COUNT; i++ )
@@ -137,6 +140,9 @@ ALResult Tr2ShaderProgramAL::Create( ::Tr2ShaderAL* shaders, size_t count, Tr2Pr
 		m_iaInputsHash = CcpHashFNV1( m_iaInputs.data(), m_iaInputs.size() * sizeof( Tr2ShaderPipelineInputAL ) );
 	}
 
+	static std::atomic<uint64_t> s_nextPipelineId( 0 );
+	m_pipelineId = ++s_nextPipelineId;
+
 	m_isValid = true;
 	return S_OK;
 }
@@ -186,12 +192,18 @@ void Tr2ShaderProgramAL::Destroy()
 	m_threadGroupSize = MTLSizeMake( 1, 1, 1 );
 	m_iaInputs.clear();
 	m_iaInputsHash = 0;
+	m_pipelineId = 0;
 	m_registerMap = Tr2RegisterMapAL();
 }
 
 bool Tr2ShaderProgramAL::IsValid() const
 {
 	return m_isValid;
+}
+
+uint64_t Tr2ShaderProgramAL::GetPipelineId() const
+{
+	return m_pipelineId;
 }
 
 id<MTLFunction> Tr2ShaderProgramAL::GetVertexShader() const

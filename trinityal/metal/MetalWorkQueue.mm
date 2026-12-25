@@ -142,6 +142,7 @@ MetalWorkQueue::MetalWorkQueue() :
 		ResetSamplers( shaderType );
 	}
 
+	m_programId = 0;
 	m_vertexFunction = nil;
 	m_fragmentFunction = nil;
 	m_computeFunction = nil;
@@ -1700,6 +1701,7 @@ bool MetalWorkQueue::EmitRenderPipelineState()
 	size_t hashVal = 0;
 
 	hash_combine( hashVal, (__bridge void*)m_device );
+	hash_combine( hashVal, m_programId );
 	hash_combine( hashVal, (__bridge void*)m_vertexFunction );
 	hash_combine( hashVal, (__bridge void*)m_fragmentFunction );
 	hash_combine( hashVal, m_currentVertexDescriptorHash );
@@ -1994,6 +1996,9 @@ bool MetalWorkQueue::EmitComputePipelineState()
 	size_t hashVal = 0;
 
 	hash_combine( hashVal, (__bridge void*)m_device );
+	// The queue's own clearing functions run under the program that is set. They live as long as
+	// the queue, so there their address tells them apart.
+	hash_combine( hashVal, m_programId );
 	hash_combine( hashVal, (__bridge void*)m_computeFunction );
 
 	// If this matches the current pipeline state then we should already have the correct pipeline bound.
@@ -2255,12 +2260,14 @@ void MetalWorkQueue::SetDepthStencilAttachment( id<MTLTexture> texture )
 	SetRenderTargetSizedScissorRect();
 }
 
-void MetalWorkQueue::SetShaders( id<MTLFunction> vertexFunction,
+void MetalWorkQueue::SetShaders( uint64_t programId,
+								 id<MTLFunction> vertexFunction,
 								 id<MTLFunction> fragmentFunction,
 								 id<MTLFunction> computeFunction,
 								 MTLSize threadGroupSize,
 								 const ShaderResourceMask* resourceMasks )
 {
+	m_programId = programId;
 	m_vertexFunction = vertexFunction;
 	m_fragmentFunction = fragmentFunction;
 	m_computeFunction = computeFunction;
@@ -3423,6 +3430,7 @@ void MetalWorkQueue::BeginParallelEncoding( MetalWorkQueue* primaryQueue )
 	m_numRenderAttachments = primaryQueue->m_numRenderAttachments;
 	m_currentAttachmentsHash = primaryQueue->m_currentAttachmentsHash;
 
+	m_programId = primaryQueue->m_programId;
 	m_vertexFunction = primaryQueue->m_vertexFunction;
 	m_fragmentFunction = primaryQueue->m_fragmentFunction;
 
@@ -3526,6 +3534,7 @@ void MetalWorkQueue::EndParallelEncoding()
 
 		SetRenderStatesDirty();
 
+		m_programId = 0;
 		m_vertexFunction = nil;
 		m_fragmentFunction = nil;
 		m_computeFunction = nil;
