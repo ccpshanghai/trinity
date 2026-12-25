@@ -487,11 +487,25 @@ bool Tr2FontManager::GetAtlasTextureForSbit( FTC_SBit sbit, Tr2AtlasTexture** at
 
 	void* pDest;
 	unsigned int pitch;
+	unsigned int margin;
 
-	if( !tex->LockBuffer( pDest, pitch ) )
+	if( !tex->LockBufferAndMargin( pDest, pitch, margin ) )
 	{
 		return false;
 	}
+
+	// Everything the glyph leaves empty is transparent white: the margin, which linear sampling
+	// reaches when the text is not on whole pixels, and the line for the drop-shadow.
+	const uint32_t transparent = 0x00ffffff;
+	const uint32_t fullWidth = sbit->width + margin * 2;
+	const uint32_t fullHeight = sbit->height + 1 + margin * 2;
+	CCP_ASSERT( pitch >= fullWidth * 4u );
+	for( uint32_t l = 0; l < fullHeight; ++l )
+	{
+		uint32_t* line = (uint32_t*)( (uint8_t*)pDest + l * pitch );
+		std::fill( line, line + fullWidth, transparent );
+	}
+	pDest = (uint8_t*)pDest + margin * pitch + margin * 4;
 
 	if( sbit->format == 1 )
 	{
@@ -509,7 +523,7 @@ bool Tr2FontManager::GetAtlasTextureForSbit( FTC_SBit sbit, Tr2AtlasTexture** at
 				}
 				else
 				{
-					destColor = 0;
+					destColor = transparent;
 				}
 
 				uint32_t* dp = pDestLine + c;
@@ -529,7 +543,7 @@ bool Tr2FontManager::GetAtlasTextureForSbit( FTC_SBit sbit, Tr2AtlasTexture** at
 				uint8_t* sp = pSrcLine + c;
 				uint8_t gray = *sp;
 
-				uint32_t destColor = 0x00ffffff;
+				uint32_t destColor = transparent;
 				destColor |= gray << 24;
 
 				uint32_t* dp = pDestLine + c;
@@ -537,10 +551,6 @@ bool Tr2FontManager::GetAtlasTextureForSbit( FTC_SBit sbit, Tr2AtlasTexture** at
 			}
 		}
 	}
-
-	uint32_t* pLastLine = (uint32_t*)( (uint8_t*)pDest + sbit->height * pitch );
-	CCP_ASSERT( pitch >= sbit->width * 4u );
-	memset( pLastLine, 0, sbit->width * 4 );
 
 	tex->UnlockBuffer();
 

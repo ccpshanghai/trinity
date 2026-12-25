@@ -346,6 +346,14 @@ unsigned int Tr2FontMeasurer::AddText( const std::wstring& text )
 
 		CCP_ASSERT( characterBitmap );
 
+		// FreeType's small bitmap cache keeps a glyph's measures in 8 bits. One that does not fit
+		// comes back as a success, without a bitmap or a width and with 255 for its width
+		// (ftcsbits.c, BadGlyph).
+		if( !characterBitmap->sbit->buffer && characterBitmap->sbit->width == 255 )
+		{
+			CCP_LOGERR( "%s: character U+%04x is too large to draw at font size %d and is left out", __FUNCTION__, unsigned( *curChar ), m_fontSize );
+		}
+
 		characterBitmap->charCode = *curChar;
 
 		int newCursorX = m_cursorX;
