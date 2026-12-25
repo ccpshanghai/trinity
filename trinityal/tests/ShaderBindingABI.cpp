@@ -30,7 +30,7 @@ static_assert( Tr2VulkanBindingABI::UAV_REGISTER_FLAG == Tr2ShaderRegisterAL::UA
 //      Tr2ShaderBindingABIVulkan.h), which builds the VkDescriptorSetLayoutBindings.
 //   2. trinityal/tests/CMakeLists.txt's -fvk-{b,t,s,u}-shift arithmetic, which tells
 //      dxc what to bake into the SPIR-V.
-//   3. the Shaders.vulkan/*.{vsh,psh,csh} sources' own register declarations,
+//   3. the Shaders.vulkan/*.{vsh,psh,csh,rsh} sources' own register declarations,
 //      including the `space` that becomes the descriptor set.
 //
 // All three of this branch's ABI defects were that same failure: Phase 1's Tasks 4e
@@ -66,7 +66,7 @@ namespace
 {
 
 // ---------------------------------------------------------------------------
-// The seventeen modules, as bytes.
+// The twenty modules, as bytes.
 // ---------------------------------------------------------------------------
 
 const uint8_t g_addConstantToBufferCs[] = {
@@ -74,6 +74,12 @@ const uint8_t g_addConstantToBufferCs[] = {
 };
 const uint8_t g_addVectorsCs[] = {
 #include INCLUDE_SHADER_CODE( AddVectors.cs )
+};
+const uint8_t g_colorFromConstantPs[] = {
+#include INCLUDE_SHADER_CODE( ColorFromConstant.ps )
+};
+const uint8_t g_colorFromLargeConstantsPs[] = {
+#include INCLUDE_SHADER_CODE( ColorFromLargeConstants.ps )
 };
 const uint8_t g_constantColorPs[] = {
 #include INCLUDE_SHADER_CODE( ConstantColor.ps )
@@ -113,6 +119,9 @@ const uint8_t g_sampleTextureMipFromTexCoordPs[] = {
 };
 const uint8_t g_sampleVolumeTexturePs[] = {
 #include INCLUDE_SHADER_CODE( SampleVolumeTexture.ps )
+};
+const uint8_t g_shaderRecordConstantsRs[] = {
+#include INCLUDE_SHADER_CODE( ShaderRecordConstants.rs )
 };
 const uint8_t g_texCoordAndPositionVs[] = {
 #include INCLUDE_SHADER_CODE( TexCoordAndPosition.vs )
@@ -155,6 +164,12 @@ const DeclaredRegister EXPECTED_ADD_VECTORS[] = {
 	{ Tr2ShaderRegisterAL::SRV_BUFFER, 1 },
 	{ Tr2ShaderRegisterAL::UAV_BUFFER, 0 },
 };
+const DeclaredRegister EXPECTED_COLOR_FROM_CONSTANT[] = {
+	{ Tr2ShaderRegisterAL::CONSTANT_BUFFER, 0 },
+};
+const DeclaredRegister EXPECTED_COLOR_FROM_LARGE_CONSTANTS[] = {
+	{ Tr2ShaderRegisterAL::CONSTANT_BUFFER, 0 },
+};
 const DeclaredRegister EXPECTED_GROUP_SHARED[] = {
 	{ Tr2ShaderRegisterAL::UAV_BUFFER, 0 },
 };
@@ -184,10 +199,9 @@ const DeclaredRegister EXPECTED_SAMPLE_TEXTURE_ARRAY_FROM_TEXCOORD[] = {
 	{ Tr2ShaderRegisterAL::SRV_TEXTURE2D, 0 },
 	{ Tr2ShaderRegisterAL::SAMPLER, 0 },
 };
-// The Fix 1 shader. `b0` at the *pixel* stage is the one case in the whole set that
-// distinguishes "-fvk-b-shift applied" from "-fvk-b-shift ignored", because every
-// other set-0 register here is either `b1` (which is non-zero either way) or vertex
-// stage (where the shift is 0 * 32 = 0). Before Fix 1 this module decorated
+// The Fix 1 shader. A `b0` at a stage other than the vertex stage is the case that distinguishes
+// "-fvk-b-shift applied" from "-fvk-b-shift ignored": `b1` is non-zero either way, and at the
+// vertex stage the shift is 0 * 32 = 0. Before Fix 1 this module decorated
 // set 0 / binding 0 and this entry expected 32.
 const DeclaredRegister EXPECTED_SAMPLE_TEXTURE_MIP_FROM_TEXCOORD[] = {
 	{ Tr2ShaderRegisterAL::CONSTANT_BUFFER, 0 },
@@ -198,6 +212,12 @@ const DeclaredRegister EXPECTED_SAMPLE_VOLUME_TEXTURE[] = {
 	{ Tr2ShaderRegisterAL::CONSTANT_BUFFER, 0 },
 	{ Tr2ShaderRegisterAL::SRV_TEXTURE3D, 0 },
 	{ Tr2ShaderRegisterAL::SAMPLER, 0 },
+};
+// A ray tracing library, whose globals are numbered as the compute stage's. Its local constant
+// buffer is the shader record, which is no descriptor and so has no binding.
+const DeclaredRegister EXPECTED_SHADER_RECORD_CONSTANTS[] = {
+	{ Tr2ShaderRegisterAL::CONSTANT_BUFFER, 0 },
+	{ Tr2ShaderRegisterAL::UAV_BUFFER, 0 },
 };
 const DeclaredRegister EXPECTED_WRITE_TO_UAV[] = {
 	{ Tr2ShaderRegisterAL::UAV_TEXTURE2D, 1 },
@@ -211,6 +231,8 @@ const DeclaredRegister EXPECTED_WRITE_TO_UAV[] = {
 const ShaderModule ALL_MODULES[] = {
 	SHADER_MODULE( g_addConstantToBufferCs, COMPUTE_SHADER, EXPECTED_ADD_CONSTANT_TO_BUFFER ),
 	SHADER_MODULE( g_addVectorsCs, COMPUTE_SHADER, EXPECTED_ADD_VECTORS ),
+	SHADER_MODULE( g_colorFromConstantPs, PIXEL_SHADER, EXPECTED_COLOR_FROM_CONSTANT ),
+	SHADER_MODULE( g_colorFromLargeConstantsPs, PIXEL_SHADER, EXPECTED_COLOR_FROM_LARGE_CONSTANTS ),
 	SHADER_MODULE_NO_REGISTERS( g_constantColorPs, PIXEL_SHADER ),
 	SHADER_MODULE( g_groupSharedCs, COMPUTE_SHADER, EXPECTED_GROUP_SHARED ),
 	SHADER_MODULE_NO_REGISTERS( g_instancedRenderingVs, VERTEX_SHADER ),
@@ -224,6 +246,7 @@ const ShaderModule ALL_MODULES[] = {
 	SHADER_MODULE( g_sampleTextureFromTexCoordPs, PIXEL_SHADER, EXPECTED_SAMPLE_TEXTURE_FROM_TEXCOORD ),
 	SHADER_MODULE( g_sampleTextureMipFromTexCoordPs, PIXEL_SHADER, EXPECTED_SAMPLE_TEXTURE_MIP_FROM_TEXCOORD ),
 	SHADER_MODULE( g_sampleVolumeTexturePs, PIXEL_SHADER, EXPECTED_SAMPLE_VOLUME_TEXTURE ),
+	SHADER_MODULE( g_shaderRecordConstantsRs, COMPUTE_SHADER, EXPECTED_SHADER_RECORD_CONSTANTS ),
 	SHADER_MODULE_NO_REGISTERS( g_texCoordAndPositionVs, VERTEX_SHADER ),
 	SHADER_MODULE( g_writeToUavPs, PIXEL_SHADER, EXPECTED_WRITE_TO_UAV ),
 };
@@ -367,13 +390,13 @@ std::string Describe( const std::vector<SpirvBinding>& bindings )
 
 }
 
-// The main assertion. For each of the sixteen shipped SPIR-V modules, the multiset of
+// The main assertion. For each of the shipped SPIR-V modules, the multiset of
 // (DescriptorSet, Binding) pairs dxc emitted must equal the multiset the AL's own
 // formula computes from that shader's declared registers.
 TEST( ShaderBindingABI, EverySpirvModuleDecoratesWhatTheALBindingFormulaComputes )
 {
-	ASSERT_EQ( size_t( 17 ), MODULE_COUNT )
-		<< "Shaders.vulkan has seventeen sources; a shader added or removed without "
+	ASSERT_EQ( size_t( 20 ), MODULE_COUNT )
+		<< "Shaders.vulkan has twenty sources; a shader added or removed without "
 		<< "updating ALL_MODULES leaves the new one unchecked";
 
 	for( size_t m = 0; m < MODULE_COUNT; ++m )

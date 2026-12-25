@@ -181,8 +181,8 @@ namespace TrinityALImpl
 			: MemoryUsageVulkan::OTHER;
 
 		// A synchronized, host-written buffer that is only ever a vertex or index buffer
-		// RENAMES on MapForWriting: the map takes a fresh slot of a small ring, the way
-		// Tr2ConstantBufferAL::Lock does, and the draw re-binds at the new offset. No copy,
+		// RENAMES on MapForWriting: the map takes a fresh slot of a small ring, as D3D11's
+		// MAP_WRITE_DISCARD does, and the draw re-binds at the new offset. No copy,
 		// no barrier, no render pass closed -- which is what the copy path costs, ten times a
 		// frame for Tr2Blitter's screen quad, and a quarter of shippreview's frame rate on the
 		// S23 (docs/spikes/artifacts/m6-android-flicker-20260914.txt). Buffers a descriptor
@@ -597,7 +597,6 @@ namespace TrinityALImpl
 		{
 			// A fresh slot: the next one round the ring if the frame that took it has
 			// rendered, a bigger ring otherwise, and at the cap a wait or a spill.
-			// Tr2ConstantBufferAL::Lock, exactly.
 			uint32_t next = ( m_slot + 1 ) % m_slotCount;
 			if( m_owner->IsRingSlotInUseVulkan( m_slotFrame[next] ) )
 			{

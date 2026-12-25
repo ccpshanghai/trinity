@@ -1,0 +1,16 @@
+// Copyright © 2026 CCP ehf.
+
+struct VS_OUTPUT
+{
+	float4 Position : SV_Position;
+};
+
+cbuffer Constants: register(b0)
+{
+    float4 constantColor;
+};
+
+float4 main(VS_OUTPUT In) : SV_Target
+{
+    return constantColor;
+}

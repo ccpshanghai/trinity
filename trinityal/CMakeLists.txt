@@ -339,6 +339,8 @@ set(_SOURCES
     vulkan/Tr2DescriptorPoolGroupsVulkan.cpp
     vulkan/Tr2DescriptorPoolGroupsVulkan.h
     vulkan/Tr2FenceALVulkan.h
+    vulkan/Tr2FrameConstantsVulkan.cpp
+    vulkan/Tr2FrameConstantsVulkan.h
     vulkan/RecordingPointVulkan.h
     vulkan/Tr2MemoryBlocksVulkan.cpp
     vulkan/Tr2MemoryBlocksVulkan.h
@@ -714,6 +716,14 @@ if(TARGET TrinityAL_vulkan AND WITH_ARM_ASR)
     find_package(arm-asr CONFIG REQUIRED)
     target_link_libraries(TrinityAL_vulkan PRIVATE arm-asr::arm-asr)
     target_compile_definitions(TrinityAL_vulkan PRIVATE TRINITY_WITH_ARM_ASR=1)
+endif()
+
+# The Vulkan render context's unlocked state may be used only on the render thread. Builds with asserts
+# always check that; this option also checks it in any other build. A violation stops the process.
+# PUBLIC, because the check is in a header the engine compiles too.
+option(TRINITYAL_CHECK_RENDER_THREAD "Stop the process when the Vulkan render context is used off the render thread" OFF)
+if(TARGET TrinityAL_vulkan AND TRINITYAL_CHECK_RENDER_THREAD)
+    target_compile_definitions(TrinityAL_vulkan PUBLIC TRINITYAL_CHECK_RENDER_THREAD=1)
 endif()
 
 if(BUILD_TESTING)

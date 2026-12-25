@@ -160,16 +160,17 @@ namespace
 	};
 
 	const RingCounterKey RING_COUNTER_KEYS[] = {
-		{ "constantWaits", RingContext::BUFFER_RING_CONSTANT, RingContext::BUFFER_RING_WAIT },
-		{ "constantSpills", RingContext::BUFFER_RING_CONSTANT, RingContext::BUFFER_RING_SPILL },
-		{ "constantOverwrites", RingContext::BUFFER_RING_CONSTANT, RingContext::BUFFER_RING_OVERWRITE },
 		{ "vertexWaits", RingContext::BUFFER_RING_VERTEX, RingContext::BUFFER_RING_WAIT },
 		{ "vertexSpills", RingContext::BUFFER_RING_VERTEX, RingContext::BUFFER_RING_SPILL },
 		{ "vertexOverwrites", RingContext::BUFFER_RING_VERTEX, RingContext::BUFFER_RING_OVERWRITE },
 	};
 
+	// Constant buffers have no ring to wait for, spill or overwrite. The keys stay, always 0,
+	// because tools outside the engine read them.
+	const char* const CONSTANT_COUNTER_KEYS[] = { "constantWaits", "constantSpills", "constantOverwrites" };
+
 	// One lock's record: a stamp, its complement, the ring kind and the lock's index, so a copy
-	// that read another lock's slot or uninitialised memory cannot match by accident.
+	// that read another lock's contents or uninitialised memory cannot match by accident.
 	struct ProbeRecord
 	{
 		uint32_t stamp;
@@ -200,6 +201,10 @@ std::map<std::string, uint64_t> TriDevice::GetBufferRingOverflows()
 {
 	USE_MAIN_THREAD_RENDER_CONTEXT();
 	std::map<std::string, uint64_t> counts;
+	for( const char* key : CONSTANT_COUNTER_KEYS )
+	{
+		counts[key] = 0;
+	}
 	for( const auto& key : RING_COUNTER_KEYS )
 	{
 		counts[key.name] = renderContext.GetBufferRingEventCountVulkan( key.kind, key.event );
@@ -269,8 +274,8 @@ int32_t TriDevice::ProbeBufferRing( const std::string& kind, uint32_t locks )
 		const uint32_t stamp = probe.nextStamp++;
 		const ProbeRecord record = { stamp, ~stamp, constant ? 1u : 2u, i };
 		readback.expected[i] = record;
-		VkBuffer slotBuffer = VK_NULL_HANDLE;
-		VkDeviceSize slotOffset = 0;
+		VkBuffer sourceBuffer = VK_NULL_HANDLE;
+		VkDeviceSize sourceOffset = 0;
 		void* data = nullptr;
 		if( constant )
 		{
@@ -281,8 +286,14 @@ int32_t TriDevice::ProbeBufferRing( const std::string& kind, uint32_t locks )
 			}
 			memcpy( data, &record, sizeof( record ) );
 			probe.constant.Unlock( renderContext );
-			slotBuffer = probe.constant.TrinityALImpl_GetObject()->GetBufferVulkan();
-			slotOffset = probe.constant.TrinityALImpl_GetObject()->GetOffsetVulkan();
+			TrinityALImpl::ConstantPlacementVulkan placement;
+			if( FAILED( renderContext.GetFrameConstantsVulkan().Commit( *probe.constant.TrinityALImpl_GetObject(), placement, renderContext ) ) )
+			{
+				CCP_LOGERR( "ProbeBufferRing: no constant memory at lock %u", i );
+				return -1;
+			}
+			sourceBuffer = placement.buffer;
+			sourceOffset = placement.offset;
 		}
 		else
 		{
@@ -293,25 +304,21 @@ int32_t TriDevice::ProbeBufferRing( const std::string& kind, uint32_t locks )
 			}
 			memcpy( data, &record, sizeof( record ) );
 			probe.vertex.UnmapForWriting( renderContext );
-			slotBuffer = probe.vertex.TrinityALImpl_GetObject()->GetBufferVulkan();
-			slotOffset = probe.vertex.TrinityALImpl_GetObject()->GetOffsetVulkan();
+			sourceBuffer = probe.vertex.TrinityALImpl_GetObject()->GetBufferVulkan();
+			sourceOffset = probe.vertex.TrinityALImpl_GetObject()->GetOffsetVulkan();
 		}
-		// Stands for a draw recorded after the lock: it reads the slot when the GPU runs it, so
-		// it reads another record if a later lock overwrote the slot before then. The host write
+		// Stands for a draw recorded after the lock: it reads the memory when the GPU runs it, so
+		// it reads another record if a later lock overwrote it before then. The host write
 		// above is visible to it through the queue submission. Copies are illegal inside a
 		// rendering instance.
 		renderContext.EndRenderPassVulkan();
 		renderContext.GetPrimaryRenderContext().NoteFrameWorkVulkan( __FUNCTION__ );
-		const VkBufferCopy region = { slotOffset, VkDeviceSize( i ) * sizeof( ProbeRecord ), sizeof( ProbeRecord ) };
-		vkCmdCopyBuffer( renderContext.m_commandBuffer, slotBuffer, readbackBuffer, 1, &region );
+		const VkBufferCopy region = { sourceOffset, VkDeviceSize( i ) * sizeof( ProbeRecord ), sizeof( ProbeRecord ) };
+		vkCmdCopyBuffer( renderContext.m_commandBuffer, sourceBuffer, readbackBuffer, 1, &region );
 	}
 	probe.readbacks.push_back( std::move( readback ) );
 
-
-	const uint32_t slots = constant
-		? probe.constant.TrinityALImpl_GetObject()->GetSlotCountVulkan()
-		: probe.vertex.TrinityALImpl_GetObject()->GetSlotCountVulkan();
-	return int32_t( slots );
+	return int32_t( constant ? renderContext.GetFrameConstantsVulkan().GetFrameBlockCount() : probe.vertex.TrinityALImpl_GetObject()->GetSlotCountVulkan() );
 }
 
 std::map<std::string, uint64_t> TriDevice::GetVulkanMemoryStats()

@@ -15,6 +15,7 @@
 #include "Tr2HostBitmap.h"
 #include "TriRenderBatch.h"
 #include "Eve/EveUpdateContext.h"
+#include "ContinueOnMainThread.h"
 
 static const char* PIN_PICK_EFFECT_PATH = "res:/Graphics/Effect/Managed/Space/UI/SpherePinPicking.fx";
 
@@ -183,10 +184,14 @@ void EveSpherePin::ReleaseCachedData( BlueAsyncRes* p )
 }
 
 // ------------------------------------------------------------------------------------------------------
-void EveSpherePin::UpdateSyncronous( const EveUpdateContext& updateContext )
+bool EveSpherePin::NeedsIndexUpdate() const
 {
-	TRINITY_STATS_ZONE( __FUNCTION__ );
+	return m_tree ? m_rebuildIndices != 0 : !m_geomResPath.empty();
+}
 
+// ------------------------------------------------------------------------------------------------------
+void EveSpherePin::UpdateIndices()
+{
 	if( !m_tree )
 	{
 		if( !m_geomResPath.empty() )
@@ -221,6 +226,14 @@ void EveSpherePin::UpdateSyncronous( const EveUpdateContext& updateContext )
 }
 
 // ------------------------------------------------------------------------------------------------------
+void EveSpherePin::UpdateSyncronous( const EveUpdateContext& updateContext )
+{
+	TRINITY_STATS_ZONE( __FUNCTION__ );
+
+	UpdateIndices();
+}
+
+// ------------------------------------------------------------------------------------------------------
 void EveSpherePin::UpdateAsyncronous( const EveUpdateContext& updateContext )
 {
 	// don't forget the curves
@@ -236,7 +249,18 @@ void EveSpherePin::UpdateAsyncronous( const EveUpdateContext& updateContext )
 // ------------------------------------------------------------------------------------------------------
 void EveSpherePin::Update( const EveUpdateContext& updateContext )
 {
-	UpdateSyncronous( updateContext );
+	// A parent that updates its children asynchronously calls this from a worker thread. The scene
+	// runs the queued action after its parallel update, before anything is drawn.
+	if( BeResMan->IsOnMainThread() )
+	{
+		UpdateSyncronous( updateContext );
+	}
+	else if( NeedsIndexUpdate() )
+	{
+		ContinueOnMainThread( [self = EveSpherePinPtr( this )]() {
+			self->UpdateIndices();
+		} );
+	}
 	UpdateAsyncronous( updateContext );
 }
 

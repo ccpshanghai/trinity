@@ -251,7 +251,8 @@ bool g_bindingCacheVulkan = true;
 bool g_dynamicConstantsVulkan = true;
 }
 #endif
-// The Vulkan AL's buffer-ring switches (Tr2PrimaryRenderContextVulkan.h), read at every lock.
+// The Vulkan AL's vertex- and index-buffer ring switches (Tr2PrimaryRenderContextVulkan.h), read at
+// every map for writing.
 TRI_REGISTER_SETTING( "vulkanRenameSlotCap", g_bufferRingSlotCapVulkan );
 TRI_REGISTER_SETTING( "vulkanBufferRingNoOverwrite", g_bufferRingNoOverwriteVulkan );
 // The Vulkan AL's buffer memory switch (Tr2MemoryBlocksVulkan.h), read at every buffer creation.
