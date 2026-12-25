@@ -358,6 +358,13 @@ id<MTLTexture> MetalContext::CreateSRGBViewOfMetalTexture( id<MTLTexture> textur
 	case MTLPixelFormatBC7_RGBAUnorm:
 		// Metal is nice enough to make the SRGB version always one greater than the base format
 		return [texture newTextureViewWithPixelFormat:MTLPixelFormat( (uint32_t)texture.pixelFormat + 1 )];
+	// ... except for ASTC
+	case MTLPixelFormatASTC_4x4_LDR:
+		return [texture newTextureViewWithPixelFormat:MTLPixelFormatASTC_4x4_sRGB];
+	case MTLPixelFormatASTC_6x6_LDR:
+		return [texture newTextureViewWithPixelFormat:MTLPixelFormatASTC_6x6_sRGB];
+	case MTLPixelFormatASTC_8x8_LDR:
+		return [texture newTextureViewWithPixelFormat:MTLPixelFormatASTC_8x8_sRGB];
 	default:
 		return texture;
 	}
