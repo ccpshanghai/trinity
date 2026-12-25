@@ -11,6 +11,8 @@ set(_SOURCES
     Compute.cpp
     ConstantBuffer.cpp
     ConstantBufferRename.cpp
+    # Vulkan-only body, as ResourceArray.cpp has.
+    ConstantCells.h
     DepthStencil.cpp
     DrawOffsets.cpp
     Dxt1Image.h
@@ -19,6 +21,8 @@ set(_SOURCES
     Dxt5Volume.h
     FakeGoogleTest.h
     Fence.cpp
+    # Vulkan-only body, as ResourceArray.cpp has.
+    FrameConstantsVulkan.cpp
     GPUTimer.cpp
     Ktx2AstcRoundTrip.cpp
     OcclusionQuery.cpp
@@ -138,6 +142,8 @@ set(_SHADERS_METAL
 set(_SHADERS_VULKAN
     Shaders.vulkan/AddConstantToBuffer.csh
     Shaders.vulkan/AddVectors.csh
+    Shaders.vulkan/ColorFromConstant.psh
+    Shaders.vulkan/ColorFromLargeConstants.psh
     Shaders.vulkan/ConstantColor.psh
     Shaders.vulkan/GroupShared.csh
     Shaders.vulkan/InstancedRendering.vsh
@@ -151,6 +157,7 @@ set(_SHADERS_VULKAN
     Shaders.vulkan/SampleTextureFromTexCoord.psh
     Shaders.vulkan/SampleTextureMipFromTexCoord.psh
     Shaders.vulkan/SampleVolumeTexture.psh
+    Shaders.vulkan/ShaderRecordConstants.rsh
     Shaders.vulkan/TexCoordAndPosition.vsh
     Shaders.vulkan/WriteToUav.psh
 )
@@ -234,12 +241,19 @@ function(ccp_add_vulkan_test_shaders target)
 
     foreach(shaderSource ${_SHADERS_VULKAN})
         string(REGEX REPLACE "h$" ".h" shaderOutput ${shaderSource})
+        set(_VK_ENTRY -E main)
         if(${shaderSource} MATCHES ".*psh$")
             set(SHADER_TARGET "ps_6_0")
             set(_VK_STAGE 1)
         elseif(${shaderSource} MATCHES ".*vsh$")
             set(SHADER_TARGET "vs_6_0")
             set(_VK_STAGE 0)
+        elseif(${shaderSource} MATCHES ".*rsh$")
+            # A ray tracing library: no single entry point, and the global registers have the
+            # compute stage's numbers (Tr2ShaderProgramAL::CreateRtGlobalVulkan).
+            set(SHADER_TARGET "lib_6_3")
+            set(_VK_STAGE 2)
+            set(_VK_ENTRY)
         else()
             set(SHADER_TARGET "cs_6_0")
             set(_VK_STAGE 2)
@@ -254,7 +268,7 @@ function(ccp_add_vulkan_test_shaders target)
         add_custom_command(
             OUTPUT ${GENERATED_SOURCES_DIR}/${shaderOutput}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED_SOURCES_DIR}/Shaders.vulkan
-            COMMAND ${DIRECTX_DXC_TOOL} -nologo -spirv -T ${SHADER_TARGET} -E main
+            COMMAND ${DIRECTX_DXC_TOOL} -nologo -spirv -T ${SHADER_TARGET} ${_VK_ENTRY}
                     -fspv-target-env=${_VK_TARGET_ENV}
                     -fvk-b-shift ${_VK_B_SHIFT} 0
                     -fvk-t-shift ${_VK_T_SHIFT} 1
