@@ -16,6 +16,18 @@ using namespace metal;
 #define SRV(i) buffer(4 + i)
 #define UAV(i) buffer(4 + i)
 
+// A sampler together with the MipMapLodBias of its sampler state. Metal has no such setting for a
+// sampler, so the calls that sample add it. See CarrySamplerBias in TextureFunctionConversionDX11.cpp.
+struct BiasedSampler
+{
+	sampler state;
+	float lodBias;
+
+	BiasedSampler( sampler s ) : state( s ), lodBias( 0 ) {}
+	BiasedSampler( sampler s, float b ) : state( s ), lodBias( b ) {}
+	operator sampler() const { return state; }
+};
+
 template< typename T, int n >
 vec<float, n> mix( vec<T, n> x, vec<T, n> y, float a )
 { 

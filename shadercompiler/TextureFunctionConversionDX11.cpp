@@ -731,6 +731,9 @@ void SplitCoordVec( ASTNode* call, const Type& textureType, size_t coordOffset =
 		ScannerToken swizzle = ScannerToken::ID( MakeInlineString( xyzw, xyzw + coord->GetType().width - 1 ) );
 		ASTNode* dot = new ASTNode( NT_POSTFIX_EXPRESSION, coord->GetLocation(), coord->GetScope(), &swizzle );
 		dot->AddChild( coord->Copy() );
+		Type position = coord->GetType();
+		--position.width;
+		dot->SetType( position );
 		call->ReplaceChild( coordOffset, dot );
 
 		swizzle = ScannerToken::ID( MakeInlineString( xyzw + coord->GetType().width - 1, xyzw + coord->GetType().width ) );
@@ -794,10 +797,26 @@ void PatchMetalBufferCalls( ParserState& state, ASTNode* node )
 	}
 }
 
-ASTNode* PatchMetalTextureCall( ASTNode* node )
+// Metal takes a single number for a position of two or three and repeats it, so a position that a
+// conversion here has cut short compiles without a word and reads the wrong texels.
+static void CheckPosition( ParserState& state, ASTNode* call, const Type& textureType, size_t index, int sourceWidth )
+{
+	const bool oneDimensional = textureType.builtInType == OP_TEXTURE1D || textureType.builtInType == OP_TEXTURE1DARRAY ||
+		textureType.builtInType == OP_RWTEXTURE1D || textureType.builtInType == OP_RWTEXTURE1DARRAY;
+	auto position = call->GetChildOrNull( index );
+	// A shader may write the single number itself.
+	if( !oneDimensional && sourceWidth > 1 && position && position->GetType().IsScalarOrVector() && position->GetType().width == 1 )
+	{
+		state.ShowMessage( call->GetLocation(), EC_CUSTOM_ERROR, "a texture position of %i numbers came out as one in the conversion to Metal", sourceWidth );
+	}
+}
+
+static ASTNode* PatchMetalTextureCall( ParserState& state, ASTNode* node )
 {
 	auto textureType = node->GetChild( 0 )->GetType();
 	ASTNode* call = node->GetChild( 1 );
+	const size_t positionIndex = call->GetToken()->stringValue == "Load" ? 0 : 1;
+	const int positionWidth = call->GetChildOrNull( positionIndex ) ? call->GetChild( positionIndex )->GetType().width : 0;
 
 	auto WrapInOption = [=]( const std::vector<size_t>& childIndexes, const char* option ) {
 		ScannerToken token = ScannerToken::ID( MakeInlineString( option ) );
@@ -988,6 +1007,7 @@ ASTNode* PatchMetalTextureCall( ASTNode* node )
 	}
 
 	call->SetToken( &functionToken );
+	CheckPosition( state, call, textureType, positionIndex, positionWidth );
 
 	if( !textureType.isDepthTexture && !isGatherCall && textureType.templateParameter && textureType.templateParameter->width != 4 )
 	{
@@ -1030,7 +1050,7 @@ ASTNode* PatchMetalTextureCalls( ParserState& state, ASTNode* node, bool rightHa
 		node->GetChild( 0 )->GetType().IsTexture() &&
 		node->GetChild( 1 )->GetNodeType() == NT_FUNCTION_CALL )
 	{
-		node = PatchMetalTextureCall( node );
+		node = PatchMetalTextureCall( state, node );
 	}
 	else if( IsTextureIndexing( node ) )
 	{
@@ -1057,6 +1077,7 @@ ASTNode* PatchMetalTextureCalls( ParserState& state, ASTNode* node, bool rightHa
 			node->ReplaceChild( 1, call );
 
 			auto coord = call->GetChild( 0 );
+			const int positionWidth = coord->GetType().width;
 			if( coord->GetType().builtInType != OP_UINT )
 			{
 				ScannerToken typeToken = ScannerToken::FromTokenType( OP_FLOAT );
@@ -1114,6 +1135,7 @@ ASTNode* PatchMetalTextureCalls( ParserState& state, ASTNode* node, bool rightHa
 
 				node = dot;
 			}
+			CheckPosition( state, call, textureType, 0, positionWidth );
 		}
 		else
 		{
@@ -1249,9 +1271,182 @@ ASTNode* PatchMetalTextureCalls( ParserState& state, ASTNode* node, bool rightHa
 	return node;
 }
 
+// Metal has no level of detail bias in a sampler: a sampler state's MipMapLodBias has to be added by
+// every call that samples with it. A sampler may also reach that call as an argument, so where an
+// effect has such a sampler, its functions take samplers as BiasedSampler (MSLInclude.h), which
+// brings the bias along. Effects without one come out as they always did.
+namespace
+{
+typedef std::map<const Symbol*, float> SamplerBiases;
+
+void FindBiasedSamplers( ParserState& state, ASTNode* node, SamplerBiases& biases )
+{
+	if( !node )
+	{
+		return;
+	}
+	if( node->GetNodeType() == NT_NAME_DECLARATION && node->GetSymbol() && node->GetSymbol()->type.IsSampler() )
+	{
+		Sampler sampler;
+		StaticSampler staticSampler = {};
+		// The others are made by the engine at run time, and the AL reports their bias.
+		if( GetSamplerState( state, node, sampler ) && !sampler.isDynamic && ConvertToStaticSampler( staticSampler, sampler ) && staticSampler.mipLODBias != 0.f )
+		{
+			biases[node->GetSymbol()] = staticSampler.mipLODBias;
+		}
+	}
+	for( auto child : node->GetChildren() )
+	{
+		FindBiasedSamplers( state, child, biases );
+	}
+}
+
+void MarkSamplerParameters( ASTNode* node )
+{
+	if( !node )
+	{
+		return;
+	}
+	if( node->GetNodeType() == NT_FUNCTION_PARAMETER && node->GetSymbol() && node->GetSymbol()->type.IsSampler() && node->GetSymbol()->type.arrayDimensions == 0 )
+	{
+		node->GetSymbol()->carriesLodBias = true;
+	}
+	for( auto child : node->GetChildren() )
+	{
+		MarkSamplerParameters( child );
+	}
+}
+
+ASTNode* NewFloat( ParserState& state, float value, ASTNode* where )
+{
+	const size_t size = 48;
+	char* text = state.AllocateString( size );
+	const int length = snprintf( text, size, "%ff", value );
+	auto token = ScannerToken::FromTokenType( OP_FLOAT_CONST, where->GetLocation() );
+	token.stringValue = MakeInlineString( text, text + length );
+	auto node = new ASTNode( NT_CONSTANT, where->GetLocation(), where->GetScope(), &token );
+	node->SetType( TypeFromTokenType( OP_FLOAT ) );
+	return node;
+}
+
+ASTNode* NewOperator( int op, ASTNode* left, ASTNode* right )
+{
+	auto token = ScannerToken::FromTokenType( op, left->GetLocation() );
+	auto node = new ASTNode( NT_EXPRESSION, left->GetLocation(), left->GetScope(), &token );
+	node->SetType( left->GetType() );
+	node->AddChild( left );
+	node->AddChild( right );
+	return node;
+}
+
+ASTNode* NewCall( const char* name, ASTNode* argument )
+{
+	auto token = ScannerToken::ID( MakeInlineString( name ), argument->GetLocation() );
+	auto node = new ASTNode( NT_FUNCTION_CALL, argument->GetLocation(), argument->GetScope(), &token );
+	node->SetType( argument->GetType() );
+	node->AddChild( argument );
+	return node;
+}
+
+// The bias the sampler of a texture call brings, or null for none.
+ASTNode* NewSamplerBias( ParserState& state, ASTNode* argument, const SamplerBiases& biases )
+{
+	auto sampler = GetSamplerArg( argument );
+	if( !sampler || !sampler->GetSymbol() )
+	{
+		return nullptr;
+	}
+	if( sampler->GetSymbol()->carriesLodBias )
+	{
+		auto token = ScannerToken::ID( MakeInlineString( "lodBias" ), argument->GetLocation() );
+		auto field = new ASTNode( NT_POSTFIX_EXPRESSION, argument->GetLocation(), argument->GetScope(), &token );
+		field->SetType( TypeFromTokenType( OP_FLOAT ) );
+		field->AddChild( sampler->Copy() );
+		return field;
+	}
+	auto found = biases.find( sampler->GetSymbol() );
+	return found == biases.end() ? nullptr : NewFloat( state, found->second, argument );
+}
+
+void AddSamplerBias( ParserState& state, ASTNode* call, const SamplerBiases& biases )
+{
+	auto method = call->GetToken()->stringValue;
+	const bool samples = method == "Sample" || method == "SampleBias" || method == "SampleLevel" || method == "SampleGrad" || method == "SampleCmp";
+	auto bias = samples && call->GetChildrenCount() > 1 ? NewSamplerBias( state, call->GetChild( 0 ), biases ) : nullptr;
+	if( !bias )
+	{
+		return;
+	}
+	if( method == "Sample" )
+	{
+		auto token = *call->GetToken();
+		token.stringValue = MakeInlineString( "SampleBias" );
+		call->SetToken( &token );
+		call->InsertChild( 2, bias );
+	}
+	else if( method == "SampleBias" || method == "SampleLevel" )
+	{
+		call->ReplaceChild( size_t( 2 ), NewOperator( OP_PLUS, call->GetChild( 2 ), bias ) );
+	}
+	else if( method == "SampleGrad" )
+	{
+		// The level is the logarithm of the gradients' length.
+		call->ReplaceChild( size_t( 2 ), NewOperator( OP_STAR, call->GetChild( 2 ), NewCall( "exp2", bias ) ) );
+		call->ReplaceChild( size_t( 3 ), NewOperator( OP_STAR, call->GetChild( 3 ), NewCall( "exp2", bias->Copy() ) ) );
+	}
+	else if( !GetSamplerArg( call->GetChild( 0 ) )->GetSymbol()->carriesLodBias )
+	{
+		state.ShowMessage( call->GetLocation(), EC_CUSTOM_ERROR, "the sampler's MipMapLodBias is not converted to Metal for SampleCmp" );
+	}
+}
+
+void AddSamplerBiases( ParserState& state, ASTNode* node, const SamplerBiases& biases )
+{
+	if( !node )
+	{
+		return;
+	}
+	for( auto child : node->GetChildren() )
+	{
+		AddSamplerBiases( state, child, biases );
+	}
+	if( node->GetNodeType() == NT_POSTFIX_EXPRESSION && node->GetToken() && node->GetToken()->type == OP_DOT && node->GetChildrenCount() == 2 &&
+		node->GetChild( 0 )->GetType().IsTexture() && node->GetChild( 1 )->GetNodeType() == NT_FUNCTION_CALL )
+	{
+		AddSamplerBias( state, node->GetChild( 1 ), biases );
+	}
+	else if( node->GetNodeType() == NT_FUNCTION_CALL && node->GetSymbol() && node->GetSymbol()->definition )
+	{
+		for( size_t i = 0; i < node->GetChildrenCount(); ++i )
+		{
+			auto sampler = GetSamplerArg( node->GetChild( i ) );
+			auto found = sampler ? biases.find( sampler->GetSymbol() ) : biases.end();
+			if( found != biases.end() )
+			{
+				auto carrier = NewCall( "BiasedSampler", sampler->Copy() );
+				carrier->AddChild( NewFloat( state, found->second, sampler ) );
+				node->ReplaceChild( i, carrier );
+			}
+		}
+	}
+}
+}
+
+static void CarrySamplerBias( ParserState& state )
+{
+	SamplerBiases biases;
+	FindBiasedSamplers( state, state.GetTree(), biases );
+	if( !biases.empty() )
+	{
+		MarkSamplerParameters( state.GetTree() );
+		AddSamplerBiases( state, state.GetTree(), biases );
+	}
+}
+
 void ConvertTextureFunctionsToMetal( ParserState& state )
 {
 	ConvertTextureFunctionsDX11( state );
+	CarrySamplerBias( state );
 	PatchMetalTextureCalls( state, state.GetTree() );
 	PatchMetalBufferCalls( state, state.GetTree() );
 }

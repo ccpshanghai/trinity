@@ -193,7 +193,7 @@ VSOut vs( float4 pos : POSITION, float2 uv : TEXCOORD0 )
 
 float4 ps( VSOut vsOut ): SV_Target
 {
-	return HeapView_Texture2D[0].Load( uint2( vsOut.uv ) ) + HeapView_BufferFloat4[0][uint(vsOut.uv.x)];
+	return HeapView_Texture2D[0].Load( uint3( uint2( vsOut.uv ), 0 ) ) + HeapView_BufferFloat4[0][uint(vsOut.uv.x)];
 }
 
 technique t0
@@ -317,26 +317,26 @@ float4 ps( VSOut vsOut ): SV_Target
 {
 	float4 color = 0;
 	color += Tex0[uint2( vsOut.uv )];
-	color += Tex1.Load( uint2( vsOut.uv ) );
-	color += Tex2.Load( uint2( vsOut.uv ) );
-	color += Tex3.Load( uint2( vsOut.uv ) );
-	color += Tex4.Load( uint2( vsOut.uv ) );
-	color += Tex5.Load( uint2( vsOut.uv ) );
-	color += Tex6.Load( uint2( vsOut.uv ) );
-	color += Tex7.Load( uint2( vsOut.uv ) );
-	color += Tex8.Load( uint2( vsOut.uv ) );
-	color += Tex9.Load( uint2( vsOut.uv ) );
+	color += Tex1.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex2.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex3.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex4.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex5.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex6.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex7.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex8.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex9.Load( uint3( uint2( vsOut.uv ), 0 ) );
 	
 	color += Tex10[uint2( vsOut.uv )];
-	color += Tex11.Load( uint2( vsOut.uv ) );
-	color += Tex12.Load( uint2( vsOut.uv ) );
-	color += Tex13.Load( uint2( vsOut.uv ) );
-	color += Tex14.Load( uint2( vsOut.uv ) );
-	color += Tex15.Load( uint2( vsOut.uv ) );
-	color += Tex16.Load( uint2( vsOut.uv ) );
-	color += Tex17.Load( uint2( vsOut.uv ) );
-	color += Tex18.Load( uint2( vsOut.uv ) );
-	color += Tex19.Load( uint2( vsOut.uv ) );
+	color += Tex11.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex12.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex13.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex14.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex15.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex16.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex17.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex18.Load( uint3( uint2( vsOut.uv ), 0 ) );
+	color += Tex19.Load( uint3( uint2( vsOut.uv ), 0 ) );
 	
 	color += Buf20[0];
 	color += Buf21[0];
@@ -913,4 +913,96 @@ technique t0
 	call.erase( std::remove_if( call.begin(), call.end(), []( char c ) { return c == ' ' || c == '\n'; } ), call.end() );
 	EXPECT_NE( call.find( "(id).xy,(id).z" ), std::string::npos ) << call;
 	EXPECT_EQ( call.find( ".xy)" ), std::string::npos ) << call;
+}
+
+// A sampler state's MipMapLodBias was left out of the Metal code without a word: EVE's decals, stars
+// and armour impacts lost theirs.
+TEST( MetalConversion, ASamplerStatesBiasReachesTheSampleCall )
+{
+	if( !g_metalCompilerAvailable )
+	{
+		GTEST_SKIP() << "Skipping test: Metal compiler is not available.";
+	}
+
+	const std::string shaders = R"SRC(
+Texture2D<float4> tex;
+SamplerState sampl { MinFilter = Linear; MagFilter = Linear; MipFilter = Linear; AddressU = Wrap; AddressV = Wrap; STATE };
+SamplerState plain { MinFilter = Linear; MagFilter = Linear; MipFilter = Linear; AddressU = Wrap; AddressV = Clamp; };
+
+float4 Inner( Texture2D<float4> t, SamplerState s, float2 uv, float b )
+{
+	return t.SampleBias( s, uv, b );
+}
+
+float4 Outer( Texture2D<float4> t, SamplerState s, float2 uv )
+{
+	return Inner( t, s, uv, 0.5 ) + t.SampleLevel( s, uv, 1 ) + t.SampleGrad( s, uv, uv, uv );
+}
+
+float4 vs( float4 pos : POSITION ) : SV_Position
+{
+	return pos;
+}
+
+float4 ps( float2 uv : TEXCOORD0 ) : SV_Target
+{
+	return tex.Sample( sampl, uv ) + Outer( tex, sampl, uv ) + Outer( tex, plain, uv );
+}
+
+technique t0
+{
+	pass p0
+	{
+		vertexshader = compile vs_3_0 vs();
+		pixelshader = compile ps_3_0 ps();
+	}
+}
+)SRC";
+	auto convert = [&]( const std::string& state ) {
+		std::string src = shaders;
+		src.replace( src.find( "STATE" ), 5, state );
+		const auto data = Compile<EffectCompilerMetal>( src.c_str() );
+		std::string source = data.techniques[0].passes[0].stages[1].source;
+		source = source.substr( source.find( "constexpr sampler" ) );
+		source.erase( std::remove_if( source.begin(), source.end(), []( char c ) { return isspace( c ); } ), source.end() );
+		return source;
+	};
+
+	const std::string biased = convert( "MipMapLodBias = -0.75;" );
+	EXPECT_NE( biased.find( "sample(sampl,uv,bias(-0.750000f))" ), std::string::npos ) << biased;
+	EXPECT_NE( biased.find( "BiasedSampler(sampl,-0.750000f)" ), std::string::npos ) << biased;
+	EXPECT_NE( biased.find( "bias((b)+((s).lodBias))" ), std::string::npos ) << biased;
+	EXPECT_NE( biased.find( "level((1)+((s).lodBias))" ), std::string::npos ) << biased;
+	EXPECT_NE( biased.find( "gradient2d((uv)*(exp2((s).lodBias)),(uv)*(exp2((s).lodBias)))" ), std::string::npos ) << biased;
+
+	const std::string unbiased = convert( "" );
+	EXPECT_EQ( unbiased.find( "odBias" ), std::string::npos ) << unbiased;
+	EXPECT_EQ( unbiased.find( "BiasedSampler" ), std::string::npos ) << unbiased;
+}
+
+// Whatever a sampler state says has to change the Metal code. One that does not is one the
+// conversion drops without a word, as it did MipMapLodBias.
+TEST( MetalConversion, EverySamplerStateChangesTheCode )
+{
+	if( !g_metalCompilerAvailable )
+	{
+		GTEST_SKIP() << "Skipping test: Metal compiler is not available.";
+	}
+
+	auto convert = []( const std::string& states ) {
+		const std::string src = "Texture2D<float4> tex;\nSamplerState sampl { " + states + " };\n" + R"SRC(
+float4 vs( float4 pos : POSITION ) : SV_Position { return pos; }
+float4 ps( float2 uv : TEXCOORD0 ) : SV_Target { return tex.Sample( sampl, uv ); }
+technique t0 { pass p0 { vertexshader = compile vs_3_0 vs(); pixelshader = compile ps_3_0 ps(); } }
+)SRC";
+		return std::string( Compile<EffectCompilerMetal>( src.c_str() ).techniques[0].passes[0].stages[1].source );
+	};
+	const std::string base = "MinFilter = Linear; MagFilter = Linear; MipFilter = Linear; AddressU = Border; AddressV = Border; AddressW = Border; ";
+	const std::string unchanged = convert( base );
+	// The later of two assignments to a state counts. SRGBTexture and IsDynamic are the engine's.
+	for( const char* state : { "MinFilter = Point;", "MagFilter = Point;", "MipFilter = Point;", "MipFilter = None;", "AddressU = Wrap;", "AddressV = Clamp;", "AddressW = Mirror;", "BorderColor = float4( 1, 1, 1, 1 );", "MinLOD = 1;", "MaxMipLevel = 1;", "MaxLOD = 2;", "MipMapLodBias = 1;", "ComparisonFunc = Less;" } )
+	{
+		EXPECT_NE( convert( base + state ), unchanged ) << state;
+	}
+	EXPECT_NE( convert( base + "MinFilter = Anisotropic; MaxAnisotropy = 4;" ), convert( base + "MinFilter = Anisotropic; MaxAnisotropy = 8;" ) );
 }
