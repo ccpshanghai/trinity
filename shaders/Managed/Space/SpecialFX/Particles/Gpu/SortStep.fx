@@ -35,11 +35,17 @@ void BitonicSortStep( uint3 Gid : SV_GroupID, uint3 GTid : SV_GroupThreadID )
         GpuParticleVisibleData a = VisibleBuffer[index];
         GpuParticleVisibleData b = VisibleBuffer[nSwapElem];
 
-        if( a.depth > b.depth )
-        {
-            VisibleBuffer[index] = b;
-            VisibleBuffer[nSwapElem] = a;
-        }
+        // Writes both every time: with the writes behind the comparison, the Adreno 740's driver loses
+        // one of the two entries and leaves the other twice.
+        bool swap = a.depth > b.depth;
+        GpuParticleVisibleData first;
+        first.index = swap ? b.index : a.index;
+        first.depth = swap ? b.depth : a.depth;
+        GpuParticleVisibleData second;
+        second.index = swap ? a.index : b.index;
+        second.depth = swap ? a.depth : b.depth;
+        VisibleBuffer[index] = first;
+        VisibleBuffer[nSwapElem] = second;
     }
 }
 
