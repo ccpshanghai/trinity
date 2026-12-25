@@ -433,6 +433,7 @@ public:
 	VkImageView GetZeroImageViewVulkan( Tr2ShaderRegisterAL::RegisterType registerType ) const;
 
 private:
+	void CreateDummyTextureVulkan();
 	ALResult CreateZeroImagesVulkan();
 	void DestroyZeroImagesVulkan();
 

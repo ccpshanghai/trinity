@@ -1052,41 +1052,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	{
 		TrinityALImpl::CreateBuffer( m_zeroBuffer, m_zeroBufferMemory, 4, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, *this );
 
-		// See the members' comment. Opaque black, matching what D3D9 samples from an
-		// unassigned stage.
-		//
-		// Uploaded through a setup command buffer, not the first frame's: SetPresentParameters
-		// discards that frame (see CreateZeroImagesVulkan) and the upload with it, which left
-		// the texture UNDEFINED and every unset Texture2D reading undefined contents
-		// (VUID-vkCmdDraw-None-09600 in the hangar, image 0x...20, since r26 at least).
-		// Create records its upload into m_commandBuffer, so that names the setup buffer for
-		// the call. Any rendering on the frame's buffer is ended first, as Create itself would
-		// have, so Create's own EndRenderPassVulkan cannot record into the setup buffer.
-		static const uint32_t BLACK = 0xff000000;
-		Tr2SubresourceData dummyData = { &BLACK, sizeof( BLACK ), sizeof( BLACK ) };
-		VkCommandBuffer setupCommandBuffer = VK_NULL_HANDLE;
-		if( SUCCEEDED( BeginSetupCommandsVulkan( setupCommandBuffer ) ) )
-		{
-			EndRenderPassVulkan();
-			const VkCommandBuffer frameCommandBuffer = m_commandBuffer;
-			m_commandBuffer = setupCommandBuffer;
-			m_dummyTexture.Create(
-				Tr2BitmapDimensions( 1, 1, 1, Tr2RenderContextEnum::PIXEL_FORMAT_B8G8R8A8_UNORM ),
-				Tr2GpuUsage::SHADER_RESOURCE,
-				&dummyData,
-				*this );
-			m_commandBuffer = frameCommandBuffer;
-			if( FAILED( SubmitSetupCommandsVulkan( setupCommandBuffer ) ) )
-			{
-				// Released: an unset Texture2D is then left unwritten, which validation
-				// names, rather than written with a layout the image never reached.
-				m_dummyTexture = Tr2TextureAL();
-			}
-		}
-		if( !m_dummyTexture.IsValid() )
-		{
-			CCP_AL_LOGERR( "Vulkan: could not create the 2D fallback texture; unset Texture2D SRVs stay unwritten" );
-		}
+		CreateDummyTextureVulkan();
 
 		VkSamplerCreateInfo dummySamplerInfo = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
 		dummySamplerInfo.magFilter = VK_FILTER_NEAREST;
@@ -1530,7 +1496,53 @@ ALResult Tr2PrimaryRenderContextAL::SetPresentParameters( unsigned, const Tr2Pre
 	}
 
 	FORWARD_HR( BeginFrame() );
+
+	// A device reset destroys every AL texture before it comes here (DestroyDeviceResources), this
+	// one with them, and nobody else would make it again.
+	if( !m_dummyTexture.IsValid() )
+	{
+		CreateDummyTextureVulkan();
+	}
 	return S_OK;
+}
+
+void Tr2PrimaryRenderContextAL::CreateDummyTextureVulkan()
+{
+	// See the members' comment. Opaque black, matching what D3D9 samples from an
+	// unassigned stage.
+	//
+	// Uploaded through a setup command buffer, not the first frame's: SetPresentParameters
+	// discards that frame (see CreateZeroImagesVulkan) and the upload with it, which left
+	// the texture UNDEFINED and every unset Texture2D reading undefined contents
+	// (VUID-vkCmdDraw-None-09600 in the hangar, image 0x...20, since r26 at least).
+	// Create records its upload into m_commandBuffer, so that names the setup buffer for
+	// the call. Any rendering on the frame's buffer is ended first, as Create itself would
+	// have, so Create's own EndRenderPassVulkan cannot record into the setup buffer.
+	static const uint32_t BLACK = 0xff000000;
+	Tr2SubresourceData dummyData = { &BLACK, sizeof( BLACK ), sizeof( BLACK ) };
+	VkCommandBuffer setupCommandBuffer = VK_NULL_HANDLE;
+	if( SUCCEEDED( BeginSetupCommandsVulkan( setupCommandBuffer ) ) )
+	{
+		EndRenderPassVulkan();
+		const VkCommandBuffer frameCommandBuffer = m_commandBuffer;
+		m_commandBuffer = setupCommandBuffer;
+		m_dummyTexture.Create(
+			Tr2BitmapDimensions( 1, 1, 1, Tr2RenderContextEnum::PIXEL_FORMAT_B8G8R8A8_UNORM ),
+			Tr2GpuUsage::SHADER_RESOURCE,
+			&dummyData,
+			*this );
+		m_commandBuffer = frameCommandBuffer;
+		if( FAILED( SubmitSetupCommandsVulkan( setupCommandBuffer ) ) )
+		{
+			// Released: an unset Texture2D is then left unwritten, which validation
+			// names, rather than written with a layout the image never reached.
+			m_dummyTexture = Tr2TextureAL();
+		}
+	}
+	if( !m_dummyTexture.IsValid() )
+	{
+		CCP_AL_LOGERR( "Vulkan: could not create the 2D fallback texture; unset Texture2D SRVs stay unwritten" );
+	}
 }
 
 VkImageView Tr2PrimaryRenderContextAL::GetDummyImageViewVulkan() const
