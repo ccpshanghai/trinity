@@ -564,7 +564,6 @@ Tr2PrimaryRenderContextAL::Tr2PrimaryRenderContextAL()
 	m_bufferRingEvents(),
 	m_pipelinesCreated(),
 	m_pipelinesPrepared(),
-	m_initialConstantSlots( 4 ),
 	m_initialRenameSlots( 4 ),
 	m_uploadReserve( 0 ),
 	m_needsSwapChainRebuild( false ),
@@ -1400,6 +1399,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 {
 	Tr2RenderContextAL::Destroy();
 
+	m_commandBufferRecording = false;
 	m_recordingFrame = 0;
 	m_flushedFrame = 0;
 	m_renderedFrameCache = 0;
@@ -1454,6 +1454,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 	}
 	DestroyUploadVulkan();
 	DestroyRtScratchVulkan();
+	m_frameConstants.Destroy( m_device, m_memoryBlocks );
 	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
 	{
 		if( m_frameData[i].commandBuffer != VK_NULL_HANDLE )
@@ -2485,7 +2486,7 @@ ALResult Tr2PrimaryRenderContextAL::ReplaceUploadChunkVulkan( UploadChunk& chunk
 	return S_OK;
 }
 
-ALResult Tr2PrimaryRenderContextAL::ReserveBufferRingsVulkan( uint32_t constantSlots, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools )
+ALResult Tr2PrimaryRenderContextAL::ReserveBufferRingsVulkan( uint32_t, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools )
 {
 	// A ring needs two slots to rename at all; one slot is a buffer written in place.
 	const uint32_t cap = BufferRingSlotCapVulkan();
@@ -2493,10 +2494,6 @@ ALResult Tr2PrimaryRenderContextAL::ReserveBufferRingsVulkan( uint32_t constantS
 		slots = std::max( slots, 2u );
 		return cap >= 2 ? std::min( slots, cap ) : slots;
 	};
-	if( constantSlots )
-	{
-		m_initialConstantSlots = clampSlots( constantSlots );
-	}
 	if( vertexSlots )
 	{
 		m_initialRenameSlots = clampSlots( vertexSlots );
@@ -2802,6 +2799,9 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 
 	RunPendingDestroysVulkan( m_frameData[m_frameIndex].pendingDestroys );
 
+	// Before the acquire, which can fail and leave the frame unbegun: the slot's blocks are taken
+	// back whenever its fence wait has passed.
+	m_frameConstants.BeginFrame( m_frameIndex, m_recordingFrame, m_renderedFrameCache );
 
 	CR_RETURN_HR( Vk2Al( vkAcquireNextImageKHR( m_device, m_swapChain, UINT64_MAX, m_frameData[m_frameIndex].imageAvailableSemaphore, VK_NULL_HANDLE, &m_currentImage ) ) );
 	// The fence above has been waited on, so nothing submitted for this slot is still in

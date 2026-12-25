@@ -101,7 +101,8 @@ namespace TrinityALImpl
 		std::set<uint32_t> m_constantBindings;
 
 		// m_constantLayout declares every binding UNIFORM_BUFFER_DYNAMIC. BindConstantBuffers then
-		// writes every binding and passes each buffer's slot as a dynamic offset.
+		// writes every binding and passes each buffer's place in the frame's constant memory as a
+		// dynamic offset.
 		bool m_dynamicConstants = false;
 
 		// Set 0 still has to exist in the pipeline layout when the program has resources but

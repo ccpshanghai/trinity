@@ -13,8 +13,9 @@ CCP_STATS_DECLARE( effectCBUnchanged, "Trinity/effectCBUnchanged", true, CST_COU
 
 namespace
 {
-// Whether a constant buffer may keep contents it was last written with. On Vulkan a buffer's
-// current slot holds them until its next Lock; the setting vulkanBindingCache turns it off.
+// Whether a constant buffer may keep contents it was last written with. On Vulkan it holds them
+// until its next Lock, and without a Lock the frame's copy of them is used again instead of made
+// anew. The setting vulkanBindingCache turns it off.
 bool KeepUnchangedConstants()
 {
 #if TRINITY_PLATFORM == TRINITY_VULKAN

@@ -1,23 +1,26 @@
 // Copyright © 2026 CCP ehf.
 
 #pragma once
-#include <vector>
 
 
 #if TRINITY_PLATFORM == TRINITY_VULKAN
 
 #include "../include/Tr2ConstantBufferAL.h"
-#include "Tr2MemoryBlocksVulkan.h"
+#include "Tr2FrameConstantsVulkan.h"
+
+#include <CcpMemory.h>
 
 namespace TrinityALImpl
 {
 	// -------------------------------------------------------------
 	// Description:
-	//   A low level wrapper around the calls needed to set up a constant
-	//   buffer for a given platform. Any higher level logic should be
-	//   handled one level up, this is only to avoid ifdef soup when
-	//   creating and locking buffers.
-	//	 32bit: no support for 64bit-sized buffers.
+	//   A constant buffer: a block of CPU memory the GPU never reads. The draw, dispatch or ray
+	//   trace that uses the buffer copies its contents into the frame's constant memory
+	//   (Tr2FrameConstantsVulkan), so it sees what the buffer held when it was recorded.
+	//
+	//   Create, Lock, Unlock and Destroy touch nothing but this object, so different buffers may
+	//   be filled on any threads at once. One buffer must be filled before the render thread
+	//   records a command that uses it.
 	// -------------------------------------------------------------
 	class Tr2ConstantBufferAL: public Tr2DeviceResourceAL<Tr2ConstantBufferAL>
 	{
@@ -25,8 +28,11 @@ namespace TrinityALImpl
 		Tr2ConstantBufferAL();
 		~Tr2ConstantBufferAL();
 
+		// The contents are `initialData`, or zeros without it.
 		ALResult Create( uint32_t size, Tr2ConstantUsageAL::Type usage, const void* initialData, Tr2PrimaryRenderContextAL& renderContext );
 
+		// `data` addresses the current contents, so a caller may write only a part of them. Every
+		// Lock counts as a change, whether or not the bytes differ.
 		ALResult Lock( void** data, Tr2RenderContextAL& renderContext );
 		ALResult Unlock( Tr2RenderContextAL& renderContext );
 
@@ -34,22 +40,12 @@ namespace TrinityALImpl
 
 		void Destroy();
 
-		Tr2ConstantUsageAL::Type GetUsage() const;
 		uint32_t GetSize() const;
-		VkBuffer GetBufferVulkan() const { return m_buffer; }
 
-		// Where the CURRENT contents live inside m_buffer. Lock hands out a fresh slot each
-		// time (see the .cpp), so the offset moves; the render context reads it at bind
-		// time and puts it in the descriptor, and a descriptor that still names the old
-		// slot is how it knows the buffer was locked again.
-		VkDeviceSize GetOffsetVulkan() const { return VkDeviceSize( m_slot ) * m_stride; }
-		// How many slots the ring has now: 1 for a buffer that does not rename.
-		uint32_t GetSlotCountVulkan() const { return m_slotCount; }
-
-		// Copies the current slot's first `size` bytes (at most GetSize()) to `data`. For a
-		// ray tracing shader record, which holds a local constant buffer's bytes inline
-		// (Tr2RtShaderTableALVulkan) -- the snapshot DX12 takes with UploadConstants, taken
-		// here at table creation.
+		// Copies the first `size` bytes of the contents (at most GetSize()) to `data`. For a ray
+		// tracing shader record, which holds a local constant buffer's bytes inline
+		// (Tr2RtShaderTableALVulkan) -- the snapshot DX12 takes with UploadConstants, taken here at
+		// table creation.
 		ALResult ReadCurrentVulkan( void* data, uint32_t size ) const;
 
 		Tr2ALMemoryType GetMemoryClass() const;
@@ -57,22 +53,28 @@ namespace TrinityALImpl
 		ALResult SetName( const char* name );
 
 	private:
+		friend class Tr2FrameConstantsVulkan;
+
 		Tr2ConstantBufferAL( const Tr2ConstantBufferAL& ) /* = delete */;
 		Tr2ConstantBufferAL& operator=( const Tr2ConstantBufferAL& ) /* = delete */;
 
-		// (Re)allocates m_buffer/m_range with `slotCount` slots of m_stride bytes; the old
-		// allocation, if any, is destroyed once the frames that could read it are done.
-		ALResult AllocateSlotsVulkan( uint32_t slotCount );
+		// The last copy into frame constant memory: the frame it was made in, by
+		// Tr2FrameConstantsVulkan's serial (0: never), the version copied and where it went.
+		struct UploadToken
+		{
+			uint64_t serial = 0;
+			uint64_t version = 0;
+			ConstantPlacementVulkan placement;
+		};
 
-		VkBuffer m_buffer;
-		MemoryRangeVulkan m_range;         // m_buffer's memory, mapped for its whole life
-		Tr2PrimaryRenderContextAL* m_owner;
-		uint32_t m_size;                   // what the caller asked for, and what a descriptor's range is
-		uint32_t m_stride;                 // m_size rounded up to the device's uniform offset alignment
-		uint32_t m_slotCount;
-		uint32_t m_slot;                   // the slot the current contents are in
-		std::vector<uint64_t> m_slotFrame; // the recording frame that last took each slot, 0 = never
-		Tr2ConstantUsageAL::Type m_usage;
+		CcpMallocBuffer m_data;
+		uint32_t m_size;
+		// Raised by every Create, Lock and Unlock. Never reset, so contents created again in this
+		// object cannot match the token of the old ones.
+		uint64_t m_version;
+		// Written only by Tr2FrameConstantsVulkan::Commit, on the render thread. mutable because
+		// committing a buffer leaves its contents as they are.
+		mutable UploadToken m_token;
 	};
 }
 #endif

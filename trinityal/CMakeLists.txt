@@ -339,6 +339,8 @@ set(_SOURCES
     vulkan/Tr2DescriptorPoolGroupsVulkan.cpp
     vulkan/Tr2DescriptorPoolGroupsVulkan.h
     vulkan/Tr2FenceALVulkan.h
+    vulkan/Tr2FrameConstantsVulkan.cpp
+    vulkan/Tr2FrameConstantsVulkan.h
     vulkan/RecordingPointVulkan.h
     vulkan/Tr2MemoryBlocksVulkan.cpp
     vulkan/Tr2MemoryBlocksVulkan.h

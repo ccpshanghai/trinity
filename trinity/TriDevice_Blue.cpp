@@ -221,10 +221,11 @@ const Be::ClassInfo* TriDevice::ExposeToBlue()
 		MAP_METHOD_AND_WRAP(
 			"GetBufferRingOverflows",
 			GetBufferRingOverflows,
-			"What the Vulkan constant-buffer and vertex/index-buffer rings did at their slot cap (setting vulkanRenameSlotCap)\n"
-			"since the device was created or ResetBufferRingOverflows. A wait blocked on the frame that last took the slot; a\n"
-			"spill gave the ring a fresh allocation because the slot belongs to the frame being recorded; an overwrite reused a\n"
-			"slot the GPU may still read (only with setting vulkanBufferRingNoOverwrite off). Empty on other backends.\n"
+			"What the Vulkan vertex/index-buffer rings did at their slot cap (setting vulkanRenameSlotCap) since the device was\n"
+			"created or ResetBufferRingOverflows. A wait blocked on the frame that last took the slot; a spill gave the ring a\n"
+			"fresh allocation because the slot belongs to the frame being recorded; an overwrite reused a slot the GPU may still\n"
+			"read (only with setting vulkanBufferRingNoOverwrite off). The constant counts are always 0: constant buffers have no\n"
+			"ring. Empty on other backends.\n"
 			":rtype: dict[str, int] -- constantWaits, constantSpills, constantOverwrites, vertexWaits, vertexSpills, vertexOverwrites" )
 		MAP_METHOD_AND_WRAP(
 			"GetBufferRingOverflowCount",
@@ -240,21 +241,25 @@ const Be::ClassInfo* TriDevice::ExposeToBlue()
 		MAP_METHOD_AND_WRAP(
 			"ProbeBufferRing",
 			ProbeBufferRing,
-			"Checks that no buffer-ring slot is overwritten while the GPU may read it (Vulkan). Takes `locks` slots of the probe's\n"
-			"ring of `kind`, writes a unique stamp into each and records a GPU copy of the slot right after the write. The rings\n"
-			"live until CheckBufferRingProbe, so calls in several frames share them. Call while a frame is recording (from Python).\n"
-			":param kind: 'constant' (a constant buffer's Lock) or 'vertex' (a renaming vertex buffer's MapForWriting)\n"
+			"Checks that the GPU reads what a buffer held when the command was recorded, whatever is written to it later (Vulkan).\n"
+			"Writes the probe's buffer of `kind` `locks` times, each time with a unique stamp, and records a GPU copy of the\n"
+			"contents right after each write. The buffers live until CheckBufferRingProbe, so calls in several frames share them.\n"
+			"Call while a frame is recording (from Python).\n"
+			":param kind: 'constant' (a constant buffer, copied into the frame's constant memory as a draw does) or 'vertex' (a\n"
+			"    renaming vertex buffer's MapForWriting)\n"
 			":type kind: str\n"
-			":param locks: how many slots to take, at least 1\n"
+			":param locks: how many times to write, at least 1\n"
 			":type locks: int\n"
-			":rtype: int -- the ring's slot count after the call; -1 on failure (logged) and on other backends" )
+			":rtype: int -- after the call, the blocks of constant memory the frame holds ('constant') or the ring's slot count\n"
+			"        ('vertex'); -1 on failure (logged) and on other backends" )
 		MAP_METHOD_AND_WRAP(
 			"GetVulkanMemoryStats",
 			GetVulkanMemoryStats,
 			"The Vulkan buffer memory the device holds now. blocks and blockBytes are the shared memory blocks;\n"
 			"subAllocations/subAllocatedBytes count buffers whose memory is a range of a block, dedicatedAllocations/\n"
 			"dedicatedBytes buffers with an allocation of their own (setting vulkanSubAllocation off when they were created).\n"
-			"The same four counts per usage are prefixed vertex, index, constant or other, e.g. vertexSubAllocations.\n"
+			"The same four counts per usage are prefixed vertex, index, constant or other, e.g. vertexSubAllocations. constant\n"
+			"counts the blocks of constant memory the frames share; constant buffers themselves are CPU memory and not counted.\n"
 			"Buffers only: images and the device's upload memory are not counted. Empty on other backends.\n"
 			":rtype: dict[str, int]" )
 		MAP_METHOD_AND_WRAP(
@@ -289,10 +294,10 @@ const Be::ClassInfo* TriDevice::ExposeToBlue()
 			"Sizes the Vulkan buffer rings ahead of a load, so its first frames do not grow them. An argument of 0 leaves its\n"
 			"part alone. Holds until the device is destroyed. Does nothing with the setting renderWarmup off. Call while a\n"
 			"frame is recording (from Python).\n"
-			":param constantSlots: slots a lockable constant buffer created from then on starts with (default 4; at least 2,\n"
-			"    at most the setting vulkanRenameSlotCap)\n"
+			":param constantSlots: accepted and does nothing: constant buffers have no ring\n"
 			":type constantSlots: int\n"
-			":param vertexSlots: the same for a renaming (CPU-written) vertex or index buffer\n"
+			":param vertexSlots: slots a renaming (CPU-written) vertex or index buffer created from then on starts with\n"
+			"    (default 4; at least 2, at most the setting vulkanRenameSlotCap)\n"
 			":type vertexSlots: int\n"
 			":param uploadBytes: each frame slot's upload memory grows to at least this many bytes now and stays at least\n"
 			"    that large\n"
