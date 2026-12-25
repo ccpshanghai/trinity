@@ -209,6 +209,7 @@ public:
 								 uint32_t bytesPerSlice,
 								 MTLOrigin origin,
 								 MTLSize size,
+								 uint32_t slice,
 								 uint32_t mipLevel,
 								 bool waitForData );
 

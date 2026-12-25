@@ -1426,6 +1426,7 @@ void MetalWorkQueue::CopyTextureToMTLBuffer( id<MTLTexture> texture,
 											 uint32_t bytesPerSlice,
 											 MTLOrigin origin,
 											 MTLSize size,
+											 uint32_t slice,
 											 uint32_t mipLevel,
 											 bool waitForData )
 {
@@ -1435,7 +1436,7 @@ void MetalWorkQueue::CopyTextureToMTLBuffer( id<MTLTexture> texture,
 	id<MTLBlitCommandEncoder> blitEncoder = GetBlitEncoder();
 
 	[blitEncoder copyFromTexture:texture
-					 sourceSlice:0
+					 sourceSlice:slice
 					 sourceLevel:mipLevel
 					sourceOrigin:origin
 					  sourceSize:size
