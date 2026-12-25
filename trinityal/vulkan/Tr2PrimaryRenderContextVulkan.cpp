@@ -646,6 +646,8 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	Tr2WindowHandle  focusWindow,
 	const Tr2PresentParametersAL& presentationParameters )
 {
+	// Before Destroy, which queues what the old device still holds.
+	NoteRenderThreadVulkan();
 	Destroy();
 
 	VkInstance instance;
@@ -2414,6 +2416,7 @@ ALResult Tr2PrimaryRenderContextAL::AllocateUploadVulkan( VkDeviceSize size, VkD
 
 ALResult Tr2PrimaryRenderContextAL::AllocateUploadChunkVulkan( VkDeviceSize size, VkDeviceSize addressAlignment, VkBuffer& buffer, VkDeviceSize& offset, void*& mapped )
 {
+	AssertRenderThreadVulkan( "AllocateUploadChunkVulkan" );
 	UploadChunk& chunk = m_upload[m_frameIndex];
 	// 16-byte aligned starts: nothing a vkCmdCopyBuffer source needs, everything a caller
 	// writing vectors through the pointer is happier with. An address the GPU reads is aligned
@@ -2706,6 +2709,7 @@ bool Tr2PrimaryRenderContextAL::WaitForFrameVulkan( uint64_t frame )
 
 Tr2PrimaryRenderContextAL::RingSlotAtCapVulkan Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan( BufferRingKindVulkan kind, uint64_t slotFrame )
 {
+	AssertRenderThreadVulkan( "ClaimRingSlotAtCapVulkan" );
 	if( !g_bufferRingNoOverwriteVulkan )
 	{
 		++m_bufferRingEvents[kind][BUFFER_RING_OVERWRITE];
@@ -2718,6 +2722,17 @@ Tr2PrimaryRenderContextAL::RingSlotAtCapVulkan Tr2PrimaryRenderContextAL::ClaimR
 	}
 	++m_bufferRingEvents[kind][BUFFER_RING_SPILL];
 	return RingSlotAtCapVulkan::SPILL;
+}
+
+void Tr2PrimaryRenderContextAL::StopOnWrongThreadVulkan( const char* what, CcpThreadId_t renderThread ) const
+{
+	CCP_AL_LOGERR( "vulkan: %s called on thread %llu, but the render thread is %llu; this state has no lock, stopping", what,
+		(unsigned long long)CcpGetCurrentThreadId(), (unsigned long long)renderThread );
+#ifdef _MSC_VER
+	__debugbreak();
+#else
+	__builtin_trap();
+#endif
 }
 
 void Tr2PrimaryRenderContextAL::ResetBufferRingEventCountsVulkan()
@@ -2733,6 +2748,8 @@ void Tr2PrimaryRenderContextAL::ResetBufferRingEventCountsVulkan()
 
 ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 {
+	NoteRenderThreadVulkan();
+
 	// The one place that is between frames by construction, so the one place a rebuild can
 	// happen. Anything Present discovered too late to act on lands here.
 	if( m_needsSwapChainRebuild )

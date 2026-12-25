@@ -26,6 +26,8 @@ namespace TrinityALImpl
 {
 	ALResult Tr2FrameConstantsVulkan::Commit( const Tr2ConstantBufferAL& buffer, ConstantPlacementVulkan& placement, Tr2PrimaryRenderContextAL& ctx )
 	{
+		ctx.AssertRenderThreadVulkan( "Tr2FrameConstantsVulkan::Commit" );
+
 		placement = ConstantPlacementVulkan();
 		if( !buffer.IsValid() || !ctx.IsRecordingFrameVulkan() )
 		{

@@ -17,10 +17,23 @@
 #include "Tr2FrameConstantsVulkan.h"
 #include "Tr2MemoryBlocksVulkan.h"
 
+#include <CcpThread.h>
+#include <atomic>
 #include <functional>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+
+// 1: AssertRenderThreadVulkan stops the process when the render context's unlocked state is used
+// from another thread than the render thread; 0: it compiles to nothing. On in builds with asserts;
+// the CMake option of the same name turns it on in any other build.
+#ifndef TRINITYAL_CHECK_RENDER_THREAD
+#if CCP_ASSERT_ENABLED
+#define TRINITYAL_CHECK_RENDER_THREAD 1
+#else
+#define TRINITYAL_CHECK_RENDER_THREAD 0
+#endif
+#endif
 
 // The most slots a renaming vertex/index-buffer ring grows to; at the cap a busy slot is waited
 // for or spilled (Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan). Default 4096; values below
@@ -115,6 +128,25 @@ public:
 		( 1 << Tr2RenderContextEnum::HULL_SHADER ) |
 		( 1 << Tr2RenderContextEnum::DOMAIN_SHADER );
 
+	// Guards state of the render context that has no lock: the deferred destruction lists, the
+	// buffer rings at their cap, the upload memory and the frame's constant memory. The render
+	// thread is the one that created the device or, if later, began the last frame. On any other
+	// thread this logs `what` and both thread ids and stops the process where it is, so that a
+	// debugger or crash dump shows the caller. Does nothing unless TRINITYAL_CHECK_RENDER_THREAD
+	// is 1, and before the first device.
+	void AssertRenderThreadVulkan( const char* what ) const
+	{
+#if TRINITYAL_CHECK_RENDER_THREAD
+		const CcpThreadId_t renderThread = m_renderThread.load( std::memory_order_relaxed );
+		if( renderThread != CcpThreadId_t() && renderThread != CcpGetCurrentThreadId() )
+		{
+			StopOnWrongThreadVulkan( what, renderThread );
+		}
+#else
+		(void)what;
+#endif
+	}
+
 	// Destroys `object` once this frame slot's fence has passed. Render thread only.
 	template <typename T>
 	void DestroyLaterVulkan( T object, void( VKAPI_CALL *destroyFunction )( VkDevice, T, const VkAllocationCallbacks* ) )
@@ -123,6 +155,7 @@ public:
 		{
 			return;
 		}
+		AssertRenderThreadVulkan( "DestroyLaterVulkan" );
 		PendingDestroy pd = { (VkBuffer)object, (DestroyFunction)destroyFunction };
 		m_frameData[m_frameIndex].pendingDestroys.push_back( pd );
 	}
@@ -146,6 +179,7 @@ public:
 		{
 			return;
 		}
+		AssertRenderThreadVulkan( "FreeMemoryRangeLaterVulkan" );
 		PendingDestroy pd = { VK_NULL_HANDLE, nullptr, range };
 		m_frameData[m_frameIndex].pendingDestroys.push_back( pd );
 	}
@@ -459,6 +493,15 @@ private:
 
 	TrinityALImpl::Tr2MemoryBlocksVulkan m_memoryBlocks;
 	TrinityALImpl::Tr2FrameConstantsVulkan m_frameConstants;
+
+	// AssertRenderThreadVulkan's render thread; 0 before the first device. Atomic because the
+	// threads the check is there to catch read it.
+	std::atomic<CcpThreadId_t> m_renderThread{ CcpThreadId_t() };
+	void NoteRenderThreadVulkan()
+	{
+		m_renderThread.store( CcpGetCurrentThreadId(), std::memory_order_relaxed );
+	}
+	void StopOnWrongThreadVulkan( const char* what, CcpThreadId_t renderThread ) const;
 
 	struct FrameData 
 	{
