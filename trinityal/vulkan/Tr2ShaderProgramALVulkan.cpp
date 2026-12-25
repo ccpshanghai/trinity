@@ -235,6 +235,7 @@ namespace TrinityALImpl
 
 		FORWARD_HR( CreateLayoutsVulkan( resourceSetBindings, constantBindings, poolCounts, ConstantPathVulkan::DYNAMIC_WHERE_FIT, renderContext ) );
 		m_owner = &renderContext;
+		m_id = NewObjectIdVulkan();
 
 		m_registerMap = Tr2RegisterMapAL( shaders, count );
 

@@ -135,6 +135,9 @@ namespace TrinityALImpl
 	// A 64-bit hash of `size` bytes, for keys that are also compared in full: equal hashes do
 	// not prove equal keys.
 	uint64_t HashBytesVulkan( const void* data, size_t size );
+	// A number no earlier call in this process returned, never 0. Names an object in the key of a
+	// cache that outlives the object: its address would name the next object made there too.
+	uint64_t NewObjectIdVulkan();
 	const char* LayoutNameVulkan( VkImageLayout layout );
 
 	// TRINITY_DRAW_LOG=1 only. A 32x32 box at the centre of `image` is copied into a probe
