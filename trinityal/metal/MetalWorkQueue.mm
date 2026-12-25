@@ -789,7 +789,8 @@ void MetalWorkQueue::ReleaseEncoder( bool endEncoding )
 			METAL_LOG( @"Log:Releasing and ending compute encoder %@", m_currentComputeEncoder.label );
 			[m_currentComputeEncoder endEncoding];
 			m_currentComputePipelineState = nil;
-			m_threadGroupSize = MTLSizeMake( 1, 1, 1 );
+			// Not m_threadGroupSize: it belongs to the program, which stays set, and setting the same
+			// program again does nothing. Its next dispatch ran one thread a group.
 			m_currentComputeEncoder = nil;
 			break;
 		}
