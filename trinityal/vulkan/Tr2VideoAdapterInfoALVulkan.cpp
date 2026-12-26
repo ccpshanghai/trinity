@@ -21,6 +21,10 @@
 #if defined(VK_USE_PLATFORM_WIN32_KHR)
 #include <dxgi.h>
 #endif
+#if defined( __ANDROID__ )
+#include "Tr2FramePacingAL.h"
+#include <jni.h>
+#endif
 
 extern bool g_requestDeviceDebugLayer;
 
@@ -123,6 +127,14 @@ namespace
 		{
 			CCP_AL_LOGERR( "Vulkan validation error: %s", pMessage );
 		}
+#if !defined( __ANDROID__ )
+		// Warnings reach the log too, which on Android the line above does: a run is judged by
+		// its log, and the debugger's output is not in it.
+		else
+		{
+			CCP_AL_LOGWARN( "Vulkan validation warning: %s", pMessage );
+		}
+#endif
 		return VK_FALSE;
 	}
 
@@ -643,6 +655,66 @@ ALResult Tr2VideoAdapterInfo::GetAdapterMonitor( unsigned adapterIndex,
 	return S_OK;
 }
 
+#if defined( __ANDROID__ )
+namespace
+{
+	// The screen as the Activity has it now: in its current orientation and at the resolution the user
+	// chose. Leaves `mode` alone when the app gave no Activity (Tr2FramePacingAL.h). Any thread.
+	void ReadAndroidScreen( Tr2DisplayModeInfo& mode )
+	{
+		JavaVM* vm = reinterpret_cast<JavaVM*>( Tr2FramePacingAL::g_androidJavaVM );
+		jobject activity = reinterpret_cast<jobject>( Tr2FramePacingAL::g_androidActivity );
+		if( !vm || !activity )
+		{
+			return;
+		}
+		JNIEnv* env = nullptr;
+		const bool attached = vm->GetEnv( reinterpret_cast<void**>( &env ), JNI_VERSION_1_6 ) == JNI_EDETACHED;
+		if( attached && vm->AttachCurrentThread( &env, nullptr ) != JNI_OK )
+		{
+			return;
+		}
+		if( env && env->PushLocalFrame( 16 ) == 0 )
+		{
+			auto call = [env]( jobject object, const char* name, const char* signature ) -> jobject {
+				jmethodID method = object && !env->ExceptionCheck() ? env->GetMethodID( env->GetObjectClass( object ), name, signature ) : nullptr;
+				return method ? env->CallObjectMethod( object, method ) : nullptr;
+			};
+			jobject windows = call( activity, "getWindowManager", "()Landroid/view/WindowManager;" );
+			jobject metrics = call( windows, "getMaximumWindowMetrics", "()Landroid/view/WindowMetrics;" );
+			jobject bounds = call( metrics, "getBounds", "()Landroid/graphics/Rect;" );
+			jobject display = call( activity, "getDisplay", "()Landroid/view/Display;" );
+			if( bounds && display && !env->ExceptionCheck() )
+			{
+				jclass rect = env->GetObjectClass( bounds );
+				const jint width = env->CallIntMethod( bounds, env->GetMethodID( rect, "width", "()I" ) );
+				const jint height = env->CallIntMethod( bounds, env->GetMethodID( rect, "height", "()I" ) );
+				const jfloat rate = env->CallFloatMethod( display, env->GetMethodID( env->GetObjectClass( display ), "getRefreshRate", "()F" ) );
+				if( !env->ExceptionCheck() && width > 0 && height > 0 )
+				{
+					mode.width = uint32_t( width );
+					mode.height = uint32_t( height );
+					if( rate > 0.0f )
+					{
+						mode.refreshRateNumerator = uint32_t( rate + 0.5f );
+						mode.refreshRateDenominator = 1;
+					}
+				}
+			}
+			if( env->ExceptionCheck() )
+			{
+				env->ExceptionClear();
+			}
+			env->PopLocalFrame( nullptr );
+		}
+		if( attached )
+		{
+			vm->DetachCurrentThread();
+		}
+	}
+}
+#endif
+
 ALResult Tr2VideoAdapterInfo::GetAdapterDisplayMode( unsigned adapterIndex,
 	Tr2DisplayModeInfo& mode )
 {
@@ -673,10 +745,10 @@ ALResult Tr2VideoAdapterInfo::GetAdapterDisplayMode( unsigned adapterIndex,
 	mode.height = devMode.dmPelsHeight;
 #endif
 #else
-	// No desktop, so no desktop mode. The format fallback matches what
-	// GetSwapChainFormat prefers; width and height are zero on purpose -- the surface
-	// dictates the real extent, GetSwapChainExtent always takes currentExtent on
-	// Android, and a made-up 1080p here would only masquerade as information.
+	// The format fallback matches what GetSwapChainFormat prefers. The width and height are the
+	// screen's on Android, as UIScreen's are on iOS, and zero where nothing can be asked: the
+	// surface dictates the swapchain's extent (GetSwapChainExtent), and a made-up 1080p here would
+	// only masquerade as information.
 	mode.format = PIXEL_FORMAT_B8G8R8A8_UNORM;
 	mode.refreshRateNumerator = 60;
 	mode.refreshRateDenominator = 1;
@@ -684,6 +756,9 @@ ALResult Tr2VideoAdapterInfo::GetAdapterDisplayMode( unsigned adapterIndex,
 	mode.scanlineOrdering = static_cast<ScanlineOrdering>( 0 );
 	mode.width = 0;
 	mode.height = 0;
+#if defined( __ANDROID__ )
+	ReadAndroidScreen( mode );
+#endif
 #endif
 
 	return S_OK;
@@ -749,10 +824,15 @@ ALResult Tr2VideoAdapterInfo::GetAdapterMode( unsigned adapterIndex,
 	return S_OK;
 }
 
-ALResult Tr2VideoAdapterInfo::GetAdapterMaxTextureWidth( unsigned/*adapterIndex*/,
+ALResult Tr2VideoAdapterInfo::GetAdapterMaxTextureWidth( unsigned adapterIndex,
 	unsigned& maxWidth )
 {
-	maxWidth = 4096;
+	CHECK_INIT;
+	CHECK_VALID_ADAPTER;
+
+	// Asked of the device. The 4096 that used to be here is only what Vulkan guarantees, and it
+	// made the cascaded shadow map a quarter of its size in each direction.
+	maxWidth = s_deviceInfo[s_adapters[adapterIndex].m_deviceInfoIndex].vulkanDevice.properties.limits.maxImageDimension2D;
 	return S_OK;
 }
 

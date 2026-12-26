@@ -82,6 +82,7 @@ struct Symbol
 	// Specific to Metal shaders.
 	AddressSpace addressSpace;
 	bool resourceRefWrapped; // type is wrapped in _ResourceRef structure
+	bool carriesLodBias; // sampler parameter that brings its sampler state's MipMapLodBias along
 
 	bool used;
 };

@@ -202,10 +202,7 @@ public:
 		uint32_t VertexStreamZeroStride ) throw( );
 
 	ALResult RunComputeShader( unsigned groupDimX, unsigned groupDimY, unsigned groupDimZ ) throw( );
-	ALResult RunComputeShaderIndirect( Tr2BufferAL& indirectParams, unsigned offset ) throw( )
-	{
-		return E_NOTIMPL;
-	}
+	ALResult RunComputeShaderIndirect( Tr2BufferAL& indirectParams, unsigned offset ) throw( );
 
 	ALResult DispatchRays( Tr2RtPipelineStateAL&, Tr2RtShaderTableAL&, const wchar_t*, uint32_t, uint32_t, uint32_t )
 	{
@@ -240,6 +237,11 @@ public:
 		{
 			m_readOnlyDepth = enable;
 			m_dirtyPass = true;
+			// Materials keep asking for depth writes while the scene holds the depth
+			// read-only; the layout forbids them (VUID-vkCmdDrawIndexed-None-06886), and the
+			// draw is sampling what it would write. RS_ZWRITEENABLE counts again afterwards.
+			m_pipelineSource.m_depthStencilState.depthWriteEnable = m_depthWriteRequested && !enable;
+			m_dirtyPso = true;
 		}
 	}
 	bool GetReadOnlyDepth() const
@@ -458,6 +460,8 @@ private:
 	// places that must agree, so it is one function.
 	uint32_t SrgbWriteMaskVulkan() const;
 	ALResult BindConstantBuffers( VkPipelineBindPoint bindPoint );
+	// Both dispatches. With `indirectParams` the group counts are read from it, at `offset`.
+	ALResult DispatchVulkan( uint32_t groupDimX, uint32_t groupDimY, uint32_t groupDimZ, VkBuffer indirectParams, VkDeviceSize offset );
 
 	// Four, matching Tr2VertexLayoutAL::m_streamRates. The two arrays are indexed by the
 	// same stream number and CreatePipeline reads them together.
@@ -520,14 +524,19 @@ private:
 	Tr2RenderContextEnum::Topology m_topology;
 	TrinityALImpl::Tr2DrawUPHelper m_drawUPHelper;
 
-	// Set once anything names an alpha blend factor or operation explicitly. Until then the
-	// alpha channel follows the colour one, which is D3D9's rule and what the callers above
-	// this layer expect.
+	// RS_SEPARATEALPHABLENDENABLE, and the alpha channel's own blending, used while it is on.
 	bool m_separateAlphaBlend;
+	VkBlendFactor m_srcBlendAlpha;
+	VkBlendFactor m_dstBlendAlpha;
+	VkBlendOp m_blendOpAlpha;
+	void UpdateAlphaBlendVulkan();
+	void FillBufferVulkan( VkBuffer buffer, uint32_t value );
 
 	bool m_dirtyPso;
 	bool m_dirtyPass;
 	bool m_readOnlyDepth;
+	// What RS_ZWRITEENABLE last asked for; the pipeline gets it only while the depth is writable.
+	bool m_depthWriteRequested;
 
 	// RS_SRGBWRITEENABLE. Which slots it actually takes effect on is a per-texture
 	// question -- see SrgbWriteMaskVulkan.
@@ -579,7 +588,9 @@ public:
 protected:
 	static const uint32_t RENDER_TARGET_COUNT = 4;
 	Tr2TextureAL m_boundRenderTargets[RENDER_TARGET_COUNT];
-	std::vector<Tr2TextureAL> m_rtStack[RENDER_TARGET_COUNT];
+	// The cube face or array layer of each that is drawn into.
+	uint32_t m_boundRenderTargetSlices[RENDER_TARGET_COUNT] = {};
+	std::vector<std::pair<Tr2TextureAL, uint32_t>> m_rtStack[RENDER_TARGET_COUNT];
 
 	// Tracked even though binding one is still E_NOTIMPL, so that the push/pop pairing is
 	// already correct when SetDepthStencil grows a real implementation.

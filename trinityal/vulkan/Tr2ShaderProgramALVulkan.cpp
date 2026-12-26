@@ -277,6 +277,7 @@ namespace TrinityALImpl
 
 		CR_RETURN_HR( Vk2Al( vkCreatePipelineLayout( renderContext.m_device, &layoutInfo, nullptr, &m_pipelineLayout ) ) );
 		m_owner = &renderContext;
+		m_pipelineId = NextPipelineIdVulkan();
 
 		m_registerMap = Tr2RegisterMapAL( shaders, count );
 
@@ -288,6 +289,8 @@ namespace TrinityALImpl
 	{
 		if( m_owner )
 		{
+			m_owner->DestroyPipelinesOfVulkan( m_pipelineId );
+			m_pipelineId = 0;
 			m_owner->DestroyLaterVulkan( m_resourceLayout, vkDestroyDescriptorSetLayout );
 			m_owner->DestroyLaterVulkan( m_constantLayout, vkDestroyDescriptorSetLayout );
 			m_owner->DestroyLaterVulkan( m_emptyLayout, vkDestroyDescriptorSetLayout );

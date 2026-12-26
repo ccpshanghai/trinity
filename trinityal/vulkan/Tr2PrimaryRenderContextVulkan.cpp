@@ -780,12 +780,18 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// have unless writes-without-format is available.
 	// VUID-RuntimeSpirv-NonWritable-06340 and the fragmentStoresAndAtomics rule.
 	enabledFeatures.shaderStorageImageWriteWithoutFormat = physicalDevice.features.shaderStorageImageWriteWithoutFormat;
+	// The shader compiler declares storage images without a format (OutputHLSL.cpp), and an effect
+	// that reads one back, such as the fog's froxels, needs this half too.
+	enabledFeatures.shaderStorageImageReadWithoutFormat = physicalDevice.features.shaderStorageImageReadWithoutFormat;
 	enabledFeatures.fragmentStoresAndAtomics = physicalDevice.features.fragmentStoresAndAtomics;
 
 	// Tr2SamplerStateAL sets anisotropyEnable from the AL description, and without the
 	// feature that is VUID-VkSamplerCreateInfo-anisotropyEnable-01070 -- a live error in
 	// the inventory, not a hypothetical one.
 	enabledFeatures.samplerAnisotropy = physicalDevice.features.samplerAnisotropy;
+
+	// RS_DEPTH_CLIP_ENABLE off, which the sun's shadow map is drawn with.
+	enabledFeatures.depthClamp = physicalDevice.features.depthClamp;
 
 	// Tr2PipelineStatsQueryAL cannot be implemented at all without this.
 	enabledFeatures.pipelineStatisticsQuery = physicalDevice.features.pipelineStatisticsQuery;
@@ -1122,7 +1128,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 
 	for( auto it = begin( m_pipelines ); it != end( m_pipelines ); ++it )
 	{
-		vkDestroyPipeline( m_device, it->second, nullptr );
+		vkDestroyPipeline( m_device, it->second.pipeline, nullptr );
 	}
 	m_pipelines.clear();
 
@@ -1758,6 +1764,22 @@ ALResult Tr2PrimaryRenderContextAL::SubmitSetupCommandsVulkan( VkCommandBuffer c
 		vkFreeCommandBuffers( m_device, m_commandPool, 1, &commandBuffer );
 	}
 	return Vk2Al( result );
+}
+
+void Tr2PrimaryRenderContextAL::DestroyPipelinesOfVulkan( uint64_t pipelineId )
+{
+	for( auto it = begin( m_pipelines ); it != end( m_pipelines ); )
+	{
+		if( it->second.programId == pipelineId || it->second.layoutId == pipelineId )
+		{
+			DestroyLaterVulkan( it->second.pipeline, vkDestroyPipeline );
+			it = m_pipelines.erase( it );
+		}
+		else
+		{
+			++it;
+		}
+	}
 }
 
 void Tr2PrimaryRenderContextAL::DestroyZeroImagesVulkan()

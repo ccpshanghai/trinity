@@ -7,6 +7,8 @@
 #include "Tr2PrimaryRenderContextMetal.h"
 #include "ALLog.h"
 
+#include <atomic>
+
 using namespace Tr2RenderContextEnum;
 
 
@@ -18,6 +20,7 @@ Tr2ShaderProgramAL::Tr2ShaderProgramAL() :
 	m_fragmentFunction( nil ),
 	m_computeFunction( nil ),
 	m_iaInputsHash( 0 ),
+	m_pipelineId( 0 ),
 	m_threadGroupSize( MTLSizeMake( 1, 1, 1 ) )
 {
 	for( uint32_t i = 0; i < Tr2RenderContextEnum::SHADER_TYPE_COUNT; i++ )
@@ -25,6 +28,11 @@ Tr2ShaderProgramAL::Tr2ShaderProgramAL() :
 		m_resourceMask[i].ResetMasks();
 	}
 	m_iaInputs.clear();
+}
+
+Tr2ShaderProgramAL::~Tr2ShaderProgramAL()
+{
+	Destroy();
 }
 
 // Like the DX12 implementation we'll do everything here rather than in the shader abstraction.
@@ -59,7 +67,7 @@ ALResult Tr2ShaderProgramAL::Create( ::Tr2ShaderAL* shaders, size_t count, Tr2Pr
 		return E_INVALIDARG;
 	}
 
-	m_metalContext = renderContext.GetMetalContext();
+	m_metalContext = renderContext.GetMetalContext()->GetWeakReference();
 	for( size_t i = 0; i < count; ++i )
 	{
 		::Tr2ShaderAL* shader = &shaders[i];
@@ -137,6 +145,9 @@ ALResult Tr2ShaderProgramAL::Create( ::Tr2ShaderAL* shaders, size_t count, Tr2Pr
 		m_iaInputsHash = CcpHashFNV1( m_iaInputs.data(), m_iaInputs.size() * sizeof( Tr2ShaderPipelineInputAL ) );
 	}
 
+	static std::atomic<uint64_t> s_nextPipelineId( 0 );
+	m_pipelineId = ++s_nextPipelineId;
+
 	m_isValid = true;
 	return S_OK;
 }
@@ -145,7 +156,7 @@ id<MTLFunction> Tr2ShaderProgramAL::CompileShader( const ::Tr2ShaderAL& shader,
 												   NSString* entryFunction,
 												   Tr2PrimaryRenderContextAL& renderContext )
 {
-	id<MTLDevice> mtlDevice = m_metalContext->GetDevice();
+	id<MTLDevice> mtlDevice = renderContext.GetMetalContext()->GetDevice();
 
 	dispatch_data_t shaderData = dispatch_data_create( shader.m_shader->m_bytecode.get(),
 													   shader.m_shader->m_bytecode.size(),
@@ -175,6 +186,11 @@ id<MTLFunction> Tr2ShaderProgramAL::CompileShader( const ::Tr2ShaderAL& shader,
 void Tr2ShaderProgramAL::Destroy()
 {
 	m_isValid = false;
+	if( auto metalContext = m_metalContext.lock() )
+	{
+		metalContext->ReleasePipelinesOf( m_pipelineId );
+	}
+	m_metalContext.reset();
 #if !__has_feature( objc_arc )
 	[m_vertexFunction release];
 	[m_fragmentFunction release];
@@ -186,12 +202,18 @@ void Tr2ShaderProgramAL::Destroy()
 	m_threadGroupSize = MTLSizeMake( 1, 1, 1 );
 	m_iaInputs.clear();
 	m_iaInputsHash = 0;
+	m_pipelineId = 0;
 	m_registerMap = Tr2RegisterMapAL();
 }
 
 bool Tr2ShaderProgramAL::IsValid() const
 {
 	return m_isValid;
+}
+
+uint64_t Tr2ShaderProgramAL::GetPipelineId() const
+{
+	return m_pipelineId;
 }
 
 id<MTLFunction> Tr2ShaderProgramAL::GetVertexShader() const

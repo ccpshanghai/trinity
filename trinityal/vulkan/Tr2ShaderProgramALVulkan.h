@@ -44,6 +44,10 @@ namespace TrinityALImpl
 		std::vector<VkDescriptorPoolSize> m_poolSizes;
 
 	private:
+		// What the pipeline cache knows this program by: a number no other program or vertex
+		// layout ever gets. Its address will not do, the allocator reuses those.
+		uint64_t m_pipelineId = 0;
+
 		VkPipelineLayout m_pipelineLayout;
 
 		VkDescriptorSetLayout m_resourceLayout;

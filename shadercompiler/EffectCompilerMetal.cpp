@@ -2854,10 +2854,21 @@ ASTNode* PatchShader( PatchShaderType shaderType, ASTNode* callNode, ParserState
 	}
 
 
+	// The pixel shader's inputs that hold the whole pixel position, as indices into inputAccessors.
+	std::vector<size_t> pixelPositions;
+
 	if( inputsStruct )
 	{
 		for( size_t i = 0; i < inputsStruct->GetChildrenCount(); ++i )
 		{
+			if( shaderType == PatchShaderType::PIXEL )
+			{
+				const Symbol* symbol = inputsStruct->GetChild( i )->GetChild( 0 )->GetSymbol();
+				if( symbol->type.width == 4 && ( IEquals( symbol->semantic, "SV_Position" ) || IEquals( symbol->semantic, "POSITION" ) || IEquals( symbol->semantic, "POSITION0" ) || IEquals( symbol->semantic, "VPOS" ) ) )
+				{
+					pixelPositions.push_back( argumentAccessors.size() );
+				}
+			}
 			argumentAccessors.push_back( NewDot( state, NewVarIdentifier( state, stageInSymbol ), inputsStruct->GetChild( i )->GetChild( 0 )->GetSymbol() ) );
 		}
 
@@ -2911,6 +2922,14 @@ ASTNode* PatchShader( PatchShaderType shaderType, ASTNode* callNode, ParserState
 				inputAccessors[i],
 				argumentAccessors[i] );
 			shaderBody->AddChild( NewExpressionStatement( state, assignment ) );
+		}
+		for( size_t i : pixelPositions )
+		{
+			// SV_Position.w read by a pixel shader is the distance along the view in Direct3D and
+			// one over it in Metal; effects were written for the first.
+			auto w = NewDot( state, inputAccessors[i]->Copy(), MakeInlineString( "w" ) );
+			auto distance = NewBinaryExpression( state, OP_SLASH, NewLiteralConst( state, 1.0f ), w->Copy() );
+			shaderBody->AddChild( NewExpressionStatement( state, NewBinaryExpression( state, OP_EQUAL, w, distance ) ) );
 		}
 	}
 	if( shaderType >= PatchShaderType::RAY_GEN )

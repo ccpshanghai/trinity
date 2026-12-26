@@ -90,7 +90,6 @@ namespace TrinityALImpl
 	Tr2TextureAL::Tr2TextureAL()
 		:m_owner( nullptr ),
 		m_memory( VK_NULL_HANDLE ),
-		m_storageView( VK_NULL_HANDLE ),
 		m_currentIndex( 0 ),
 		m_cpuUsage( Tr2CpuUsage::NONE ),
 		m_gpuUsage( Tr2GpuUsage::NONE ),
@@ -485,10 +484,9 @@ namespace TrinityALImpl
 			{
 				m_owner->DestroyLaterVulkan( it->second, vkDestroyImageView );
 			}
-			if( m_storageView != VK_NULL_HANDLE )
+			for( auto it = begin( m_storageViews ); it != end( m_storageViews ); ++it )
 			{
-				m_owner->DestroyLaterVulkan( m_storageView, vkDestroyImageView );
-				m_storageView = VK_NULL_HANDLE;
+				m_owner->DestroyLaterVulkan( it->second, vkDestroyImageView );
 			}
 			if( m_images.size() == 1 )
 			{
@@ -515,6 +513,7 @@ namespace TrinityALImpl
 			m_imageViews.clear();
 			m_srgbImageViews.clear();
 			m_attachmentViews.clear();
+			m_storageViews.clear();
 			m_layouts.clear();
 		}
 		m_currentIndex = 0;
@@ -1030,23 +1029,38 @@ namespace TrinityALImpl
 			return E_INVALIDCALL;
 		}
 
-		VkOffset3D srcOffset, dstOffset;
-		VkExtent3D srcExtent, dstExtent;
-		uint32_t ignoredPitch = 0;
-		VkDeviceSize ignoredSize = 0;
-		DescribeMappedRegion( sourceSubresource, source.m_desc, srcOffset, srcExtent, ignoredPitch, ignoredSize );
-		DescribeMappedRegion( destSubresource, m_desc, dstOffset, dstExtent, ignoredPitch, ignoredSize );
-
-		// The source extent wins. vkCmdCopyImage takes one extent for both ends, and the
-		// AL's two subresources can legitimately describe different-sized boxes -- the
-		// destination box says where to put it, not how much to take.
-		VkImageCopy copy = {
-			{ GetAspectMaskVulkan( source.m_format ), sourceSubresource.m_startMipLevel, sourceSubresource.m_startFace, 1 },
-			srcOffset,
-			{ GetAspectMaskVulkan( m_format ), destSubresource.m_startMipLevel, destSubresource.m_startFace, 1 },
-			dstOffset,
-			srcExtent
-		};
+		// The rules of the other backends: both ranges are cut to their textures and to each
+		// other, and every level and face in them is copied.
+		Tr2TextureSubresource src = sourceSubresource;
+		Tr2TextureSubresource dst = destSubresource;
+		if( !Crop( src, source.m_desc, dst, m_desc ) )
+		{
+			return E_FAIL;
+		}
+		const uint32_t faceCount = std::min( src.GetFaceCount(), dst.GetFaceCount() );
+		const uint32_t mipCount = std::min( src.GetMipCount(), dst.GetMipCount() );
+		std::vector<VkImageCopy> copies;
+		for( uint32_t mip = 0; mip < mipCount; ++mip )
+		{
+			// Texels, not block-rounded storage size: a copy has to end at the edge of a small
+			// level of a compressed texture, not at the end of its last block.
+			const VkExtent3D srcLevel = GetCopyTexelExtentVulkan( source.m_desc, src.m_startMipLevel + mip );
+			const VkExtent3D dstLevel = GetCopyTexelExtentVulkan( m_desc, dst.m_startMipLevel + mip );
+			const uint32_t srcAt[] = { src.m_box.left >> mip, src.m_box.top >> mip, src.m_box.front >> mip };
+			const uint32_t dstAt[] = { dst.m_box.left >> mip, dst.m_box.top >> mip, dst.m_box.front >> mip };
+			auto length = [&]( uint32_t size, uint32_t axis, uint32_t srcSize, uint32_t dstSize ) {
+				return std::min( { std::max( size >> mip, 1u ), srcSize - srcAt[axis], dstSize - dstAt[axis] } );
+			};
+			copies.push_back( {
+				{ GetAspectMaskVulkan( source.m_format ), src.m_startMipLevel + mip, src.m_startFace, faceCount },
+				{ int32_t( srcAt[0] ), int32_t( srcAt[1] ), int32_t( srcAt[2] ) },
+				{ GetAspectMaskVulkan( m_format ), dst.m_startMipLevel + mip, dst.m_startFace, faceCount },
+				{ int32_t( dstAt[0] ), int32_t( dstAt[1] ), int32_t( dstAt[2] ) },
+				{ length( src.GetWidth(), 0, srcLevel.width, dstLevel.width ),
+				  length( src.GetHeight(), 1, srcLevel.height, dstLevel.height ),
+				  length( src.GetDepth(), 2, srcLevel.depth, dstLevel.depth ) }
+			} );
+		}
 
 		if( DrawLogEnabledVulkan() )
 		{
@@ -1054,9 +1068,9 @@ namespace TrinityALImpl
 			// whatever touched them last -- an UNDEFINED source here is a copy of nothing.
 			CCP_LOG( "copy: %s[%s] %ux%u -> %s[%s] %ux%u",
 					 source.m_name.c_str(), LayoutNameVulkan( source.GetLayoutVulkan() ),
-					 srcExtent.width, srcExtent.height,
+					 copies[0].extent.width, copies[0].extent.height,
 					 m_name.c_str(), LayoutNameVulkan( GetLayoutVulkan() ),
-					 dstExtent.width, dstExtent.height );
+					 copies[0].extent.width, copies[0].extent.height );
 		}
 
 		renderContext.EndRenderPassVulkan();
@@ -1114,8 +1128,8 @@ namespace TrinityALImpl
 			VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 			m_images[m_currentIndex],
 			VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-			1,
-			&copy );
+			uint32_t( copies.size() ),
+			copies.data() );
 		return S_OK;
 	}
 
@@ -1206,6 +1220,7 @@ namespace TrinityALImpl
 		TransitionForTransferWriteVulkan( renderContext.m_commandBuffer, VK_IMAGE_LAYOUT_GENERAL );
 
 		const VkImageAspectFlags aspect = GetAspectMaskVulkan( m_format );
+		const uint32_t layerCount = m_desc.GetType() == Tr2RenderContextEnum::TEX_TYPE_3D ? 1 : m_desc.GetArraySize();
 		for( uint32_t level = 1; level < mipCount; ++level )
 		{
 			VkImageMemoryBarrier2 barrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
@@ -1230,10 +1245,11 @@ namespace TrinityALImpl
 			// which does not carry the entry points.
 			m_owner->CmdPipelineBarrier2Vulkan( renderContext.m_commandBuffer, &dependencyInfo );
 
+			// Every layer: the other five faces of a cube have levels to fill as well.
 			VkImageBlit blit = {
-				{ aspect, level - 1, 0, 1 },
+				{ aspect, level - 1, 0, layerCount },
 				{ { 0, 0, 0 }, { int32_t( m_desc.GetMipWidth( level - 1 ) ), int32_t( m_desc.GetMipHeight( level - 1 ) ), int32_t( m_desc.GetMipDepth( level - 1 ) ) } },
-				{ aspect, level, 0, 1 },
+				{ aspect, level, 0, layerCount },
 				{ { 0, 0, 0 }, { int32_t( m_desc.GetMipWidth( level ) ), int32_t( m_desc.GetMipHeight( level ) ), int32_t( m_desc.GetMipDepth( level ) ) } }
 			};
 			vkCmdBlitImage(
@@ -1482,24 +1498,40 @@ namespace TrinityALImpl
 		return view;
 	}
 
-	VkImageView Tr2TextureAL::GetStorageViewVulkan()
+	VkImageView Tr2TextureAL::GetStorageViewVulkan( uint32_t mip )
 	{
-		if( m_desc.GetType() != Tr2RenderContextEnum::TEX_TYPE_CUBE )
+		if( m_currentIndex >= m_images.size() || !m_owner )
+		{
+			return VK_NULL_HANDLE;
+		}
+		if( mip == 0 && m_desc.GetType() != Tr2RenderContextEnum::TEX_TYPE_CUBE )
 		{
 			return m_imageViews[m_currentIndex];
 		}
-		if( m_storageView != VK_NULL_HANDLE )
+		if( mip >= m_desc.GetTrueMipCount() )
 		{
-			return m_storageView;
+			return VK_NULL_HANDLE;
 		}
-		// The shader-resource view's extent -- every level, every layer -- with the one
-		// difference a storage descriptor of a cube needs: 2D_ARRAY, six layers, not CUBE.
+
+		const uint32_t key = ( m_currentIndex << 10 ) | mip;
+		auto found = m_storageViews.find( key );
+		if( found != m_storageViews.end() )
+		{
+			return found->second;
+		}
+
+		// One level and every layer: a storage descriptor reaches the first level of its view and
+		// no other, so each level needs a view of its own, as dx12 makes one UAV per level.
+		const bool is3D = m_desc.GetType() == Tr2RenderContextEnum::TEX_TYPE_3D;
 		VkImageViewCreateInfo createInfo = {
 			VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
 			nullptr,
 			0,
 			m_images[m_currentIndex],
-			VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+			// A cube is written through RWTexture2DArray, so its storage view is 2D_ARRAY, not CUBE.
+			is3D ? VK_IMAGE_VIEW_TYPE_3D
+				: m_desc.GetArraySize() > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
+				: VK_IMAGE_VIEW_TYPE_2D,
 			m_format,
 			{
 				VK_COMPONENT_SWIZZLE_IDENTITY,
@@ -1509,18 +1541,20 @@ namespace TrinityALImpl
 			},
 			{
 				GetAspectMaskVulkan( m_format ),
-				0,
-				VK_REMAINING_MIP_LEVELS,
+				mip,
+				1,
 				0,
 				VK_REMAINING_ARRAY_LAYERS
 			}
 		};
-		if( FAILED( Vk2Al( vkCreateImageView( m_owner->m_device, &createInfo, nullptr, &m_storageView ) ) ) )
+
+		VkImageView view = VK_NULL_HANDLE;
+		if( FAILED( Vk2Al( vkCreateImageView( m_owner->m_device, &createInfo, nullptr, &view ) ) ) )
 		{
-			m_storageView = VK_NULL_HANDLE;
-			return m_imageViews[m_currentIndex];
+			return VK_NULL_HANDLE;
 		}
-		return m_storageView;
+		m_storageViews[key] = view;
+		return view;
 	}
 
 	uint32_t Tr2TextureAL::GetSrvIndexInHeap( Tr2RenderContextEnum::ColorSpace ) const

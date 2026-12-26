@@ -135,7 +135,7 @@ bool MapCompareFunction( const Tr2RenderContextEnum::CompareFunc func, MTLCompar
 	return true;
 }
 
-bool MapBorderColor( const float borderColor[4], MTLSamplerBorderColor result )
+bool MapBorderColor( const float borderColor[4], MTLSamplerBorderColor& result )
 {
 	if( borderColor[0] == 0.f && borderColor[1] == 0.f && borderColor[2] == 0.f )
 	{
@@ -227,7 +227,12 @@ ALResult Tr2SamplerStateAL::Create( const Tr2SamplerDescription& desc, Tr2Render
 	metalSamplerDescriptor.lodMaxClamp = desc.m_maxLOD;
 	// metalSamplerDescriptor.lodAverage = NO; // iOS only
 	metalSamplerDescriptor.maxAnisotropy = g_forceAnisotropy ? g_forceAnisotropy : desc.m_maxAnisotropy;
-	// desc.m_mipLODBias
+	if( desc.m_mipLODBias != 0.f )
+	{
+		// MTLSamplerDescriptor.lodBias (macOS 26, iOS 26) does nothing on an M2, and older systems have
+		// only the shader's own: SampleBias works, a sampler state's MipLODBias does not.
+		CCP_AL_LOGERR( "A sampler's level of detail bias (%.2f) has no effect on Metal; give it to SampleBias in the shader.", desc.m_mipLODBias );
+	}
 
 	metalSamplerDescriptor.compareFunction = compareFunction;
 	// desc.m_isComparisonFilter

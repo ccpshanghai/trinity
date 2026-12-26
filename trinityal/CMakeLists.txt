@@ -409,6 +409,9 @@ function(set_shared_trinityal_properties targetSuffix)
     endif()
 
     target_link_libraries(${target} PUBLIC CcpCore CcpImageIO)
+    if (WIN32)
+        target_link_libraries(${target} PUBLIC setupapi)
+    endif()
 
     # override the output directory to ensure that all TrinityAL outputs end up in the same folder.
     # this is OK because we're differentiating them by OUTPUT_NAME

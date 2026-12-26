@@ -7,11 +7,18 @@
 #include "UtilitiesVulkan.h"
 #include <string>
 #include <algorithm>
+#include <atomic>
 #include "ALResult.h"
 #include "Tr2PrimaryRenderContextVulkan.h"
 
 namespace TrinityALImpl
 {
+	uint64_t NextPipelineIdVulkan()
+	{
+		static std::atomic<uint64_t> next( 0 );
+		return ++next;
+	}
+
 	VkFormat GetVulkanFormat( Tr2RenderContextEnum::PixelFormat format )
 	{
 		switch( format )

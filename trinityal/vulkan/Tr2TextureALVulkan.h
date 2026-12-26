@@ -164,13 +164,14 @@ namespace TrinityALImpl
 		// shader-resource view is already the right shape and is returned unchanged.
 		VkImageView GetAttachmentViewVulkan( uint32_t mip, uint32_t layer, bool srgb = false );
 
-		// The storage-image (UAV) view. For every texture but a cube it is the shader-resource
-		// view; a cube's shader-resource view is a CUBE view, and the RWTexture2DArray a compute
+		// The storage-image (UAV) view of one mip level, all its layers. For level 0 of every
+		// texture but a cube it is the shader-resource view; a cube's shader-resource view is a CUBE view, and the RWTexture2DArray a compute
 		// shader writes it through needs a 2D_ARRAY view over the same six layers -- the two
 		// dims are not interchangeable in a descriptor (VUID-vkCmdDispatch-viewType-07752, the
-		// reflection probe's `tex_lo_res` on the S23, 2026-09-10). Created on demand, destroyed
-		// with the rest.
-		VkImageView GetStorageViewVulkan();
+		// reflection probe's `tex_lo_res` on the S23, 2026-09-10). The same probe writes seven
+		// levels, one UAV each; until 2026-12-24 they all landed in level 0. Created on demand,
+		// destroyed with the rest. VK_NULL_HANDLE for a level the texture does not have.
+		VkImageView GetStorageViewVulkan( uint32_t mip );
 		void Describe( Tr2DeviceResourceDescriptionAL& description ) const;
 		ALResult SetName( const char* name );
 		const char* GetName() const;
@@ -192,8 +193,8 @@ namespace TrinityALImpl
 		// GetAttachmentViewVulkan.
 		std::map<uint32_t, VkImageView> m_attachmentViews;
 
-		// GetStorageViewVulkan's, for a cube texture only; VK_NULL_HANDLE otherwise.
-		VkImageView m_storageView;
+		// Keyed by image index and mip packed together; see GetStorageViewVulkan.
+		std::map<uint32_t, VkImageView> m_storageViews;
 
 		// What SetName was given, kept the way metal keeps it. Tr2GpuResourcePool names every
 		// texture it hands out ("cascadedShadowDepth", "shadowMapResult", ...), so with this

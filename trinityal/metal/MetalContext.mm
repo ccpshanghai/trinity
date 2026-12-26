@@ -25,7 +25,8 @@ MetalContext::MetalContext() :
 	m_gpuTimerRate( 1 ),
 	m_beginCpuTime( 0 ),
 	m_beginGpuTime( 0 ),
-	m_gpuTimerRateMeasured( false )
+	m_gpuTimerRateMeasured( false ),
+	m_self( this, []( MetalContext* ) {} )
 {
 	// MetalUtils' pixel-format table needs the device to query D24S8 support
 	// (spec D7), so the device must exist before MetalUtils does.
@@ -79,6 +80,7 @@ MetalContext::MetalContext() :
 
 MetalContext::~MetalContext()
 {
+	m_self.reset();
 	m_pendingRelease.clear();
 
 	delete m_utils;
@@ -240,8 +242,9 @@ id<MTLTexture> MetalContext::CreateMetalTexture( MTLTextureType metalTextureType
 void MetalContext::GenerateDummyTexture()
 {
 	constexpr uint32_t textureDim = 8;
-	// Enough size for TextureCube
-	uint32_t texData[textureDim][textureDim * textureDim];
+	// Zeros, which is what a shader reads through Direct3D's null view, and what the engine's shaders
+	// expect of a texture that is not set. Enough for the 3D texture, the largest.
+	const uint32_t texData[textureDim][textureDim * textureDim] = {};
 
 	struct TextureProperties
 	{
@@ -261,19 +264,6 @@ void MetalContext::GenerateDummyTexture()
 		TextureProperties{ MTLTextureType3D, textureDim, textureDim, textureDim, 1 },
 		TextureProperties{ MTLTextureType2DArray, textureDim, textureDim, 1, 1 },
 	};
-
-	// Generate texture data
-	for( int z = 0; z < textureDim; z++ )
-	{
-		for( int y = 0; y < textureDim; y++ )
-		{
-			for( int x = 0; x < textureDim; x++ )
-			{
-				uint32_t colorSquare = ( ( y + x ) % 2 );
-				texData[z][( y * textureDim ) + x] = colorSquare ? 0xFFE542FA : 0xFFFFFFFF;
-			}
-		}
-	}
 
 	for( uint32_t i = 0; i < METAL_NUM_DUMMY_TEXTURES; ++i )
 	{
@@ -299,7 +289,11 @@ void MetalContext::GenerateDummyTexture()
 		uint32_t bytesPerRow = sizeof( uint32_t ) * textureDim;
 		uint32_t bytesPerImage = bytesPerRow * textureDim;
 
-		m_primaryWorkQueue.UploadTexture( m_dummyTexture[i], texData, 0, 0, bytesPerRow, bytesPerImage, 0, false );
+		const uint32_t sliceCount = dummyTextureProperties[i].type == MTLTextureTypeCube ? 6 : 1;
+		for( uint32_t slice = 0; slice < sliceCount; ++slice )
+		{
+			m_primaryWorkQueue.UploadTexture( m_dummyTexture[i], texData, slice, 0, bytesPerRow, bytesPerImage, 0, false );
+		}
 	}
 
 	MTLSamplerDescriptor* samplerDescriptor = [[MTLSamplerDescriptor alloc] init];
@@ -366,6 +360,13 @@ id<MTLTexture> MetalContext::CreateSRGBViewOfMetalTexture( id<MTLTexture> textur
 	case MTLPixelFormatBC7_RGBAUnorm:
 		// Metal is nice enough to make the SRGB version always one greater than the base format
 		return [texture newTextureViewWithPixelFormat:MTLPixelFormat( (uint32_t)texture.pixelFormat + 1 )];
+	// ... except for ASTC
+	case MTLPixelFormatASTC_4x4_LDR:
+		return [texture newTextureViewWithPixelFormat:MTLPixelFormatASTC_4x4_sRGB];
+	case MTLPixelFormatASTC_6x6_LDR:
+		return [texture newTextureViewWithPixelFormat:MTLPixelFormatASTC_6x6_sRGB];
+	case MTLPixelFormatASTC_8x8_LDR:
+		return [texture newTextureViewWithPixelFormat:MTLPixelFormatASTC_8x8_sRGB];
 	default:
 		return texture;
 	}
@@ -534,7 +535,7 @@ id<MTLRenderPipelineState> MetalContext::GetCachedRenderPipelineState( size_t re
 	auto pipelineStateIt = m_renderPipelineStateMap.find( renderPipelineDescriptorHash );
 	if( pipelineStateIt != m_renderPipelineStateMap.end() )
 	{
-		pipelineState = pipelineStateIt->second;
+		pipelineState = pipelineStateIt->second.pipeline;
 	}
 	else if( IsInParallelEncoding() )
 	{
@@ -542,7 +543,7 @@ id<MTLRenderPipelineState> MetalContext::GetCachedRenderPipelineState( size_t re
 		pipelineStateIt = m_newRenderPipelineStateMap.find( renderPipelineDescriptorHash );
 		if( pipelineStateIt != m_newRenderPipelineStateMap.end() )
 		{
-			pipelineState = pipelineStateIt->second;
+			pipelineState = pipelineStateIt->second.pipeline;
 		}
 		m_pipelineCacheMutex.unlock();
 	}
@@ -550,17 +551,18 @@ id<MTLRenderPipelineState> MetalContext::GetCachedRenderPipelineState( size_t re
 }
 
 void MetalContext::AddRenderPipelineStateToCache( size_t renderPipelineDescriptorHash,
+												  uint64_t programId,
 												  id<MTLRenderPipelineState> pipelineState )
 {
 	if( IsInParallelEncoding() )
 	{
 		m_pipelineCacheMutex.lock();
-		m_newRenderPipelineStateMap.emplace( renderPipelineDescriptorHash, pipelineState );
+		m_newRenderPipelineStateMap.emplace( renderPipelineDescriptorHash, CachedRenderPipeline{ pipelineState, programId } );
 		m_pipelineCacheMutex.unlock();
 	}
 	else
 	{
-		m_renderPipelineStateMap.emplace( renderPipelineDescriptorHash, pipelineState );
+		m_renderPipelineStateMap.emplace( renderPipelineDescriptorHash, CachedRenderPipeline{ pipelineState, programId } );
 	}
 }
 
@@ -571,15 +573,53 @@ id<MTLComputePipelineState> MetalContext::GetCachedComputePipelineState( size_t 
 	auto pipelineStateIt = m_computePipelineStateMap.find( computePipelineDescriptorHash );
 	if( pipelineStateIt != m_computePipelineStateMap.end() )
 	{
-		pipelineState = pipelineStateIt->second;
+		pipelineState = pipelineStateIt->second.pipeline;
 	}
 	return pipelineState;
 }
 
 void MetalContext::AddComputePipelineStateToCache( size_t computePipelineDescriptorHash,
+												   uint64_t programId,
 												   id<MTLComputePipelineState> pipelineState )
 {
-	m_computePipelineStateMap.emplace( computePipelineDescriptorHash, pipelineState );
+	m_computePipelineStateMap.emplace( computePipelineDescriptorHash, CachedComputePipeline{ pipelineState, programId } );
+}
+
+void MetalContext::ReleasePipelinesOf( uint64_t programId )
+{
+	if( programId == 0 )
+	{
+		// No program: the queue's own functions, which stay.
+		return;
+	}
+	auto releaseFrom = [&]( auto& pipelines ) {
+		for( auto it = begin( pipelines ); it != end( pipelines ); )
+		{
+			if( it->second.programId == programId )
+			{
+				ReleaseLater( it->second.pipeline );
+				it = pipelines.erase( it );
+			}
+			else
+			{
+				++it;
+			}
+		}
+	};
+	releaseFrom( m_renderPipelineStateMap );
+	releaseFrom( m_computePipelineStateMap );
+	std::lock_guard<std::mutex> lock( m_pipelineCacheMutex );
+	releaseFrom( m_newRenderPipelineStateMap );
+}
+
+size_t MetalContext::GetCachedPipelineCount() const
+{
+	return m_renderPipelineStateMap.size() + m_computePipelineStateMap.size();
+}
+
+std::weak_ptr<MetalContext> MetalContext::GetWeakReference() const
+{
+	return m_self;
 }
 
 uint32_t MetalContext::BeginParallelEncoding( uint32_t requestedEncodersCount )

@@ -3,6 +3,8 @@
 #include "StdAfx.h"
 #include "WithValidRenderContextFixture.h"
 
+#include <algorithm>
+
 #if TRINITY_PLATFORM_SUPPORTS_COMPUTE
 
 struct Compute : public WithValidRenderContext
@@ -66,16 +68,17 @@ TEST_F( Compute, CanReadCSResult )
 }
 
 
-TEST_F( Compute, DISABLED_CanAddInCS )
+TEST_F( Compute, CanAddInCS )
 {
+	ENSURE_GPU_OR_SKIP
 	uint8_t vsBytecode[] = {
 #include INCLUDE_SHADER_CODE( AddVectors.cs )
 	};
 
 	auto signature = Tr2ShaderSignatureAL()
-						 .Add( Tr2ShaderRegisterAL::UAV_BUFFER, 0 )
-						 .Add( Tr2ShaderRegisterAL::SRV_BUFFER, 0 )
-						 .Add( Tr2ShaderRegisterAL::SRV_BUFFER, 1 )
+						 .Add( Tr2ShaderRegisterAL::UAV_BUFFER, METAL_COMPUTE_UAV_REGISTER( 0 ) )
+						 .Add( Tr2ShaderRegisterAL::SRV_BUFFER, METAL_COMPUTE_SRV_REGISTER( 0 ) )
+						 .Add( Tr2ShaderRegisterAL::SRV_BUFFER, METAL_COMPUTE_SRV_REGISTER( 1 ) )
 						 .Add( Tr2ShaderThreadGroupSizeAL( 1, 1, 1 ) );
 
 	Tr2ShaderAL cs;
@@ -97,9 +100,9 @@ TEST_F( Compute, DISABLED_CanAddInCS )
 	ASSERT_HRESULT_SUCCEEDED( output.Create( PIXEL_FORMAT_R32G32B32A32_FLOAT, 1, Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, nullptr, *renderContext ) );
 
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, 0, arg1 ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, 1, arg2 ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( Tr2RenderContextEnum::COMPUTE_SHADER, 0, output ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, METAL_COMPUTE_SRV_REGISTER( 0 ), arg1 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, METAL_COMPUTE_SRV_REGISTER( 1 ), arg2 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( Tr2RenderContextEnum::COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), output ) );
 
 	ASSERT_HRESULT_SUCCEEDED( renderContext->RunComputeShader( 1, 1, 1 ) );
 
@@ -172,14 +175,15 @@ TEST_F( Compute, CanAddConstantInCS )
 }
 
 
-TEST_F( Compute, DISABLED_CanRead2DTextureInCS )
+TEST_F( Compute, CanRead2DTextureInCS )
 {
+	ENSURE_GPU_OR_SKIP
 	uint8_t vsBytecode[] = {
 #include INCLUDE_SHADER_CODE( SampleTexture.cs )
 	};
 
 	auto signature = Tr2ShaderSignatureAL()
-						 .Add( Tr2ShaderRegisterAL::UAV_BUFFER, 0 )
+						 .Add( Tr2ShaderRegisterAL::UAV_BUFFER, METAL_COMPUTE_UAV_REGISTER( 0 ) )
 						 .Add( Tr2ShaderRegisterAL::SRV_TEXTURE2D, 0 )
 						 .Add( Tr2ShaderRegisterAL::SAMPLER, 0 )
 						 .Add( Tr2ShaderThreadGroupSizeAL( 1, 1, 1 ) );
@@ -190,20 +194,21 @@ TEST_F( Compute, DISABLED_CanRead2DTextureInCS )
 	Tr2ShaderProgramAL sp;
 	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 1, *renderContext ) );
 
-	float data1[] = { 1.f, 2.f, 3.f, 4.f };
-	float data2[] = { 100.f };
+	// 1, 2, 3, 4 and 100 as half floats: a device need not filter 32-bit ones, and the S23 does not.
+	uint16_t data1[] = { 0x3c00, 0x4000, 0x4200, 0x4400 };
+	uint16_t data2[] = { 0x5640 };
 
 	Tr2SubresourceData texData[2];
 	texData[0].m_sysMem = data1;
-	texData[0].m_sysMemPitch = 2 * sizeof( float );
+	texData[0].m_sysMemPitch = 2 * sizeof( uint16_t );
 	texData[0].m_sysMemSlicePitch = sizeof( data1 );
 	texData[1].m_sysMem = data2;
-	texData[1].m_sysMemPitch = sizeof( float );
+	texData[1].m_sysMemPitch = sizeof( uint16_t );
 	texData[1].m_sysMemSlicePitch = sizeof( data2 );
 
 
 	Tr2TextureAL input;
-	ASSERT_HRESULT_SUCCEEDED( input.Create( Tr2BitmapDimensions( 2, 2, 2, PIXEL_FORMAT_R32_FLOAT ), Tr2GpuUsage::SHADER_RESOURCE, texData, *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( input.Create( Tr2BitmapDimensions( 2, 2, 2, PIXEL_FORMAT_R16_FLOAT ), Tr2GpuUsage::SHADER_RESOURCE, texData, *renderContext ) );
 
 	float border[4] = { 0 };
 	Tr2SamplerStateAL sampl;
@@ -222,7 +227,7 @@ TEST_F( Compute, DISABLED_CanRead2DTextureInCS )
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSrv( Tr2RenderContextEnum::COMPUTE_SHADER, 0, input ) );
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetSampler( Tr2RenderContextEnum::COMPUTE_SHADER, 0, sampl ) );
-	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( Tr2RenderContextEnum::COMPUTE_SHADER, 0, output ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( Tr2RenderContextEnum::COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), output ) );
 
 	ASSERT_HRESULT_SUCCEEDED( renderContext->RunComputeShader( 1, 1, 1 ) );
 
@@ -236,6 +241,230 @@ TEST_F( Compute, DISABLED_CanRead2DTextureInCS )
 	output.UnmapForReading( *renderContext );
 }
 
+// Each clear waits for the one before it, and the reader for the last. Nothing ordered them on
+// Vulkan; the validation layer says so when it checks synchronization.
+TEST_F( Compute, ClearsABufferAgain )
+{
+	ENSURE_GPU_OR_SKIP
+	const uint32_t count = 64;
+	Tr2BufferAL buffer;
+	ASSERT_HRESULT_SUCCEEDED( buffer.Create( PIXEL_FORMAT_R32_UINT, count, Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, nullptr, *renderContext ) );
+
+	auto expectAll = [&]( uint32_t expected ) {
+		const uint32_t* data = nullptr;
+		ASSERT_HRESULT_SUCCEEDED( buffer.MapForReading( data, *renderContext ) );
+		EXPECT_EQ( int( count ), int( std::count( data, data + count, expected ) ) ) << "expected " << expected << ", the first is " << data[0];
+		buffer.UnmapForReading( *renderContext );
+	};
+
+	const uint32_t first[4] = { 1, 1, 1, 1 };
+	const uint32_t second[4] = { 2, 2, 2, 2 };
+	ASSERT_HRESULT_SUCCEEDED( renderContext->ClearUav( buffer, first ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->ClearUav( buffer, second ) );
+	ASSERT_NO_FATAL_FAILURE( expectAll( 2 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->ClearUav( buffer, first ) );
+	ASSERT_NO_FATAL_FAILURE( expectAll( 1 ) );
+}
+
+
+namespace
+{
+const uint32_t CUBE_MIPS = 3;
+const uint32_t CUBE_SIZE = 8;
+}
+
+// Fills each mip level through a UAV of its own and reads every one back. The reflection probe does
+// this with a cube and seven levels; Vulkan bound level 0 for all of them. The format is the probe's
+// too: a shader that declares another one writes undefined values.
+static void FillEveryMipLevel( Tr2PrimaryRenderContextAL& renderContext, const Tr2ShaderBytecodeAL& bytecode, Tr2ShaderRegisterAL::RegisterType uavType, Tr2RenderContextEnum::TextureType textureType, Tr2TextureAL& texture )
+{
+	const uint32_t layers = textureType == TEX_TYPE_CUBE ? 6 : 1;
+
+	auto signature = Tr2ShaderSignatureAL()
+						 .Add( uavType, METAL_COMPUTE_UAV_REGISTER( 0 ) )
+						 .Add( Tr2ShaderRegisterAL::CONSTANT_BUFFER, 1 )
+						 .Add( Tr2ShaderThreadGroupSizeAL( 8, 8, 1 ) );
+	Tr2ShaderAL cs;
+	ASSERT_HRESULT_SUCCEEDED( cs.Create( COMPUTE_SHADER, bytecode, signature, "", renderContext ) );
+	Tr2ShaderAL shaders[] = { cs };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 1, renderContext ) );
+
+	ASSERT_HRESULT_SUCCEEDED( texture.Create( Tr2BitmapDimensions( textureType, PIXEL_FORMAT_R11G11B10_FLOAT, CUBE_SIZE, CUBE_SIZE, 1, CUBE_MIPS ), Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, renderContext ) );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetShaderProgram( sp ) );
+	Tr2ConstantBufferAL constants[CUBE_MIPS];
+	for( uint32_t mip = 0; mip < CUBE_MIPS; ++mip )
+	{
+		// 1, 2, 4 in red and twice that in green: exact in 11-bit floats.
+		const float value[4] = { float( 1 << mip ), float( 2 << mip ), 0.5f, 1.0f };
+		ASSERT_HRESULT_SUCCEEDED( constants[mip].Create( sizeof( value ), renderContext ) );
+		void* data = nullptr;
+		ASSERT_HRESULT_SUCCEEDED( constants[mip].Lock( &data, renderContext ) );
+		memcpy( data, value, sizeof( value ) );
+		ASSERT_HRESULT_SUCCEEDED( constants[mip].Unlock( renderContext ) );
+
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetConstants( constants[mip], COMPUTE_SHADER, 1 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.SetUav( COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), texture, mip ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext.RunComputeShader( 1, 1, layers ) );
+	}
+	ASSERT_HRESULT_SUCCEEDED( renderContext.ResetResourceBindings() );
+}
+
+// The levels that FillEveryMipLevel wrote, in every one of `layers` layers.
+static void ExpectEveryMipLevelFilled( Tr2PrimaryRenderContextAL& renderContext, Tr2TextureAL& texture, uint32_t layers )
+{
+	for( uint32_t layer = 0; layer < layers; ++layer )
+	{
+		for( uint32_t mip = 0; mip < CUBE_MIPS; ++mip )
+		{
+			// R11G11B10: five exponent bits (bias 15) over six, six and five mantissa bits.
+			const uint32_t expected = ( ( 15 + mip ) << 6 ) | ( ( 16 + mip ) << 17 ) | ( 14u << 27 );
+			const void* data = nullptr;
+			uint32_t pitch = 0;
+			ASSERT_HRESULT_SUCCEEDED( texture.MapForReading( Tr2TextureSubresource( layer, mip ), data, pitch, renderContext ) );
+			const uint32_t size = CUBE_SIZE >> mip;
+			uint32_t wrong = 0;
+			for( uint32_t y = 0; y < size; ++y )
+			{
+				auto row = reinterpret_cast<const uint32_t*>( static_cast<const uint8_t*>( data ) + y * pitch );
+				for( uint32_t x = 0; x < size; ++x )
+				{
+					wrong += row[x] != expected;
+				}
+			}
+			EXPECT_EQ( 0u, wrong ) << "mip " << mip << ", layer " << layer << ": expected 0x" << std::hex << expected
+								   << ", the first texel is 0x" << *static_cast<const uint32_t*>( data );
+			texture.UnmapForReading( renderContext );
+		}
+	}
+}
+
+TEST_F( Compute, WritesEachMipLevelOfATexture )
+{
+	ENSURE_GPU_OR_SKIP
+	uint8_t bytecode[] = {
+#include INCLUDE_SHADER_CODE( FillTexture.cs )
+	};
+	Tr2TextureAL texture;
+	ASSERT_NO_FATAL_FAILURE( FillEveryMipLevel( *renderContext, bytecode, Tr2ShaderRegisterAL::UAV_TEXTURE2D, TEX_TYPE_2D, texture ) );
+	ExpectEveryMipLevelFilled( *renderContext, texture, 1 );
+}
+
+TEST_F( Compute, WritesEachMipLevelOfACube )
+{
+	ENSURE_GPU_OR_SKIP
+	uint8_t bytecode[] = {
+#include INCLUDE_SHADER_CODE( FillTextureArray.cs )
+	};
+	Tr2TextureAL texture;
+	ASSERT_NO_FATAL_FAILURE( FillEveryMipLevel( *renderContext, bytecode, Tr2ShaderRegisterAL::UAV_TEXTURE2DARRAY, TEX_TYPE_CUBE, texture ) );
+	ExpectEveryMipLevelFilled( *renderContext, texture, 6 );
+}
+
+// A subresource range names faces and levels, and all of them are copied. Vulkan copied the first
+// level of the first face, whatever the range said.
+TEST_F( Compute, CopiesEveryLevelAndFaceOfARange )
+{
+	ENSURE_GPU_OR_SKIP
+	uint8_t bytecode[] = {
+#include INCLUDE_SHADER_CODE( FillTextureArray.cs )
+	};
+	Tr2TextureAL source;
+	ASSERT_NO_FATAL_FAILURE( FillEveryMipLevel( *renderContext, bytecode, Tr2ShaderRegisterAL::UAV_TEXTURE2DARRAY, TEX_TYPE_CUBE, source ) );
+
+	const Tr2BitmapDimensions cube( TEX_TYPE_CUBE, PIXEL_FORMAT_R11G11B10_FLOAT, CUBE_SIZE, CUBE_SIZE, 1, CUBE_MIPS );
+	Tr2TextureAL whole;
+	ASSERT_HRESULT_SUCCEEDED( whole.Create( cube, Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::COPY_DESTINATION, Tr2CpuUsage::READ, *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( whole.CopySubresourceRegion( Tr2TextureSubresource(), source, Tr2TextureSubresource(), *renderContext ) );
+	ExpectEveryMipLevelFilled( *renderContext, whole, 6 );
+
+	// The same in two halves, each a range of three faces.
+	Tr2TextureAL halves;
+	ASSERT_HRESULT_SUCCEEDED( halves.Create( cube, Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::COPY_DESTINATION, Tr2CpuUsage::READ, *renderContext ) );
+	for( uint32_t first = 0; first < 6; first += 3 )
+	{
+		Tr2TextureSubresource range;
+		range.m_startFace = first;
+		range.m_endFace = first + 3;
+		ASSERT_HRESULT_SUCCEEDED( halves.CopySubresourceRegion( range, source, range, *renderContext ) );
+	}
+	ExpectEveryMipLevelFilled( *renderContext, halves, 6 );
+}
+
+// The destination can have fewer levels than the range that is copied. Metal went on to levels the
+// destination does not have.
+TEST_F( Compute, CopiesOnlyTheLevelsTheDestinationHas )
+{
+	ENSURE_GPU_OR_SKIP
+	uint8_t bytecode[] = {
+#include INCLUDE_SHADER_CODE( FillTexture.cs )
+	};
+	Tr2TextureAL source;
+	ASSERT_NO_FATAL_FAILURE( FillEveryMipLevel( *renderContext, bytecode, Tr2ShaderRegisterAL::UAV_TEXTURE2D, TEX_TYPE_2D, source ) );
+
+	Tr2TextureAL oneLevel;
+	ASSERT_HRESULT_SUCCEEDED( oneLevel.Create( Tr2BitmapDimensions( TEX_TYPE_2D, PIXEL_FORMAT_R11G11B10_FLOAT, CUBE_SIZE / 2, CUBE_SIZE / 2, 1, 1 ), Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::COPY_DESTINATION, Tr2CpuUsage::READ, *renderContext ) );
+	Tr2TextureSubresource fromTheSecond;
+	fromTheSecond.m_startMipLevel = 1;
+	ASSERT_HRESULT_SUCCEEDED( oneLevel.CopySubresourceRegion( Tr2TextureSubresource(), source, fromTheSecond, *renderContext ) );
+
+	const void* data = nullptr;
+	uint32_t pitch = 0;
+	ASSERT_HRESULT_SUCCEEDED( oneLevel.MapForReading( Tr2TextureSubresource( 0, 0 ), data, pitch, *renderContext ) );
+	EXPECT_EQ( ( 16u << 6 ) | ( 17u << 17 ) | ( 14u << 27 ), *static_cast<const uint32_t*>( data ) );
+	oneLevel.UnmapForReading( *renderContext );
+}
+
+// The reflection probe fills level 0 of a cube and generates the rest. Vulkan did so for the first
+// face only, and the light of the other five directions was missing from every hull.
+TEST_F( Compute, GeneratesTheMipsOfEveryCubeFace )
+{
+	ENSURE_GPU_OR_SKIP
+	uint8_t bytecode[] = {
+#include INCLUDE_SHADER_CODE( FillTextureArray.cs )
+	};
+	auto signature = Tr2ShaderSignatureAL()
+						 .Add( Tr2ShaderRegisterAL::UAV_TEXTURE2DARRAY, METAL_COMPUTE_UAV_REGISTER( 0 ) )
+						 .Add( Tr2ShaderRegisterAL::CONSTANT_BUFFER, 1 )
+						 .Add( Tr2ShaderThreadGroupSizeAL( 8, 8, 1 ) );
+	Tr2ShaderAL cs;
+	ASSERT_HRESULT_SUCCEEDED( cs.Create( COMPUTE_SHADER, bytecode, signature, "", *renderContext ) );
+	Tr2ShaderAL shaders[] = { cs };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 1, *renderContext ) );
+
+	Tr2TextureAL texture;
+	ASSERT_HRESULT_SUCCEEDED( texture.Create( Tr2BitmapDimensions( TEX_TYPE_CUBE, PIXEL_FORMAT_R11G11B10_FLOAT, CUBE_SIZE, CUBE_SIZE, 1, CUBE_MIPS ), Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::RENDER_TARGET | Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, *renderContext ) );
+
+	const float value[4] = { 1.0f, 2.0f, 0.5f, 1.0f };
+	Tr2ConstantBufferAL constants;
+	ASSERT_HRESULT_SUCCEEDED( constants.Create( sizeof( value ), *renderContext ) );
+	void* data = nullptr;
+	ASSERT_HRESULT_SUCCEEDED( constants.Lock( &data, *renderContext ) );
+	memcpy( data, value, sizeof( value ) );
+	ASSERT_HRESULT_SUCCEEDED( constants.Unlock( *renderContext ) );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetConstants( constants, COMPUTE_SHADER, 1 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), texture ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->RunComputeShader( 1, 1, 6 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->ResetResourceBindings() );
+	ASSERT_HRESULT_SUCCEEDED( texture.GenerateMipMaps( *renderContext ) );
+
+	const uint32_t expected = ( 15u << 6 ) | ( 16u << 17 ) | ( 14u << 27 );
+	for( uint32_t face = 0; face < 6; ++face )
+	{
+		for( uint32_t mip = 0; mip < CUBE_MIPS; ++mip )
+		{
+			const void* texel = nullptr;
+			uint32_t pitch = 0;
+			ASSERT_HRESULT_SUCCEEDED( texture.MapForReading( Tr2TextureSubresource( face, mip ), texel, pitch, *renderContext ) );
+			EXPECT_EQ( expected, *static_cast<const uint32_t*>( texel ) ) << "face " << face << ", mip " << mip;
+			texture.UnmapForReading( *renderContext );
+		}
+	}
+}
 
 TEST_F( Compute, CanDispatchCSGroups )
 {
@@ -270,6 +499,61 @@ TEST_F( Compute, CanDispatchCSGroups )
 	EXPECT_EQ( 1900, data[0] );
 
 	output.UnmapForReading( *renderContext );
+}
+
+// The group counts of an indirect dispatch come from a buffer, at an offset, and that buffer may
+// have been written by the dispatch before. The GPU particles sort themselves this way. The Vulkan
+// AL answered E_NOTIMPL, which nothing reports in a release build, and drew them unsorted.
+//
+// The shader leaves 1900 in its output's first element, whatever the number of groups, unless there
+// are none.
+TEST_F( Compute, CanDispatchIndirect )
+{
+	ENSURE_GPU_OR_SKIP
+	uint8_t bytecode[] = {
+#include INCLUDE_SHADER_CODE( GroupShared.cs )
+	};
+	auto signature = Tr2ShaderSignatureAL()
+						 .Add( Tr2ShaderRegisterAL::UAV_BUFFER, METAL_COMPUTE_UAV_REGISTER( 0 ) )
+						 .Add( Tr2ShaderThreadGroupSizeAL( 10, 10, 2 ) );
+	Tr2ShaderAL cs;
+	ASSERT_HRESULT_SUCCEEDED( cs.Create( COMPUTE_SHADER, bytecode, signature, "", *renderContext ) );
+	Tr2ShaderAL shaders[] = { cs };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 1, *renderContext ) );
+
+	const uint32_t untouched = 7;
+	auto dispatch = [&]( Tr2BufferAL& arguments, uint32_t offset, uint32_t& result ) {
+		Tr2BufferAL output;
+		ASSERT_HRESULT_SUCCEEDED( output.Create( PIXEL_FORMAT_R32_UINT, 1, Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, &untouched, *renderContext ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), output ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->RunComputeShaderIndirect( arguments, offset ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->ResetResourceBindings() );
+		const uint32_t* data = nullptr;
+		ASSERT_HRESULT_SUCCEEDED( output.MapForReading( data, *renderContext ) );
+		result = data[0];
+		output.UnmapForReading( *renderContext );
+	};
+
+	const uint32_t fixedCounts[] = { 0, 1, 1, 1, 1, 1 };
+	Tr2BufferAL fixedArguments;
+	ASSERT_HRESULT_SUCCEEDED( fixedArguments.Create( PIXEL_FORMAT_R32_UINT, 6, Tr2GpuUsage::DRAW_INDIRECT_ARGS, Tr2CpuUsage::NONE, fixedCounts, *renderContext ) );
+	uint32_t result = 0;
+	ASSERT_NO_FATAL_FAILURE( dispatch( fixedArguments, 0, result ) );
+	EXPECT_EQ( untouched, result ) << "no groups were asked for";
+	ASSERT_NO_FATAL_FAILURE( dispatch( fixedArguments, 3 * sizeof( uint32_t ), result ) );
+	EXPECT_EQ( 1900u, result ) << "one group was asked for, at an offset";
+
+	const uint32_t noGroups[] = { 0, 1, 1 };
+	Tr2BufferAL writtenArguments;
+	ASSERT_HRESULT_SUCCEEDED( writtenArguments.Create( PIXEL_FORMAT_R32_UINT, 3, Tr2GpuUsage::DRAW_INDIRECT_ARGS | Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::NONE, noGroups, *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( COMPUTE_SHADER, METAL_COMPUTE_UAV_REGISTER( 0 ), writtenArguments ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->RunComputeShader( 1, 1, 1 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->ResetResourceBindings() );
+	ASSERT_NO_FATAL_FAILURE( dispatch( writtenArguments, 0, result ) );
+	EXPECT_EQ( 1900u, result ) << "the dispatch before wrote the group count";
 }
 
 // Two compute programs, dispatched in turn several times in one frame, each into its own output,

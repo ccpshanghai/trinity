@@ -16,6 +16,7 @@
 extern bool g_requestDeviceDebugLayer;
 extern bool g_requestDebugMarkers;
 extern bool g_requestDred;
+extern bool g_requestGpuBasedValidation;
 extern bool g_dredBreadcrumbsEnabled;
 bool g_gatherPipelineStatistics = false;
 extern ICrashReporter* TrinityALCrashes;
@@ -63,7 +64,7 @@ bool EnableDebugLayer()
 		debugInterface->EnableDebugLayer();
 		if( SUCCEEDED( debugInterface->QueryInterface( IID_PPV_ARGS( &debugInterface1 ) ) ) )
 		{
-			debugInterface1->SetEnableGPUBasedValidation( true );
+			debugInterface1->SetEnableGPUBasedValidation( g_requestGpuBasedValidation );
 		}
 		return true;
 	}
@@ -712,7 +713,13 @@ void Tr2PrimaryRenderContextAL::Destroy()
 	m_drawIndexedInstancedIndirect = nullptr;
 	m_dispatchIndirect = nullptr;
 
-	m_pipelineStates.clear();
+	{
+		// A PSO description can hold the last reference to its shader program or vertex layout,
+		// whose destructor calls back into OnShaderProgramDestroyedDx12/OnVertexLayoutDestroyedDx12.
+		// Those walk m_pipelineStates, so it has to be empty already, not half way through clear().
+		PipelineStateMap pipelineStates;
+		pipelineStates.swap( m_pipelineStates );
+	}
 	m_defaultBackBuffer.m_texture->Destroy();
 
 	m_presentFence = nullptr;
@@ -1158,32 +1165,32 @@ uint64_t Tr2PrimaryRenderContextAL::GetRenderedFrameNumber() const
 
 void Tr2PrimaryRenderContextAL::OnShaderProgramDestroyedDx12( TrinityALImpl::Tr2ShaderProgramAL* sp )
 {
+	// Unlink the matching entries first and let them go at the end: destroying one can drop the
+	// last reference to its other half and re-enter this map, see Destroy().
+	std::vector<PipelineStateMap::node_type> removed;
 	for( auto it = begin( m_pipelineStates ); it != end( m_pipelineStates ); )
 	{
-		if( it->first.m_shaderProgram.m_program.get() == sp )
+		auto current = it++;
+		if( current->first.m_shaderProgram.m_program.get() == sp )
 		{
-			RELEASE_LATER( this, it->second );
-			it = m_pipelineStates.erase( it );
-		}
-		else
-		{
-			++it;
+			RELEASE_LATER( this, current->second );
+			removed.push_back( m_pipelineStates.extract( current ) );
 		}
 	}
 }
 
 void Tr2PrimaryRenderContextAL::OnVertexLayoutDestroyedDx12( TrinityALImpl::Tr2VertexLayoutAL* vl )
 {
+	// Unlink the matching entries first and let them go at the end: destroying one can drop the
+	// last reference to its other half and re-enter this map, see Destroy().
+	std::vector<PipelineStateMap::node_type> removed;
 	for( auto it = begin( m_pipelineStates ); it != end( m_pipelineStates ); )
 	{
-		if( it->first.m_vertexLayout.m_layout.get() == vl )
+		auto current = it++;
+		if( current->first.m_vertexLayout.m_layout.get() == vl )
 		{
-			RELEASE_LATER( this, it->second );
-			it = m_pipelineStates.erase( it );
-		}
-		else
-		{
-			++it;
+			RELEASE_LATER( this, current->second );
+			removed.push_back( m_pipelineStates.extract( current ) );
 		}
 	}
 }

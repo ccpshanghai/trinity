@@ -6,6 +6,7 @@
 
 #include "Tr2VertexLayoutALVulkan.h"
 #include "Tr2PrimaryRenderContextVulkan.h"
+#include "UtilitiesVulkan.h"
 
 namespace
 {
@@ -96,6 +97,11 @@ namespace TrinityALImpl
 
 	}
 
+	Tr2VertexLayoutAL::~Tr2VertexLayoutAL()
+	{
+		Destroy();
+	}
+
 	ALResult Tr2VertexLayoutAL::Create( const Tr2VertexDefinition& definition, Tr2PrimaryRenderContextAL& renderContext )
 	{
 		Destroy();
@@ -120,6 +126,8 @@ namespace TrinityALImpl
 			m_streamCount = std::max( m_streamCount, it->m_stream + 1 );
 		}
 		m_definition = definition;
+		m_owner = &renderContext;
+		m_pipelineId = NextPipelineIdVulkan();
 		m_isValid = true;
 		return S_OK;
 	}
@@ -131,6 +139,12 @@ namespace TrinityALImpl
 
 	void Tr2VertexLayoutAL::Destroy()
 	{
+		if( m_owner )
+		{
+			m_owner->DestroyPipelinesOfVulkan( m_pipelineId );
+			m_owner = nullptr;
+			m_pipelineId = 0;
+		}
 		m_streamCount = 0;
 		for( auto& rate : m_streamRates )
 		{
