@@ -35,10 +35,14 @@ struct GlobalInput
 };
 
 
+// The ShaderCompiler emits these three as SRV registers 0-2, which it writes as plain buffer(0-2)
+// (OutputHLSL.cpp), and MetalWorkQueue::DispatchRays binds them at METAL_SRV_BUFFER_OFFSET + 0-2,
+// i.e. buffer(0-2). This file's SRV(i) is buffer(4 + i), which left __rtGlobals unbound (API
+// Validation: "missing Buffer binding at index 5 for __rtGlobals[0]") and every dispatch dropped.
 kernel void RayGen(
-    device __RtLocalMaterial* __rtMaterials [[SRV(0)]],
-    constant GlobalInput& __rtGlobals [[SRV(1)]],
-    constant ShaderTableT<float4, GlobalInput>& __rtShaderTable[[SRV(2)]],
+    device __RtLocalMaterial* __rtMaterials [[buffer(0)]],
+    constant GlobalInput& __rtGlobals [[buffer(1)]],
+    constant ShaderTableT<float4, GlobalInput>& __rtShaderTable[[buffer(2)]],
     uint2 tid [[thread_position_in_grid]] )
 {
     auto uniforms = __rtGlobals.uniforms[0];
@@ -76,6 +80,8 @@ kernel void RayGen(
             ray,
             colorPayload );
 
-        RTOutput.write(colorPayload, tid);
+        // Same output as Shaders.DX12/RayGen.rsh, which the hit and miss colours of the tests
+        // (CanUpdateShaderTable, CanRebuildShaderTableWithinFrame) are written against.
+        RTOutput.write(float4(colorPayload.rgb + float3(0, uniforms.ViewMat[0].x, 0), 1.f), tid);
     }
 }

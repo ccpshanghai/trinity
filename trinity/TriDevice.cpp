@@ -2,16 +2,21 @@
 
 #include "StdAfx.h"
 
+#include <cstdlib>
+#include <cstring>
+
 #include "TriDevice.h"
 #include "Tr2Renderer.h"
 #include "Resources/TriGeometryRes.h"
+#include "Resources/TriTextureRes.h"
 
 #include "TriPythonContext.h"
 #include "RenderJob/Tr2RenderJobs.h"
 #include "Curves/TriCurveSet.h"
-#include "Include/TriMath.h"
+#include "include/TriMath.h"
 #include "Tr2SyncToGpu.h"
 #include "TriSettingsRegistrar.h"
+#include <Tr2FramePacingAL.h>
 #include "Tr2GpuResourcePool.h"
 #include <IBlueCallbackMan.h>
 #include "ContinueOnMainThread.h"
@@ -21,8 +26,10 @@
 #endif
 
 
+
 #if TBB_ENABLED
 #include <oneapi/tbb.h>
+
 
 size_t g_currentThreadCount = tbb::info::default_concurrency();
 tbb::global_control* g_threadCountControl = new tbb::global_control( tbb::global_control::max_allowed_parallelism, g_currentThreadCount );
@@ -92,6 +99,35 @@ HRESULT CreateDeviceInt(
 
 	Tr2Renderer::InitializeSystemShaderOptions();
 
+	// The one place the device's ASTC answer becomes a resource-loading policy (spec O3, D7).
+	// Here rather than in TriTextureRes because this is where a render context first exists and
+	// where the main thread still owns it -- the loader threads that read the flag cannot ask.
+	const bool astc = SUCCEEDED( hr ) && renderContext.GetCaps().SupportsAstcTextures();
+#if TRINITY_TEXTURES_KTX2_ONLY
+	// The mobile packages carry no .dds: every texture is an ASTC or uncompressed .ktx2. A device
+	// that cannot sample ASTC could draw almost none of them, so it gets no device rather than a
+	// scene with its textures missing. The caller destroys the render context.
+	if( SUCCEEDED( hr ) && !astc )
+	{
+		CCP_LOGERR( "This GPU cannot sample ASTC textures. The mobile packages carry textures as ASTC "
+					"KTX2 only, so no device is created on it (unsupported device)." );
+		return E_FAIL;
+	}
+	CCP_LOG( "Texture loading: .ktx2 only (mobile build; device samples ASTC: %s)", astc ? "yes" : "no" );
+#elif defined( __APPLE__ ) && TARGET_OS_OSX
+	// Native macOS takes its textures as .dds (BC), like Windows, although Apple-silicon GPUs
+	// can sample ASTC: the Mac build is the desktop reference the phones are compared against,
+	// and its package carries no .ktx2 (prototype-macos-build). So the substitution stays off
+	// whatever the device answers, and the line below says so for the run's log.
+	TriTextureRes::SetSubstituteKtx2ForDds( false );
+	CCP_LOG( "Texture loading: .ktx2 for .dds substitution off on macOS (device samples ASTC: %s)",
+		astc ? "yes" : "no" );
+#else
+	TriTextureRes::SetSubstituteKtx2ForDds( astc );
+	CCP_LOG( "Texture loading: .ktx2 for .dds substitution %s (device samples ASTC: %s)",
+		TriTextureRes::GetSubstituteKtx2ForDds() ? "on" : "off", astc ? "yes" : "no" );
+#endif
+
 	return hr;
 }
 
@@ -129,6 +165,29 @@ CCP_STATS_DECLARE( smoothedGeneratedFrames, "Trinity/smoothedGeneratedFrames", f
 
 bool g_newUpscalersEnabled = true;
 TRI_REGISTER_SETTING( "newUpscalersEnabled", g_newUpscalersEnabled );
+
+// Frame pacing (prototype-frame-pacing; Tr2FramePacingAL.h says who reads them). The macro pastes
+// the variable name into an identifier, so the names are brought in bare.
+using Tr2FramePacingAL::g_androidJavaVM;
+using Tr2FramePacingAL::g_androidActivity;
+using Tr2FramePacingAL::g_swappy;
+using Tr2FramePacingAL::g_intervalNs;
+using Tr2FramePacingAL::g_logPresented;
+using Tr2FramePacingAL::g_gpuFrameMs;
+using Tr2FramePacingAL::g_gpuFrameSerial;
+using Tr2FramePacingAL::g_upscaleGpuMs;
+using Tr2FramePacingAL::g_upscaleGpuSerial;
+using Tr2UpscalingAL::g_renderScale;
+TRI_REGISTER_SETTING( "renderScale", g_renderScale );
+TRI_REGISTER_SETTING( "androidJavaVM", g_androidJavaVM );
+TRI_REGISTER_SETTING( "androidActivity", g_androidActivity );
+TRI_REGISTER_SETTING( "framePacingSwappy", g_swappy );
+TRI_REGISTER_SETTING( "framePacingIntervalNs", g_intervalNs );
+TRI_REGISTER_SETTING( "framePacingLogPresented", g_logPresented );
+TRI_REGISTER_SETTING( "framePacingGpuFrameMs", g_gpuFrameMs );
+TRI_REGISTER_SETTING( "framePacingGpuFrameSerial", g_gpuFrameSerial );
+TRI_REGISTER_SETTING( "framePacingUpscaleGpuMs", g_upscaleGpuMs );
+TRI_REGISTER_SETTING( "framePacingUpscaleGpuSerial", g_upscaleGpuSerial );
 
 extern uint32_t g_streamlineAppID;
 TRI_REGISTER_SETTING( "streamlineAppID", g_streamlineAppID );
@@ -272,7 +331,16 @@ bool TriDevice::CreateSimpleDevice(
 	uint32_t adapterToUse = adapter;
 
 	CreateUpscalingTechnique( adapter );
+#if TRINITY_TEXTURES_KTX2_ONLY
+	if( FAILED( CreateDeviceInt( adapterToUse, hwnd, pp ) ) )
+	{
+		// A device CreateDeviceInt refused after creating it (a GPU without ASTC) must not stay
+		// behind; for a device that was never created this does nothing.
+		DestroyRenderContext();
+	}
+#else
 	CreateDeviceInt( adapterToUse, hwnd, pp );
+#endif
 
 	if( !DeviceExists() )
 	{
@@ -375,6 +443,9 @@ bool TriDevice::ChangeDevice(
 
 	if( FAILED( CreateDeviceInt( adapter, hWnd, *pp ) ) )
 	{
+#if TRINITY_TEXTURES_KTX2_ONLY
+		DestroyRenderContext();   // a device refused for having no ASTC (CreateDeviceInt)
+#endif
 		return false;
 	}
 
@@ -696,7 +767,7 @@ static const float ANIMATION_TIME_MAX = 3600.0f; // One hour
 
 void TriDevice::OnTick( Be::Time realTime, Be::Time simTime, void* cookie )
 {
-	CCP_STATS_SCOPED_TIME( deviceOnTick );
+	TRINITY_STATS_SCOPED_TIME( deviceOnTick );
 
 	// Start with statistics on frame time
 	static BeTimer s_frameTimer;
@@ -955,8 +1026,12 @@ PyObject* TriDevice::PythonCreateDeviceHelper( PyObject* args, DeviceScreenType 
 #if __APPLE__
 	void* hwndAsPtr = (void*)hwnd;
 	bool OK = CreateSimpleDevice( ( __bridge Tr2WindowHandle )( hwndAsPtr ), width, height, screenType, Tr2RenderContextEnum::PresentInterval( presentInterval ), adapter );
-#else
+#elif defined( _WIN32 )
 	bool OK = CreateSimpleDevice( reinterpret_cast<Tr2WindowHandle>( hwnd ), width, height, screenType, Tr2RenderContextEnum::PresentInterval( presentInterval ), adapter );
+#else
+	// Tr2WindowHandle is uintptr_t off Windows and Apple (trinityal/StdAfx.h), so this is
+	// an integer-to-integer conversion: reinterpret_cast is not allowed between those.
+	bool OK = CreateSimpleDevice( static_cast<Tr2WindowHandle>( hwnd ), width, height, screenType, Tr2RenderContextEnum::PresentInterval( presentInterval ), adapter );
 #endif
 
 	if( !OK )
@@ -1034,6 +1109,64 @@ bool TriDevice::SetPresentParameters( unsigned adapter, const Tr2PresentParamete
 	}
 	return true;
 }
+
+bool TriDevice::SetOutputWindow( Tr2WindowHandle window )
+{
+	// The record is updated only on success: a failed rebuild leaves the device describing
+	// the surface it still has, so a later same-handle SetPresentParameters (a resize) does
+	// not silently retarget it. mHwnd is what SetPresentParameters' software early-return and
+	// the device-creation path read, so it follows the present parameters, as SetupDevice does.
+	Tr2PresentParametersAL pp = mPresentParam;
+	pp.outputWindow = window;
+	if( !SetPresentParameters( mAdapter, pp ) )
+	{
+		return false;
+	}
+	mPresentParam.outputWindow = window;
+	mHwnd = window;
+	return true;
+}
+
+#if BLUE_WITH_PYTHON
+PyObject* TriDevice::PySetOutputWindow( PyObject* args )
+{
+	// The same three-way cast PythonCreateDeviceHelper uses for hwnd, for the same reason:
+	// Tr2WindowHandle is HWND on Windows, an ObjC id on Apple, and uintptr_t everywhere else,
+	// and only one of the three casts is legal for each.
+	unsigned PY_LONG_LONG handle = 0;
+	if( !PyArg_ParseTuple( args, "K:SetOutputWindow", &handle ) )
+	{
+		return nullptr;
+	}
+#if __APPLE__
+	void* handleAsPtr = (void*)handle;
+	const bool ok = SetOutputWindow( ( __bridge Tr2WindowHandle )( handleAsPtr ) );
+#elif defined( _WIN32 )
+	const bool ok = SetOutputWindow( reinterpret_cast<Tr2WindowHandle>( handle ) );
+#else
+	const bool ok = SetOutputWindow( static_cast<Tr2WindowHandle>( handle ) );
+#endif
+	return PyBool_FromLong( ok );
+}
+
+PyObject* TriDevice::PyWaitForGpu( PyObject* args )
+{
+	if( !PyArg_ParseTuple( args, ":WaitForGpu" ) )
+	{
+		return nullptr;
+	}
+	double waitedMs = 0.0;
+	const char* status = "none";
+	if( DeviceExists() )
+	{
+		USE_MAIN_THREAD_RENDER_CONTEXT();
+		// The GIL stays held: the wait is a frame or two at most, and the render context is the
+		// main thread's.
+		renderContext.WaitForSubmittedWork( waitedMs, status );
+	}
+	return Py_BuildValue( "(ds)", waitedMs, status );
+}
+#endif
 
 void TriDevice::PrepareDeviceResources()
 {
@@ -1250,7 +1383,7 @@ void TriDevice::Throttle() const
 
 	if( sleepTime > 0 )
 	{
-		CCP_STATS_SCOPED_TIME( throttleTime );
+		TRINITY_STATS_SCOPED_TIME( throttleTime );
 		CcpThreadSleep( sleepTime );
 	}
 
@@ -1353,7 +1486,7 @@ void TriDevice::SetUpscaling( Tr2UpscalingAL::Technique technique, Tr2UpscalingA
 
 uint32_t TriDevice::CreateUpscalingContext( uint32_t displayWidth, uint32_t displayHeight, Tr2RenderContextEnum::PixelFormat sourceFormat, Tr2RenderContextEnum::DepthStencilFormat depthFormat, bool allowFramegen, Be::Optional<uint32_t> existingContext )
 {
-	CCP_STATS_ZONE( __FUNCTION__ );
+	TRINITY_STATS_ZONE( __FUNCTION__ );
 
 	USE_MAIN_THREAD_RENDER_CONTEXT();
 
@@ -1374,7 +1507,7 @@ uint32_t TriDevice::CreateUpscalingContext( uint32_t displayWidth, uint32_t disp
 
 void TriDevice::DeleteUpscalingContext( uint32_t contextID )
 {
-	CCP_STATS_ZONE( __FUNCTION__ );
+	TRINITY_STATS_ZONE( __FUNCTION__ );
 	USE_MAIN_THREAD_RENDER_CONTEXT();
 	renderContext.DeleteUpscalingContext( contextID );
 }

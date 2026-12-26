@@ -1,6 +1,11 @@
 // Copyright © 2023 CCP ehf.
 
 #include "StdAfx.h"
+#include <algorithm>
+#include <cstdlib>
+#include <map>
+#include <set>
+#include <string>
 #include "Tr2Renderer.h"
 #include "Shader/Tr2Effect.h"
 #include "Shader/Tr2Shader.h"
@@ -100,6 +105,7 @@ TriLineSet* s_debugLineSet = NULL;
 // shared vertex/index buffers
 Tr2BufferAL s_quadVertexBuffer;
 Tr2SuballocatedBuffer::Allocation s_quadListIndexBuffer;
+Tr2SuballocatedBuffer::Allocation s_reversedQuadListIndexBuffer;
 uint32_t s_quadListSize = 0;
 
 Tr2TextureAL s_fallbackTextures[2][3];
@@ -291,21 +297,23 @@ void AdjustTextureCoordsToViewport( Tr2RenderContext& renderContext, Vector2& to
 
 
 template <typename T>
-bool CreateIndexBuffer( T count, Tr2SuballocatedBuffer::Allocation& buffer )
+bool CreateIndexBuffer( T count, Tr2SuballocatedBuffer::Allocation& buffer, bool reversedWinding = false )
 {
 	USE_MAIN_THREAD_RENDER_CONTEXT();
 	// Re-create the index buffer with the correct type
+
+	const T forwardPattern[6] = { 0, 2, 1, 0, 3, 2 };
+	const T reversedPattern[6] = { 0, 1, 2, 0, 2, 3 };
+	const T* pattern = reversedWinding ? reversedPattern : forwardPattern;
 
 	std::vector<T> indices( count * 6 );
 	T* pInds = indices.data();
 	for( T i = 0; i < count; ++i )
 	{
-		pInds[0] = 0 + 4 * i;
-		pInds[1] = 2 + 4 * i;
-		pInds[2] = 1 + 4 * i;
-		pInds[3] = 0 + 4 * i;
-		pInds[4] = 3 + 4 * i;
-		pInds[5] = 2 + 4 * i;
+		for( int k = 0; k < 6; ++k )
+		{
+			pInds[k] = pattern[k] + 4 * i;
+		}
 		pInds += 6;
 	}
 	if( buffer.IsValid() )
@@ -833,6 +841,142 @@ bool Tr2Renderer::DrawTexture( Tr2RenderContext& renderContext, Tr2Material* eff
 	return false;
 }
 
+
+// --------------------------------------------------------------------------------------
+// Skipped compute dispatches are logged the way Tr2Blitter logs skipped draws: once when a
+// material starts being skipped, and once when it dispatches again, with the number of calls
+// in between. "Skipped while its effect was still loading, for the first few frames" and
+// "skipped for the whole run" are the benign and the fatal reading of the same first line, and
+// only the second line tells them apart. All three RunComputeShader functions report this way;
+// the technique-name overload and the indirect variant used to skip without a word.
+// --------------------------------------------------------------------------------------
+namespace
+{
+std::map<const Tr2Material*, uint32_t> s_computeSkipping;
+
+void NoteComputeSkipped( const Tr2Material* effect, const char* what )
+{
+	auto inserted = s_computeSkipping.emplace( effect, 0u );
+	if( inserted.second )
+	{
+		const Tr2Effect* asEffect = dynamic_cast<const Tr2Effect*>( effect );
+		CCP_LOGERR( "Tr2Renderer::RunComputeShader: %s: %s (%s)", what,
+					asEffect && asEffect->GetEffectPathName() ? asEffect->GetEffectPathName() : "(not a Tr2Effect)",
+					asEffect ? asEffect->DescribeShaderResolution() : "-" );
+	}
+	++inserted.first->second;
+}
+
+void NoteComputeResumed( const Tr2Material* effect )
+{
+	auto found = s_computeSkipping.find( effect );
+	if( found == s_computeSkipping.end() )
+	{
+		return;
+	}
+	const Tr2Effect* asEffect = dynamic_cast<const Tr2Effect*>( effect );
+	CCP_LOG( "Tr2Renderer::RunComputeShader: dispatch resumed after %u skipped: %s", found->second,
+			 asEffect && asEffect->GetEffectPathName() ? asEffect->GetEffectPathName() : "(not a Tr2Effect)" );
+	s_computeSkipping.erase( found );
+}
+}
+
+// --------------------------------------------------------------------------------------
+// TRINITY_DISPATCH_STATS=<frames>: how many compute dispatches each effect and technique
+// actually issued, summed per frame and reported every <frames> frames (one log line per
+// effect and technique, then a line with the window's frame count). Off unless asked for, read
+// once. It exists to show that a compute pass runs, not only that its effect loaded: the two
+// RunComputeShader logs below fire once per material when nothing is dispatched, and the
+// technique-name overload and the indirect variant say nothing either way. Every compute
+// dispatch in trinity goes through the three functions below, so counting here sees all of
+// them. A count is taken when the render context accepted the dispatch.
+// --------------------------------------------------------------------------------------
+namespace
+{
+uint32_t DispatchStatsWindow()
+{
+	static const uint32_t frames = [] {
+		const char* value = getenv( "TRINITY_DISPATCH_STATS" );
+		const long parsed = value ? strtol( value, nullptr, 10 ) : 0;
+		return parsed > 0 ? uint32_t( parsed ) : uint32_t( 0 );
+	}();
+	return frames;
+}
+
+struct DispatchTally
+{
+	uint64_t total = 0;
+	uint64_t minPerFrame = UINT64_MAX;
+	uint64_t maxPerFrame = 0;
+	uint32_t framesSeen = 0;
+};
+
+std::map<std::string, uint64_t> s_dispatchesThisFrame;
+std::map<std::string, DispatchTally> s_dispatchWindow;
+uint32_t s_dispatchWindowFrames = 0;
+uint64_t s_dispatchWindows = 0;
+
+void NoteDispatch( const Tr2Material* effect, const char* technique, const char* kind )
+{
+	if( !DispatchStatsWindow() )
+	{
+		return;
+	}
+	const Tr2Effect* asEffect = dynamic_cast<const Tr2Effect*>( effect );
+	const char* path = asEffect && asEffect->GetEffectPathName() ? asEffect->GetEffectPathName() : "(not a Tr2Effect)";
+	std::string key( path );
+	key += " | ";
+	key += technique ? technique : "";
+	key += " | ";
+	key += kind;
+	++s_dispatchesThisFrame[key];
+}
+
+void EndDispatchFrame()
+{
+	const uint32_t window = DispatchStatsWindow();
+	if( !window )
+	{
+		return;
+	}
+	for( auto& entry : s_dispatchesThisFrame )
+	{
+		s_dispatchWindow[entry.first];
+	}
+	for( auto& entry : s_dispatchWindow )
+	{
+		auto found = s_dispatchesThisFrame.find( entry.first );
+		const uint64_t count = found == s_dispatchesThisFrame.end() ? 0 : found->second;
+		DispatchTally& tally = entry.second;
+		tally.total += count;
+		tally.minPerFrame = std::min( tally.minPerFrame, count );
+		tally.maxPerFrame = std::max( tally.maxPerFrame, count );
+		++tally.framesSeen;
+	}
+	s_dispatchesThisFrame.clear();
+	if( ++s_dispatchWindowFrames < window )
+	{
+		return;
+	}
+	++s_dispatchWindows;
+	for( auto& entry : s_dispatchWindow )
+	{
+		const DispatchTally& tally = entry.second;
+		// An effect first seen part-way through the window dispatched nothing in the frames
+		// before it, so its minimum is zero.
+		const uint64_t minimum = tally.framesSeen < s_dispatchWindowFrames ? 0 : tally.minPerFrame;
+		CCP_LOG( "dispatch stats: window=%llu frames=%u per_frame_avg=%.2f min=%llu max=%llu total=%llu | %s",
+				 (unsigned long long)s_dispatchWindows, s_dispatchWindowFrames,
+				 double( tally.total ) / double( s_dispatchWindowFrames ), (unsigned long long)minimum,
+				 (unsigned long long)tally.maxPerFrame, (unsigned long long)tally.total, entry.first.c_str() );
+	}
+	CCP_LOG( "dispatch stats: window=%llu frames=%u effects=%u (end of window)",
+			 (unsigned long long)s_dispatchWindows, s_dispatchWindowFrames, unsigned( s_dispatchWindow.size() ) );
+	s_dispatchWindow.clear();
+	s_dispatchWindowFrames = 0;
+}
+}
+
 // --------------------------------------------------------------------------------------
 // Description:
 //   Execute compute shaders in all passes of the specified effect. The function will
@@ -858,8 +1002,12 @@ bool Tr2Renderer::RunComputeShader( Tr2Material* effect,
 	auto shader = effect->GetShaderStateInterface();
 	if( !shader )
 	{
+		// A compute pass that is skipped here leaves its output texture holding whatever the
+		// pool last put there, and the pass that samples it next has no way of knowing.
+		NoteComputeSkipped( effect, "dispatch skipped, the material has no shader state" );
 		return false;
 	}
+	NoteComputeResumed( effect );
 	bool result = false;
 	auto& desc = shader->GetEffectDescription();
 	if( desc.techniques.empty() )
@@ -875,7 +1023,25 @@ bool Tr2Renderer::RunComputeShader( Tr2Material* effect,
 			shader->ApplyAllStateForPass( 0, i, renderContext );
 			effect->ApplyMaterialDataForPass( 0, i, renderContext );
 			CR_RETURN_VAL( renderContext.RunComputeShader( groupDimX, groupDimY, groupDimZ ), false );
+			NoteDispatch( effect, technique.name.c_str(), "direct" );
 			result = true;
+		}
+	}
+	if( !result )
+	{
+		// The effect resolved, and to a technique with no compute pass in it. That is what a
+		// compute effect compiles to on a platform Compile.fxh does not list under
+		// PLATFORM_SUPPORTS_COMPUTE -- cas.fx, exposuretotexture.fx and the histogram passes
+		// all fall back to a Clear or a `_no_effect_ps` technique -- and the output texture
+		// the caller hands on is then never written. Silent until 2026-09-11, when it was the
+		// EVE scene's whole frame on Vulkan: the tonemapper read an unwritten sharpening
+		// output and painted black. Once per material.
+		static std::set<const Tr2Material*> logged;
+		if( logged.insert( effect ).second )
+		{
+			const Tr2Effect* asEffect = dynamic_cast<const Tr2Effect*>( effect );
+			CCP_LOGERR( "Tr2Renderer::RunComputeShader: nothing dispatched, technique 0 has no compute pass: %s",
+						asEffect && asEffect->GetEffectPathName() ? asEffect->GetEffectPathName() : "(not a Tr2Effect)" );
 		}
 	}
 	return result;
@@ -897,8 +1063,10 @@ bool Tr2Renderer::RunComputeShader(
 	auto shader = effect->GetShaderStateInterface();
 	if( !shader )
 	{
+		NoteComputeSkipped( effect, "dispatch skipped, the material has no shader state" );
 		return false;
 	}
+	NoteComputeResumed( effect );
 	uint32_t techniqueIndex;
 	if( !shader->GetTechniqueIndex( techniqueName, techniqueIndex ) )
 	{
@@ -919,6 +1087,7 @@ bool Tr2Renderer::RunComputeShader(
 			shader->ApplyAllStateForPass( techniqueIndex, i, renderContext );
 			effect->ApplyMaterialDataForPass( techniqueIndex, i, renderContext );
 			CR_RETURN_VAL( renderContext.RunComputeShader( groupDimX, groupDimY, groupDimZ ), false );
+			NoteDispatch( effect, techniqueName.c_str(), "direct" );
 			result = true;
 		}
 	}
@@ -948,8 +1117,10 @@ bool Tr2Renderer::RunComputeShaderIndirect( Tr2Material* effect, Tr2BufferAL& in
 	auto shader = effect->GetShaderStateInterface();
 	if( !shader )
 	{
+		NoteComputeSkipped( effect, "dispatch skipped, the material has no shader state" );
 		return false;
 	}
+	NoteComputeResumed( effect );
 
 	auto& desc = shader->GetEffectDescription();
 	if( desc.techniques.empty() )
@@ -965,6 +1136,7 @@ bool Tr2Renderer::RunComputeShaderIndirect( Tr2Material* effect, Tr2BufferAL& in
 			shader->ApplyAllStateForPass( 0, uint32_t( i ), renderContext );
 			effect->ApplyMaterialDataForPass( 0, uint32_t( i ), renderContext );
 			CR_RETURN_VAL( renderContext.RunComputeShaderIndirect( indirectParams, offset ), false );
+			NoteDispatch( effect, technique.name.c_str(), "indirect" );
 		}
 	}
 	return true;
@@ -1052,6 +1224,8 @@ void Tr2Renderer::BeginFrame()
 
 void Tr2Renderer::EndFrame()
 {
+	EndDispatchFrame();
+
 	if( s_debugTextRenderer )
 	{
 		s_debugTextRenderer->Clear();
@@ -1237,7 +1411,7 @@ void Tr2Renderer::ReserveQuadListIndexBuffer( uint32_t numOfQuads )
 
 	std::scoped_lock lock( s_mutex );
 
-	if( numOfQuads <= s_quadListSize && s_quadListIndexBuffer.IsValid() )
+	if( numOfQuads <= s_quadListSize && s_quadListIndexBuffer.IsValid() && s_reversedQuadListIndexBuffer.IsValid() )
 	{
 		return;
 	}
@@ -1251,14 +1425,16 @@ void Tr2Renderer::ReserveQuadListIndexBuffer( uint32_t numOfQuads )
 	// we just need the 16 bit buffer
 	if( numOfQuads <= static_cast<uint32_t>( std::numeric_limits<uint16_t>::max() / 6 ) )
 	{
-		if( CreateIndexBuffer<uint16_t>( static_cast<uint16_t>( numOfQuads ), s_quadListIndexBuffer ) )
+		if( CreateIndexBuffer<uint16_t>( static_cast<uint16_t>( numOfQuads ), s_quadListIndexBuffer ) &&
+			CreateIndexBuffer<uint16_t>( static_cast<uint16_t>( numOfQuads ), s_reversedQuadListIndexBuffer, true ) )
 		{
 			s_quadListSize = numOfQuads;
 		}
 	}
 	else
 	{
-		if( CreateIndexBuffer<uint32_t>( numOfQuads, s_quadListIndexBuffer ) )
+		if( CreateIndexBuffer<uint32_t>( numOfQuads, s_quadListIndexBuffer ) &&
+			CreateIndexBuffer<uint32_t>( numOfQuads, s_reversedQuadListIndexBuffer, true ) )
 		{
 			s_quadListSize = numOfQuads;
 		}
@@ -1268,6 +1444,11 @@ void Tr2Renderer::ReserveQuadListIndexBuffer( uint32_t numOfQuads )
 Tr2SuballocatedBuffer::Allocation& Tr2Renderer::GetQuadListIndexBuffer()
 {
 	return s_quadListIndexBuffer;
+}
+
+Tr2SuballocatedBuffer::Allocation& Tr2Renderer::GetReversedQuadListIndexBuffer()
+{
+	return s_reversedQuadListIndexBuffer;
 }
 
 void Tr2Renderer::PrepareDeviceResources()
@@ -1312,6 +1493,7 @@ void Tr2Renderer::ReleaseDeviceResources( TriStorage s )
 	if( ( s & TRISTORAGE_MANAGEDMEMORY ) )
 	{
 		g_sharedBuffer.Free( s_quadListIndexBuffer );
+		g_sharedBuffer.Free( s_reversedQuadListIndexBuffer );
 	}
 }
 
@@ -1502,7 +1684,7 @@ bool Tr2Renderer::GetGeometryShaderSupport()
 
 	Tr2ShaderAL shader;
 	return SUCCEEDED( shader.Create( GEOMETRY_SHADER, bytecode, Tr2ShaderSignatureAL(), "", renderContext ) );
-#elif TRINITY_PLATFORM == TRINITY_DIRECTX12
+#elif TRINITY_PLATFORM == TRINITY_DIRECTX12 || TRINITY_PLATFORM == TRINITY_VULKAN
 	return true;
 #else
 	return false;

@@ -53,6 +53,46 @@ bool CheckEffect( Tr2Effect* effect )
 	return effect && effect->GetShaderStateInterface();
 }
 
+#if ( TRINITY_PLATFORM == TRINITY_VULKAN )
+// --------------------------------------------------------------------------------------
+// Description:
+//   One element of the Emitters structured buffer as the Vulkan effects read it.
+//   ShaderCompiler gives dxc no layout option for SPIR-V, so a structured buffer gets
+//   dxc's std430-style layout: the float4 array after the three leading floats starts at
+//   16, not 12, and the element is padded to 144 bytes. EmitterParamsGpu is the D3D layout
+//   (tightly packed, 128 bytes) that DX12 reads and Metal's translator packs to; written
+//   as is, emitter i was read from byte 144 * i of a buffer packed at 128 * i, so every
+//   emitter past the first few took another emitter's lifetimes, sizes and colours
+//   (task prototype-android-shaders, references/gpu-particles-single-burst.md). The
+//   offsets below are the ones the compiled update and quads shaders declare.
+// --------------------------------------------------------------------------------------
+struct EmitterParamsVulkan
+{
+	float minLifeTime;
+	float maxLifeTime;
+	float textureIndex;
+	float padding0;
+	Color colors[4];
+	Vector3 sizes;
+	float sizeVariance;
+	float drag;
+	float turbulenceAmplitude;
+	float turbulenceFrequency;
+	float gravity;
+	Vector3 attractorPosition;
+	float attractorStrength;
+	float velocityStretchRotation;
+	float padding1[3];
+};
+static_assert( offsetof( EmitterParamsVulkan, colors ) == 16, "Emitters: colors must be at 16 on Vulkan" );
+static_assert( offsetof( EmitterParamsVulkan, sizes ) == 80, "Emitters: sizes must be at 80 on Vulkan" );
+static_assert( offsetof( EmitterParamsVulkan, sizeVariance ) == 92, "Emitters: sizeVariance must be at 92 on Vulkan" );
+static_assert( offsetof( EmitterParamsVulkan, gravity ) == 108, "Emitters: gravity must be at 108 on Vulkan" );
+static_assert( offsetof( EmitterParamsVulkan, attractorPosition ) == 112, "Emitters: attractor must be at 112 on Vulkan" );
+static_assert( offsetof( EmitterParamsVulkan, velocityStretchRotation ) == 128, "Emitters: velocityStretchRotation must be at 128 on Vulkan" );
+static_assert( sizeof( EmitterParamsVulkan ) == 144, "Emitters: the Vulkan element stride is 144" );
+#endif
+
 }
 
 
@@ -537,9 +577,14 @@ void Tr2GpuParticleSystem::UpdateEmitterParams( Tr2RenderContext& renderContext 
 // --------------------------------------------------------------------------------------
 void Tr2GpuParticleSystem::UpdateGpuEmitterParams( Tr2RenderContext& renderContext )
 {
+#if ( TRINITY_PLATFORM == TRINITY_VULKAN )
+	const uint32_t stride = uint32_t( sizeof( EmitterParamsVulkan ) );
+#else
+	const uint32_t stride = uint32_t( sizeof( EmitterParamsGpu ) );
+#endif
 	if( !m_emitterParamsBuffer->IsValid() || m_emitterParamsBuffer->GetCount() < m_emitterParams.size() )
 	{
-		m_emitterParamsBuffer->Create( std::max( 64u, uint32_t( m_emitterParams.size() ) ), sizeof( EmitterParamsGpu ), Tr2GpuStructuredBuffer::CPU_WRITABLE );
+		m_emitterParamsBuffer->Create( std::max( 64u, uint32_t( m_emitterParams.size() ) ), stride, Tr2GpuStructuredBuffer::CPU_WRITABLE );
 	}
 
 	if( m_emitterParams.size() == 0 )
@@ -551,7 +596,34 @@ void Tr2GpuParticleSystem::UpdateGpuEmitterParams( Tr2RenderContext& renderConte
 	{
 		return;
 	}
+#if ( TRINITY_PLATFORM == TRINITY_VULKAN )
+	// Repack into the layout the SPIR-V reads (see EmitterParamsVulkan).
+	std::vector<EmitterParamsVulkan> packed( m_emitterParams.size() );
+	for( size_t i = 0; i < m_emitterParams.size(); ++i )
+	{
+		const EmitterParamsGpu& from = m_emitterParams[i];
+		EmitterParamsVulkan& to = packed[i];
+		to.minLifeTime = from.minLifeTime;
+		to.maxLifeTime = from.maxLifeTime;
+		to.textureIndex = from.textureIndex;
+		for( size_t c = 0; c < 4; ++c )
+		{
+			to.colors[c] = from.colors[c];
+		}
+		to.sizes = from.sizes;
+		to.sizeVariance = from.sizeVariance;
+		to.drag = from.drag;
+		to.turbulenceAmplitude = from.turbulenceAmplitude;
+		to.turbulenceFrequency = from.turbulenceFrequency;
+		to.gravity = from.gravity;
+		to.attractorPosition = from.attractorPosition;
+		to.attractorStrength = from.attractorStrength;
+		to.velocityStretchRotation = from.velocityStretchRotation;
+	}
+	m_emitterParamsBuffer->GetGpuBuffer( 0 )->UpdateBuffer( 0, uint32_t( packed.size() * sizeof( packed[0] ) ), &packed[0], renderContext );
+#else
 	m_emitterParamsBuffer->GetGpuBuffer( 0 )->UpdateBuffer( 0, uint32_t( m_emitterParams.size() * sizeof( m_emitterParams[0] ) ), &m_emitterParams[0], renderContext );
+#endif
 }
 
 // --------------------------------------------------------------------------------------

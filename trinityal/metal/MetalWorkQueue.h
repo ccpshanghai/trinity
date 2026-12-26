@@ -4,7 +4,10 @@
 #if TRINITY_PLATFORM == TRINITY_METAL
 
 #include <Metal/Metal.h>
-#import <Cocoa/Cocoa.h>
+// Foundation, not Cocoa/AppKit: this header only reaches NSString/NSRange/NSUInteger
+// (Foundation types), and Cocoa.h doesn't exist outside the macOS SDK. Nothing here
+// touches AppKit.
+#import <Foundation/Foundation.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #include "MetalUtils.h"
@@ -179,7 +182,8 @@ public:
 	void SetCommandQueue( id<MTLCommandQueue> commandQueue );
 
 	void CommitCommandBuffer( MetalCBCommitFlags flags );
-	bool BlitToDrawableAndPresent( id<MTLTexture> srcTexture, NSView* view, uint64_t* renderedFrameNumber );
+	// Ends the frame: its work is always committed, also when there is no drawable to present it to.
+	void BlitToDrawableAndPresent( id<MTLTexture> srcTexture, CAMetalLayer* layer, uint64_t* renderedFrameNumber );
 	void BeginFrame();
 	void EndFrame();
 	void EndCurrentRenderPass();
@@ -312,7 +316,7 @@ public:
 	void ResetTextures( Tr2RenderContextEnum::ShaderType shaderType );
 	void ResetSamplers( Tr2RenderContextEnum::ShaderType shaderType );
 
-	void SetVertexStream( uint32 stream, id<MTLBuffer> buffer, uint32 stride, uint32 offset );
+	void SetVertexStream( uint32_t stream, id<MTLBuffer> buffer, uint32_t stride, uint32_t offset );
 	void SetCurrentVertexDescriptor( MTLVertexDescriptor* vertexDescriptor, uint8_t vertexStreamMask, size_t baseHash );
 
 	void ClearAttachment( MTLClearColor* clearColor,
@@ -391,6 +395,23 @@ public:
 		return m_commandBuffer;
 	}
 
+	// The command buffer this queue committed last, or nil before the first commit. There is one
+	// MTLCommandQueue and only the primary queue commits, so once this one has completed, all
+	// work committed before it has too. For Tr2RenderContextAL::WaitForSubmittedWork (an app
+	// going to the background, task prototype-surface-lifecycle).
+	id<MTLCommandBuffer> GetLastCommittedCommandBuffer() const
+	{
+		return m_lastCommittedCommandBuffer;
+	}
+
+	// The encoder currently recording, or nil when no render pass is open. For
+	// the render context's GetNativeRenderEncoder only — observation, never a
+	// second way to drive the frame (M3 spec §5).
+	id<MTLRenderCommandEncoder> GetCurrentRenderEncoder() const
+	{
+		return m_currentEncoderType == MTLENCODERTYPE_RENDER ? m_currentRenderEncoder : nil;
+	}
+
 	bool EmitRenderEncoderState();
 
 	uint64_t GetCurrentEncoderIndex() const;
@@ -404,6 +425,9 @@ private:
 	void ResetClearState();
 	void InitRenderPassDescriptor();
 	void CreateCommandBuffer();
+	// Commits the frame's command buffer; its completion counts the frame as rendered and
+	// signals m_frameSemaphore. Once per wait on that semaphore.
+	void CommitFrame( uint64_t* renderedFrameNumber );
 	void FlushOutstandingOperations();
 	void SetCurrentEncoder( MetalEncoderType encoderType, NSString* encoderLabel = nil );
 	void SetupVertexDescriptors();
@@ -433,6 +457,7 @@ private:
 	id<MTLCommandQueue> m_commandQueue;
 	id<MTLDevice> m_device;
 	id<MTLCommandBuffer> m_commandBuffer;
+	id<MTLCommandBuffer> m_lastCommittedCommandBuffer = nil;
 
 	MetalEncoderType m_currentEncoderType;
 	id<MTLBlitCommandEncoder> m_currentBlitEncoder;
