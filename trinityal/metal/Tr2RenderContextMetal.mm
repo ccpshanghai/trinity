@@ -832,6 +832,8 @@ ALResult Tr2RenderContextAL::CreateDevice( uint32_t Adapter,
 		m_caps.m_supportsAstcTextures = [device supportsFamily:MTLGPUFamilyApple2];
 		CCP_LOGNOTICE( m_caps.m_supportsAstcTextures ? "Device samples ASTC textures"
 													: "Device does not sample ASTC textures" );
+		m_caps.m_supportsRg11b10StorageImage =
+			[device supportsFamily:MTLGPUFamilyApple3] || [device supportsFamily:MTLGPUFamilyMac2];
 		if( m_caps.m_supportsRaytracing )
 		{
 			CCP_LOGNOTICE( "Device supports raytracing" );

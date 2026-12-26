@@ -232,6 +232,7 @@ namespace TrinityALImpl
 
 		VkImage image;
 		VkDeviceMemory memory;
+		const VkFormat imageFormat = GetImageFormatVulkan( desc.GetFormat(), renderContext.m_physicalDevice );
 
 		VkImageCreateFlags imageFlags = srgbFormat != VK_FORMAT_UNDEFINED
 			? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
@@ -258,7 +259,7 @@ namespace TrinityALImpl
 				// Texture2DArray, so the descriptor's view type matches either way.
 				: desc.GetArraySize() > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
 				: VK_IMAGE_VIEW_TYPE_2D,
-			GetVulkanFormat( desc.GetFormat() ),
+			imageFormat,
 			{
 				VK_COMPONENT_SWIZZLE_IDENTITY,
 				VK_COMPONENT_SWIZZLE_IDENTITY,
@@ -275,7 +276,7 @@ namespace TrinityALImpl
 				// name exactly one aspect (VUID-VkDescriptorImageInfo-imageView-01976).
 				// The attachment views keep both aspects -- they are built separately in
 				// GetAttachmentViewVulkan, where both are required.
-				SampledAspectVulkan( GetVulkanFormat( desc.GetFormat() ) ),
+				SampledAspectVulkan( imageFormat ),
 				0,
 				desc.GetTrueMipCount(),
 				0,
@@ -449,7 +450,7 @@ namespace TrinityALImpl
 		m_gpuUsage = gpuUsage;
 		m_desc = desc;
 		m_msaa = msaa;
-		m_format = GetVulkanFormat( desc.GetFormat() );
+		m_format = imageFormat;
 		m_owner = &renderContext;
 
 		return S_OK;

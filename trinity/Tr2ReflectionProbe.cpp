@@ -176,7 +176,7 @@ bool Tr2ReflectionProbe::OnPrepareResources()
 #if TRINITY_PLATFORM == TRINITY_DIRECTX12
 	auto rtFormat = renderContext.FormatIsUAVCompatibleDx12( DXGI_FORMAT_R11G11B10_FLOAT ) ? PIXEL_FORMAT_R11G11B10_FLOAT : PIXEL_FORMAT_R16G16B16A16_FLOAT;
 #else
-	auto rtFormat = PIXEL_FORMAT_R11G11B10_FLOAT;
+	auto rtFormat = renderContext.GetCaps().SupportsStorageImage( PIXEL_FORMAT_R11G11B10_FLOAT ) ? PIXEL_FORMAT_R11G11B10_FLOAT : PIXEL_FORMAT_R16G16B16A16_FLOAT;
 #endif
 	return DoPrepareResources( rtFormat, renderContext );
 }
