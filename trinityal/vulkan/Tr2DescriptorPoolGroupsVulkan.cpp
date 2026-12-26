@@ -6,8 +6,14 @@
 
 #include "Tr2DescriptorPoolGroupsVulkan.h"
 
+#include <algorithm>
+
 #include "Tr2PrimaryRenderContextVulkan.h"
 #include "VkResult.h"
+#include "../ALTelemetry.h"
+
+// Counts set 0 and set 1 allocations, the render context's constant sets included.
+CCP_STATS_DECLARE( descriptorSetsAllocated, "Trinity/AL/descriptorSetsAllocated", true, CST_COUNTER_LOW, "Descriptor sets allocated per frame." );
 
 namespace
 {
@@ -24,8 +30,7 @@ Tr2DescriptorPoolGroups::Tr2DescriptorPoolGroups() :
 }
 
 // --------------------------------------------------------------------------------------
-ALResult Tr2DescriptorPoolGroups::Allocate( Tr2PrimaryRenderContextAL& owner, VkDescriptorSetLayout layout,
-	const PoolShape& standard, const PoolShape* single, VkDescriptorSet& set ) throw()
+Tr2DescriptorPoolGroups::PoolGroup& Tr2DescriptorPoolGroups::ActiveGroup( Tr2PrimaryRenderContextAL& owner ) throw()
 {
 	const uint64_t frame = owner.GetRecordingFrameNumber();
 	if( m_activeGroup == SIZE_MAX || m_groups[m_activeGroup].frame != frame )
@@ -40,13 +45,15 @@ ALResult Tr2DescriptorPoolGroups::Allocate( Tr2PrimaryRenderContextAL& owner, Vk
 		for( size_t i = 0; i < m_groups.size(); ++i )
 		{
 			PoolGroup& group = m_groups[i];
-			if( group.pools.empty() || ( rendered > 0 && group.frame <= rendered ) )
+			if( group.pools.empty() || group.frame == 0 || ( rendered > 0 && group.frame <= rendered ) )
 			{
 				for( VkDescriptorPool pool : group.pools )
 				{
 					vkResetDescriptorPool( owner.m_device, pool, 0 );
 				}
 				group.current = 0;
+				group.sets.clear();
+				group.keys.clear();
 				m_activeGroup = i;
 				break;
 			}
@@ -59,21 +66,21 @@ ALResult Tr2DescriptorPoolGroups::Allocate( Tr2PrimaryRenderContextAL& owner, Vk
 		m_groups[m_activeGroup].frame = frame;
 	}
 
-	PoolGroup& group = m_groups[m_activeGroup];
+	return m_groups[m_activeGroup];
+}
+
+// --------------------------------------------------------------------------------------
+ALResult Tr2DescriptorPoolGroups::Allocate( Tr2PrimaryRenderContextAL& owner, VkDescriptorSetLayout layout,
+	const PoolShape& standard, const PoolShape* single, VkDescriptorSet& set ) throw()
+{
+	PoolGroup& group = ActiveGroup( owner );
 	bool freshPoolFailed = false;
 	for( ;; )
 	{
 		bool fresh = false;
 		if( group.current == group.pools.size() )
 		{
-			const PoolShape& shape = freshPoolFailed ? *single : standard;
-			VkDescriptorPoolCreateInfo poolInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-			poolInfo.maxSets = shape.maxSets;
-			poolInfo.poolSizeCount = shape.sizeCount;
-			poolInfo.pPoolSizes = shape.sizes;
-			VkDescriptorPool pool = VK_NULL_HANDLE;
-			CR_RETURN_HR( Vk2Al( vkCreateDescriptorPool( owner.m_device, &poolInfo, nullptr, &pool ) ) );
-			group.pools.push_back( pool );
+			FORWARD_HR( AddPool( owner, freshPoolFailed ? *single : standard, group ) );
 			fresh = true;
 		}
 
@@ -84,6 +91,7 @@ ALResult Tr2DescriptorPoolGroups::Allocate( Tr2PrimaryRenderContextAL& owner, Vk
 		VkResult result = vkAllocateDescriptorSets( owner.m_device, &allocateInfo, &set );
 		if( result == VK_SUCCESS )
 		{
+			CCP_STATS_INC( descriptorSetsAllocated );
 			return S_OK;
 		}
 		if( !IsPoolExhausted( result ) )
@@ -99,6 +107,70 @@ ALResult Tr2DescriptorPoolGroups::Allocate( Tr2PrimaryRenderContextAL& owner, Vk
 		freshPoolFailed = fresh;
 		++group.current;
 	}
+}
+
+// --------------------------------------------------------------------------------------
+VkDescriptorSet Tr2DescriptorPoolGroups::Find( Tr2PrimaryRenderContextAL& owner, const std::vector<uint64_t>& key, uint64_t keyHash ) throw()
+{
+	// Through ActiveGroup, so the frame's first lookup searches this frame's group (empty then)
+	// and not the last frame's, whose pools may be reset while this frame is in flight.
+	const PoolGroup& group = ActiveGroup( owner );
+	auto found = group.sets.find( keyHash );
+	if( found == group.sets.end() || found->second.keyLength != key.size() ||
+		!std::equal( key.begin(), key.end(), group.keys.begin() + ptrdiff_t( found->second.keyOffset ) ) )
+	{
+		return VK_NULL_HANDLE;
+	}
+	return found->second.set;
+}
+
+// --------------------------------------------------------------------------------------
+void Tr2DescriptorPoolGroups::Remember( const std::vector<uint64_t>& key, uint64_t keyHash, VkDescriptorSet set ) throw()
+{
+	if( m_activeGroup == SIZE_MAX )
+	{
+		return;
+	}
+	PoolGroup& group = m_groups[m_activeGroup];
+	CachedSet cached;
+	cached.set = set;
+	cached.keyOffset = group.keys.size();
+	cached.keyLength = key.size();
+	// A different key with the same hash keeps the set already cached.
+	if( group.sets.emplace( keyHash, cached ).second )
+	{
+		group.keys.insert( group.keys.end(), key.begin(), key.end() );
+	}
+}
+
+// --------------------------------------------------------------------------------------
+ALResult Tr2DescriptorPoolGroups::AddPool( Tr2PrimaryRenderContextAL& owner, const PoolShape& shape, PoolGroup& group ) throw()
+{
+	VkDescriptorPoolCreateInfo poolInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+	poolInfo.maxSets = shape.maxSets;
+	poolInfo.poolSizeCount = shape.sizeCount;
+	poolInfo.pPoolSizes = shape.sizes;
+	VkDescriptorPool pool = VK_NULL_HANDLE;
+	CR_RETURN_HR( Vk2Al( vkCreateDescriptorPool( owner.m_device, &poolInfo, nullptr, &pool ) ) );
+	group.pools.push_back( pool );
+	return S_OK;
+}
+
+// --------------------------------------------------------------------------------------
+ALResult Tr2DescriptorPoolGroups::Reserve( Tr2PrimaryRenderContextAL& owner, const PoolShape& standard, size_t groups, size_t pools ) throw()
+{
+	if( m_groups.size() < groups )
+	{
+		m_groups.resize( groups );
+	}
+	for( PoolGroup& group : m_groups )
+	{
+		while( group.pools.size() < pools )
+		{
+			FORWARD_HR( AddPool( owner, standard, group ) );
+		}
+	}
+	return S_OK;
 }
 
 // --------------------------------------------------------------------------------------

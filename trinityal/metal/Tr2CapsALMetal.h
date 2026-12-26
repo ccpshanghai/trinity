@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "../Tr2RenderContextEnum.h"
+
 #if ( TRINITY_PLATFORM == TRINITY_METAL )
 
 #define TRINITY_PLATFORM_SUPPORTS_BUFFER_SHADER_RESOURCES 1
@@ -21,6 +23,12 @@
 class Tr2CapsAL
 {
 public:
+	// Whether a texture of this format can be bound as a storage image (UAV). Formats that cannot
+	// are written through a wider format instead.
+	bool SupportsStorageImage( Tr2RenderContextEnum::PixelFormat format ) const
+	{
+		return format != Tr2RenderContextEnum::PIXEL_FORMAT_R11G11B10_FLOAT || m_supportsRg11b10StorageImage;
+	}
 	bool SupportsFloat16() const;
 	bool SupportsGpuBuffer() const;
 	bool SupportsStandaloneSwapChain() const;
@@ -33,6 +41,9 @@ public:
 
 	bool m_supportsRaytracing;
 	bool m_supportsAstcTextures;
+	// Shaders can write RG11B10Float from Apple3 on and on every Mac GPU, but not in the iOS
+	// Simulator, whose device is like an Apple2.
+	bool m_supportsRg11b10StorageImage;
 
 	Tr2CapsAL();
 	Tr2CapsAL( const Tr2CapsAL& other );

@@ -15,7 +15,7 @@ namespace TrinityALImpl
 	public:
 		Tr2OcclusionQueryAL() :
 			m_queryPool( VK_NULL_HANDLE ),
-			m_frameNumber( NOT_ENDED ),
+			m_isEnded( false ),
 			m_owner( nullptr )
 		{
 		}
@@ -58,7 +58,7 @@ namespace TrinityALImpl
 				m_owner->DestroyLaterVulkan( m_queryPool, vkDestroyQueryPool );
 			}
 			m_queryPool = VK_NULL_HANDLE;
-			m_frameNumber = NOT_ENDED;
+			m_isEnded = false;
 			m_owner = nullptr;
 		}
 
@@ -68,7 +68,9 @@ namespace TrinityALImpl
 			{
 				return E_INVALIDCALL;
 			}
-			if( !renderContext.m_commandBuffer )
+			// Prepare-only mode records nothing, so a query is answered as if there were no
+			// command buffer.
+			if( !renderContext.m_commandBuffer || renderContext.IsPrepareOnlyVulkan() )
 			{
 				return E_INVALIDARG;
 			}
@@ -86,7 +88,7 @@ namespace TrinityALImpl
 			// all (pEnabledFeatures is null in vkCreateDevice). Without it the result is
 			// specified only as zero or non-zero, which is what GetPixelCount can promise.
 			vkCmdBeginQuery( renderContext.m_commandBuffer, m_queryPool, 0, 0 );
-			m_frameNumber = NOT_ENDED;
+			m_isEnded = false;
 			return S_OK;
 		}
 		ALResult End( Tr2RenderContextAL& renderContext )
@@ -95,7 +97,9 @@ namespace TrinityALImpl
 			{
 				return E_INVALIDCALL;
 			}
-			if( !renderContext.m_commandBuffer )
+			// Prepare-only mode records nothing, so a query is answered as if there were no
+			// command buffer.
+			if( !renderContext.m_commandBuffer || renderContext.IsPrepareOnlyVulkan() )
 			{
 				return E_INVALIDARG;
 			}
@@ -109,7 +113,8 @@ namespace TrinityALImpl
 
 			// The result belongs to the frame that recorded it, and cannot be read before
 			// that frame retires. Same bookkeeping as dx12's.
-			m_frameNumber = m_owner->GetRecordingFrameNumber();
+			m_ended = m_owner->GetRecordingPointVulkan();
+			m_isEnded = true;
 			return S_OK;
 		}
 		ALResult GetPixelCount( Tr2RenderContextAL&, uint32_t& count, ::Tr2OcclusionQueryAL::WaitMode waitMode )
@@ -118,7 +123,7 @@ namespace TrinityALImpl
 			{
 				return E_INVALIDCALL;
 			}
-			if( m_frameNumber == NOT_ENDED )
+			if( !m_isEnded )
 			{
 				return E_INVALIDCALL;
 			}
@@ -126,13 +131,13 @@ namespace TrinityALImpl
 			{
 				CR_RETURN_HR( m_owner->FlushAndSyncVulkan() );
 			}
-			if( m_owner->GetRenderedFrameNumber() < m_frameNumber )
+			if( !m_owner->IsFinishedVulkan( m_ended ) )
 			{
 				return S_FALSE;
 			}
 
 			// Read on the host rather than through vkCmdCopyQueryPoolResults and a readback
-			// buffer: the work is known to be finished by the frame-number check above, so
+			// buffer: the work is known to be finished by the check above, so
 			// there is nothing left for the GPU to do and a staging buffer would only add a
 			// copy. dx12 needs its buffer because ResolveQueryData is the only way out of a
 			// query heap there.
@@ -174,10 +179,9 @@ namespace TrinityALImpl
 		Tr2OcclusionQueryAL( const Tr2OcclusionQueryAL& ) /* = delete */;
 		Tr2OcclusionQueryAL& operator=( const Tr2OcclusionQueryAL& ) /* = delete */;
 
-		static const uint64_t NOT_ENDED = 0xffffffffffffffffull;
-
 		VkQueryPool m_queryPool;
-		uint64_t m_frameNumber;
+		RecordingPointVulkan m_ended;
+		bool m_isEnded;
 		Tr2PrimaryRenderContextAL* m_owner;
 		std::string m_name;
 	};

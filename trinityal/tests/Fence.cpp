@@ -54,6 +54,33 @@ TEST_F( Fence, CanUseFence )
 	ASSERT_HRESULT_SUCCEEDED( fence.IsReached( reached, *renderContext ) );
 }
 
+#if ( TRINITY_PLATFORM == TRINITY_VULKAN )
+// Waiting for one fence submits the frame being recorded. A fence put later in the same frame
+// stands for work that wait did not cover.
+TEST_F( Fence, FencePutAfterAWaitInTheSameFrameIsNotReached )
+{
+	ENSURE_GPU_OR_SKIP
+	Tr2FenceAL first, second;
+	ASSERT_HRESULT_SUCCEEDED( first.Create( *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( second.Create( *renderContext ) );
+
+	bool reached = false;
+	ASSERT_HRESULT_SUCCEEDED( first.PutFence( *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( first.Wait( *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( first.IsReached( reached, *renderContext ) );
+	EXPECT_TRUE( reached );
+
+	ASSERT_HRESULT_SUCCEEDED( second.PutFence( *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( second.IsReached( reached, *renderContext ) );
+	EXPECT_FALSE( reached );
+	EXPECT_LT( renderContext->GetRenderedFrameNumber(), renderContext->GetRecordingFrameNumber() );
+
+	ASSERT_HRESULT_SUCCEEDED( second.Wait( *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( second.IsReached( reached, *renderContext ) );
+	EXPECT_TRUE( reached );
+}
+#endif
+
 TEST_F( Fence, FenceEqualsItself )
 {
 	ENSURE_GPU_OR_SKIP

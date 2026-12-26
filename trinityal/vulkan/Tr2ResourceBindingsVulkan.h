@@ -35,9 +35,9 @@ class Tr2ShaderProgramAL;
 //   - SetProgram drops everything set for the previous program.
 //   - A commit seals the batch; the next Set* starts a new one and clears every slot, so
 //     the engine sets the full binding for each draw, as on DX11.
-//   - Unbound 2D texture and sampler slots read the primary context's dummies (black,
-//     like the old default resource set). Any other unbound slot is left unwritten and
-//     logged once: there is no honest 1x1 stand-in for a buffer or a UAV.
+//   - Unbound texture and sampler slots read the primary context's fallbacks: opaque black
+//     for a 2D texture, transparent black for any other dimension. Any other unbound slot is
+//     left unwritten and logged once: there is no honest stand-in for a buffer or a UAV.
 //
 //   What is Vulkan's own:
 //
@@ -45,7 +45,9 @@ class Tr2ShaderProgramAL;
 //     (vkUpdateDescriptorSets on a bound set invalidates the command buffer). Each commit
 //     that changes something allocates a new set from the pools of the frame being
 //     recorded; a frame's pools are reset only once GetRenderedFrameNumber says that
-//     frame is done. A set is reused only within the frame that allocated it.
+//     frame is done. A set is reused only within the frame that allocated it: the last
+//     one while nothing was set since, and with g_bindingCacheVulkan on, any set of the
+//     frame whose descriptors are the ones the commit would write.
 //   - Images have layouts. The layout every bound image needs (SHADER_READ_ONLY_OPTIMAL,
 //     DEPTH_STENCIL_READ_ONLY_OPTIMAL for a depth SRV, GENERAL for a storage image) is
 //     known as soon as the bindings are, and barriers cannot be recorded inside a
@@ -91,10 +93,11 @@ public:
 	/** Hand every descriptor pool to the owner's deferred destruction */
 	void Release( Tr2PrimaryRenderContextAL& owner ) throw();
 
-	// What the direct model costs on the CPU, for M2's measurement: commits (one per draw or
-	// dispatch that reached the bindings), descriptor sets written, descriptors written into
-	// them, commits that reused the frame's last set, and the time spent allocating and
-	// writing. Read and cleared by whoever is measuring.
+	// What the direct model costs on the CPU: commits (one per draw or dispatch that reached
+	// the bindings), descriptor sets written, descriptors written into them, commits that
+	// bound a set written earlier in the frame, and the time spent allocating and writing
+	// (counted only while TRINITY_BINDING_STATS is set). Read and cleared by whoever is
+	// measuring.
 	struct Stats
 	{
 		uint64_t commits = 0;
@@ -141,7 +144,12 @@ private:
 	static VkImageLayout RequiredLayout( const Resource& resource, bool storage );
 
 	ALResult AllocateSet( Tr2PrimaryRenderContextAL& owner, VkDescriptorSetLayout layout, VkDescriptorSet& set ) throw();
-	ALResult WriteSet( Tr2PrimaryRenderContextAL& owner, VkDescriptorSet set ) throw();
+	// Fills the scratch writes with the current program's descriptors, for a set not named
+	// yet, and m_key with what identifies them: the layout, then per write its binding, type,
+	// count and descriptor handles.
+	void ResolveSet( Tr2PrimaryRenderContextAL& owner, VkDescriptorSetLayout layout ) throw();
+	// Writes the resolved descriptors into `set`.
+	void WriteSet( Tr2PrimaryRenderContextAL& owner, VkDescriptorSet set ) throw();
 
 	Resource m_srvs[Tr2RenderContextEnum::SHADER_TYPE_COUNT * Tr2RegisterMapAL::MAX_RESOURCES_IN_STAGE];
 	Resource m_uavs[Tr2RenderContextEnum::SHADER_TYPE_COUNT * Tr2RegisterMapAL::MAX_RESOURCES_IN_STAGE];
@@ -159,6 +167,16 @@ private:
 
 	// One group of descriptor pools per frame in flight (Tr2DescriptorPoolGroupsVulkan.h).
 	Tr2DescriptorPoolGroups m_pools;
+
+	// ResolveSet's output, kept between commits so a commit allocates nothing once they have
+	// grown to the largest program's size. The writes point into the info vectors.
+	std::vector<VkWriteDescriptorSet> m_writes;
+	std::vector<VkDescriptorImageInfo> m_imageInfos;
+	std::vector<VkDescriptorBufferInfo> m_bufferInfos;
+	std::vector<VkBufferView> m_texelViews;
+	std::vector<VkAccelerationStructureKHR> m_accelerationStructures;
+	std::vector<VkWriteDescriptorSetAccelerationStructureKHR> m_accelerationStructureWrites;
+	std::vector<uint64_t> m_key;
 
 	Stats m_stats;
 };

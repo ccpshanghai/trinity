@@ -29,6 +29,9 @@ public:
 
 	EXPOSE_TO_BLUE();
 
+	// Puts the value and the key search position back to where a fresh copy starts.
+	void ResetForReuse();
+
 	virtual void UpdateValue( double time );
 
 	virtual Quaternion* Update( Quaternion * in, Be::Time time );

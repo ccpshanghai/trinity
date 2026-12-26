@@ -232,7 +232,8 @@ public:
 	// Desktop: set once, from the render context's capability, when the device comes up -- not
 	// queried per load. DoOpenStream runs on a loader thread and GetCaps() is main-thread-only,
 	// so a live query here would be a thread violation dressed as a capability check. On the
-	// mobile builds the substitution is always on and Set does nothing.
+	// mobile builds the substitution is always on and Set does nothing. Python's
+	// trinity.SetSubstituteKtx2ForDds also sets it, for tests on a desktop device without ASTC.
 	static void SetSubstituteKtx2ForDds( bool substitute );
 	static bool GetSubstituteKtx2ForDds();
 
@@ -246,6 +247,11 @@ public:
 	// desktop opens the .dds. Tr2LightProfileRes (the IES lookups, R16F) loads through ImageIO
 	// without being a TriTextureRes, so it calls this rather than repeating the rule.
 	static bool OpenTextureStream( const std::wstring& path, IBlueStreamPtr& stream, std::wstring& actualPath );
+
+	// "….dds" -> "….ktx2" in `substituted`, or false when `path` is not a .dds at all. The name
+	// OpenTextureStream tries first under the substitution; EveSOFDNA asks for the same name when it
+	// checks whether a texture variant exists.
+	static bool SubstituteKtx2ForDdsInPath( const std::wstring& path, std::wstring& substituted );
 
 private:
 	// The path actually opened. Empty unless the substitution above found a .ktx2, in which case

@@ -153,6 +153,76 @@ TEST_F( RenderTarget, CanLockRenderTargetMipLevel )
 
 
 
+#if ( TRINITY_PLATFORM == TRINITY_VULKAN )
+namespace
+{
+// Clears a small target and records a readback of it, as a pick does.
+void ClearAndReadBack( Tr2ReadbackAL& readback, uint32_t argb, Tr2PrimaryRenderContextAL& renderContext )
+{
+	Tr2TextureAL rt;
+	ASSERT_HRESULT_SUCCEEDED( rt.Create( Tr2BitmapDimensions( 4, 4, 1, PIXEL_FORMAT_B8G8R8A8_UNORM ), Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.PushRenderTarget() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetRenderTarget( rt ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.PushDepthStencil() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.SetDepthStencil( Tr2TextureAL() ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.Clear( CLEARFLAGS_TARGET, argb, 1.0f ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.PopDepthStencil() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext.PopRenderTarget() );
+	readback = rt.CreateReadback( Tr2TextureSubresource( 0 ), renderContext );
+	ASSERT_TRUE( readback.IsValid() );
+}
+
+void ExpectFirstTexel( Tr2ReadbackAL& readback, uint32_t argb, Tr2PrimaryRenderContextAL& renderContext )
+{
+	const void* data = nullptr;
+	uint32_t pitch = 0;
+	ASSERT_HRESULT_SUCCEEDED( readback.Map( data, pitch, renderContext ) );
+	ASSERT_NE( nullptr, data );
+	EXPECT_LE( 4 * 4u, pitch );
+	EXPECT_EQ( argb, *static_cast<const uint32_t*>( data ) );
+}
+}
+
+// The immediate picks map a readback in the frame that recorded it, several times a frame. The
+// flush that answers one of them must not make the next one look finished.
+TEST_F( RenderTarget, MappingAReadbackOfTheRecordingFrameWaitsForIt )
+{
+	ENSURE_GPU_OR_SKIP
+	for( uint32_t frame = 0; frame < 2; ++frame )
+	{
+		for( uint32_t argb : { 0xff102030u, 0xff405060u, 0xff708090u } )
+		{
+			Tr2ReadbackAL readback;
+			ASSERT_NO_FATAL_FAILURE( ClearAndReadBack( readback, argb, *renderContext ) );
+			EXPECT_FALSE( readback.IsReady( *renderContext ) );
+			ExpectFirstTexel( readback, argb, *renderContext );
+			EXPECT_TRUE( readback.IsReady( *renderContext ) );
+		}
+		ASSERT_HRESULT_SUCCEEDED( renderContext->Present() );
+	}
+}
+
+// The async picks ask IsReady first. Neither the question nor the Map after it may stall, even in
+// a frame that was flushed before the copy.
+TEST_F( RenderTarget, AReadbackPolledWithIsReadyNeverFlushesTheFrame )
+{
+	ENSURE_GPU_OR_SKIP
+	const uint32_t argb = 0xffa0b0c0u;
+	ASSERT_HRESULT_SUCCEEDED( renderContext->FlushAndSyncVulkan() );
+	const uint64_t flushes = renderContext->GetRecordingPointVulkan().flushCount;
+	Tr2ReadbackAL readback;
+	ASSERT_NO_FATAL_FAILURE( ClearAndReadBack( readback, argb, *renderContext ) );
+	EXPECT_FALSE( readback.IsReady( *renderContext ) );
+	for( uint32_t frame = 0; frame < 16 && !readback.IsReady( *renderContext ); ++frame )
+	{
+		ASSERT_HRESULT_SUCCEEDED( renderContext->Present() );
+	}
+	ASSERT_TRUE( readback.IsReady( *renderContext ) );
+	ExpectFirstTexel( readback, argb, *renderContext );
+	EXPECT_EQ( flushes, renderContext->GetRecordingPointVulkan().flushCount );
+}
+#endif
+
 TEST_F( RenderTarget, CannotCreateCpuReadableMsaaRenderTarget )
 {
 	Tr2TextureAL rt;

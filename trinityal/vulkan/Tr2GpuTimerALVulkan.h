@@ -18,7 +18,6 @@ namespace TrinityALImpl
 	public:
 		Tr2GpuTimerAL() :
 			m_queryPool( VK_NULL_HANDLE ),
-			m_frameNumber( 0 ),
 			m_owner( nullptr ),
 			m_lastTime( -1.0f ),
 			m_state( UNINITIALIZED )
@@ -79,7 +78,7 @@ namespace TrinityALImpl
 
 		bool Begin( Tr2RenderContextAL& renderContext )
 		{
-			if( !m_queryPool || m_state != READY || !renderContext.m_commandBuffer )
+			if( !m_queryPool || m_state != READY || !renderContext.m_commandBuffer || renderContext.IsPrepareOnlyVulkan() )
 			{
 				return false;
 			}
@@ -104,7 +103,7 @@ namespace TrinityALImpl
 				return;
 			}
 			vkCmdWriteTimestamp( renderContext.m_commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_queryPool, 1 );
-			m_frameNumber = m_owner->GetRecordingFrameNumber();
+			m_ended = m_owner->GetRecordingPointVulkan();
 			m_state = END_ISSUED;
 		}
 
@@ -117,7 +116,7 @@ namespace TrinityALImpl
 			{
 				return m_lastTime;
 			}
-			if( m_owner->GetRenderedFrameNumber() < m_frameNumber )
+			if( !m_owner->IsFinishedVulkan( m_ended ) )
 			{
 				return m_lastTime;
 			}
@@ -178,7 +177,7 @@ namespace TrinityALImpl
 
 		VkQueryPool m_queryPool;
 		float m_timestampPeriod;
-		uint64_t m_frameNumber;
+		RecordingPointVulkan m_ended;
 		Tr2PrimaryRenderContextAL* m_owner;
 		float m_lastTime;
 		State m_state;

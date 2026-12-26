@@ -6,7 +6,10 @@
 
 #include "UtilitiesVulkan.h"
 #include <string>
+#include <string_view>
+#include <functional>
 #include <algorithm>
+#include <atomic>
 #include "ALResult.h"
 #include "Tr2PrimaryRenderContextVulkan.h"
 
@@ -174,10 +177,15 @@ namespace TrinityALImpl
 		}
 	}
 
-	ALResult AllocateMemory( VkDeviceMemory& memory, const VkMemoryRequirements& memoryRequirements, VkMemoryPropertyFlagBits memoryProperty, Tr2PrimaryRenderContextAL& renderContext )
+	ALResult AllocateMemory( VkDeviceMemory& memory, const VkMemoryRequirements& memoryRequirements, VkMemoryPropertyFlagBits memoryProperty, Tr2PrimaryRenderContextAL& renderContext, VkMemoryAllocateFlags allocateFlags )
 	{
 		VkPhysicalDeviceMemoryProperties memoryProperties;
 		vkGetPhysicalDeviceMemoryProperties( renderContext.m_physicalDevice, &memoryProperties );
+
+		// Chained only when a flag is asked for, so every allocation that asks for none is
+		// the same call it always was.
+		VkMemoryAllocateFlagsInfo flagsInfo = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO };
+		flagsInfo.flags = allocateFlags;
 
 		for( uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i )
 		{
@@ -186,7 +194,7 @@ namespace TrinityALImpl
 
 				VkMemoryAllocateInfo memory_allocate_info = {
 					VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-					nullptr,
+					allocateFlags ? &flagsInfo : nullptr,
 					memoryRequirements.size,
 					i
 				};
@@ -221,8 +229,60 @@ namespace TrinityALImpl
 		VkMemoryRequirements memoryRequirements;
 		vkGetBufferMemoryRequirements( renderContext.m_device, buffer, &memoryRequirements );
 
-		CR_RETURN_HR( AllocateMemory( memory, memoryRequirements, memoryProperty, renderContext ) );
-		return Vk2Al( vkBindBufferMemory( renderContext.m_device, buffer, memory, 0 ) );
+		// A buffer whose address will be taken must live in memory allocated with
+		// DEVICE_ADDRESS (VUID-vkBindBufferMemory-bufferDeviceAddress-03339). Only buffers on
+		// a device that supports ray tracing ask for that usage (Tr2BufferAL::Create under the
+		// cap, and the Tr2Rt*ALVulkan classes), so this is the one place the flag is decided.
+		const VkMemoryAllocateFlags allocateFlags = ( usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT ) ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT : 0;
+		ALResult hr = S_OK;
+		CR( hr = AllocateMemory( memory, memoryRequirements, memoryProperty, renderContext, allocateFlags ) );
+		if( SUCCEEDED( hr ) )
+		{
+			hr = Vk2Al( vkBindBufferMemory( renderContext.m_device, buffer, memory, 0 ) );
+		}
+		if( FAILED( hr ) )
+		{
+			// Never used by the GPU, so released at once; the caller gets null handles back
+			// rather than a buffer it would have to know to destroy.
+			vkDestroyBuffer( renderContext.m_device, buffer, nullptr );
+			vkFreeMemory( renderContext.m_device, memory, nullptr );
+			buffer = VK_NULL_HANDLE;
+			memory = VK_NULL_HANDLE;
+		}
+		return hr;
+	}
+
+	ALResult CreatePooledBufferVulkan( VkBuffer& buffer, MemoryRangeVulkan& range, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags memoryProperty, MemoryUsageVulkan memoryUsage, Tr2PrimaryRenderContextAL& renderContext )
+	{
+		buffer = VK_NULL_HANDLE;
+		range = MemoryRangeVulkan();
+
+		VkBufferCreateInfo createInfo = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+		createInfo.size = size;
+		createInfo.usage = usage;
+		createInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		CR_RETURN_HR( Vk2Al( vkCreateBuffer( renderContext.m_device, &createInfo, nullptr, &buffer ) ) );
+
+		VkMemoryRequirements memoryRequirements;
+		vkGetBufferMemoryRequirements( renderContext.m_device, buffer, &memoryRequirements );
+
+		// The same DEVICE_ADDRESS rule as CreateBuffer; the pools keep such memory apart.
+		const VkMemoryAllocateFlags allocateFlags = ( usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT ) ? VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT : 0;
+		TrinityALImpl::Tr2MemoryBlocksVulkan& blocks = renderContext.GetMemoryBlocksVulkan();
+		ALResult hr = blocks.Allocate( renderContext, memoryRequirements, memoryProperty, allocateFlags, memoryUsage, range );
+		if( SUCCEEDED( hr ) )
+		{
+			hr = Vk2Al( vkBindBufferMemory( renderContext.m_device, buffer, range.memory, range.offset ) );
+		}
+		if( FAILED( hr ) )
+		{
+			// Never used by the GPU, so released at once.
+			vkDestroyBuffer( renderContext.m_device, buffer, nullptr );
+			blocks.Free( renderContext.m_device, range );
+			buffer = VK_NULL_HANDLE;
+			range = MemoryRangeVulkan();
+		}
+		return hr;
 	}
 
 	bool DrawLogEnabledVulkan()
@@ -232,6 +292,27 @@ namespace TrinityALImpl
 			return value && value[0] == '1';
 		}();
 		return enabled;
+	}
+
+	uint32_t BindingStatsWindowVulkan()
+	{
+		static const uint32_t frames = []{
+			const char* value = getenv( "TRINITY_BINDING_STATS" );
+			const long parsed = value ? strtol( value, nullptr, 10 ) : 0;
+			return parsed > 0 ? uint32_t( parsed ) : uint32_t( 0 );
+		}();
+		return frames;
+	}
+
+	uint64_t HashBytesVulkan( const void* data, size_t size )
+	{
+		return uint64_t( std::hash<std::string_view>()( std::string_view( static_cast<const char*>( data ), size ) ) );
+	}
+
+	uint64_t NewObjectIdVulkan()
+	{
+		static std::atomic<uint64_t> s_lastId( 0 );
+		return ++s_lastId;
 	}
 
 	namespace
@@ -396,6 +477,20 @@ namespace TrinityALImpl
 		}
 	}
 
+	VkFormat GetImageFormatVulkan( Tr2RenderContextEnum::PixelFormat format, VkPhysicalDevice physicalDevice )
+	{
+		const VkFormat vkFormat = GetVulkanFormat( format );
+		if( vkFormat != VK_FORMAT_D24_UNORM_S8_UINT )
+		{
+			return vkFormat;
+		}
+		VkFormatProperties properties = {};
+		vkGetPhysicalDeviceFormatProperties( physicalDevice, vkFormat, &properties );
+		return ( properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT )
+			? vkFormat
+			: VK_FORMAT_D32_SFLOAT_S8_UINT;
+	}
+
 	VkImageAspectFlags GetAspectMaskVulkan( VkFormat format )
 	{
 		switch( format )
@@ -457,7 +552,7 @@ namespace TrinityALImpl
 			nullptr,
 			flags,
 			imageType,
-			GetVulkanFormat( desc.GetFormat() ),
+			GetImageFormatVulkan( desc.GetFormat(), renderContext.m_physicalDevice ),
 			{ desc.GetWidth(), desc.GetHeight(), desc.GetDepth() },
 			desc.GetTrueMipCount(),
 			desc.GetArraySize(),

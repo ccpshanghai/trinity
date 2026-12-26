@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include "Tr2Renderer.h"
@@ -22,6 +23,7 @@ bool Tr2Renderer::m_disableGeometryLoad = false;
 bool Tr2Renderer::m_disableTextureLoad = false;
 bool Tr2Renderer::m_disableEffectLoad = false;
 bool Tr2Renderer::m_disableAsyncLoad = false;
+bool Tr2Renderer::s_preparingPipelines = false;
 
 extern unsigned long long g_currentFrameCounter;
 
@@ -849,14 +851,34 @@ bool Tr2Renderer::DrawTexture( Tr2RenderContext& renderContext, Tr2Material* eff
 // "skipped for the whole run" are the benign and the fatal reading of the same first line, and
 // only the second line tells them apart. All three RunComputeShader functions report this way;
 // the technique-name overload and the indirect variant used to skip without a word.
+//
+// Thread-safe, at most MAX_SKIPPING materials at a time, and never destroyed: a static
+// destructor may log at exit after another module's finalizers ran.
 // --------------------------------------------------------------------------------------
 namespace
 {
-std::map<const Tr2Material*, uint32_t> s_computeSkipping;
+struct ComputeSkipping
+{
+	std::mutex mutex;
+	std::map<const Tr2Material*, uint32_t> materials;
+};
+
+ComputeSkipping& GetComputeSkipping()
+{
+	static ComputeSkipping* s_skipping = new ComputeSkipping();
+	return *s_skipping;
+}
 
 void NoteComputeSkipped( const Tr2Material* effect, const char* what )
 {
-	auto inserted = s_computeSkipping.emplace( effect, 0u );
+	static const size_t MAX_SKIPPING = 256;
+	auto& skipping = GetComputeSkipping();
+	std::lock_guard<std::mutex> lock( skipping.mutex );
+	if( skipping.materials.size() >= MAX_SKIPPING && !skipping.materials.count( effect ) )
+	{
+		return;
+	}
+	auto inserted = skipping.materials.emplace( effect, 0u );
 	if( inserted.second )
 	{
 		const Tr2Effect* asEffect = dynamic_cast<const Tr2Effect*>( effect );
@@ -869,15 +891,17 @@ void NoteComputeSkipped( const Tr2Material* effect, const char* what )
 
 void NoteComputeResumed( const Tr2Material* effect )
 {
-	auto found = s_computeSkipping.find( effect );
-	if( found == s_computeSkipping.end() )
+	auto& skipping = GetComputeSkipping();
+	std::lock_guard<std::mutex> lock( skipping.mutex );
+	auto found = skipping.materials.find( effect );
+	if( found == skipping.materials.end() )
 	{
 		return;
 	}
 	const Tr2Effect* asEffect = dynamic_cast<const Tr2Effect*>( effect );
 	CCP_LOG( "Tr2Renderer::RunComputeShader: dispatch resumed after %u skipped: %s", found->second,
 			 asEffect && asEffect->GetEffectPathName() ? asEffect->GetEffectPathName() : "(not a Tr2Effect)" );
-	s_computeSkipping.erase( found );
+	skipping.materials.erase( found );
 }
 }
 
@@ -977,6 +1001,60 @@ void EndDispatchFrame()
 }
 }
 
+namespace
+{
+// Why Tr2Renderer::RunComputeShader dispatched nothing although the material has a shader. A
+// material without one is NoteComputeSkipped's.
+enum class ComputeSkip
+{
+	DISPATCH_FAILED,
+	NO_COMPUTE_PASS,
+	COUNT
+};
+
+// One line per (reason, material), the first time, as Tr2Blitter does: a compute pass that is
+// skipped leaves its output texture holding whatever the pool last put there, and the pass that
+// samples it next has no way of knowing. Bounded: past MAX_LOGGED materials for a reason it says
+// so once and records no more. Keyed by address, so a material freed and another allocated at the
+// same address is not named again -- acceptable for a diagnostic. Thread-safe; the state is never
+// destroyed (a static destructor may log at exit after another module's finalizers ran).
+void LogComputeSkipOnce( ComputeSkip reason, const Tr2Material* material )
+{
+	static const size_t MAX_LOGGED = 256;
+	struct State
+	{
+		std::mutex mutex;
+		std::set<const Tr2Material*> logged[size_t( ComputeSkip::COUNT )];
+	};
+	static State* s_state = new State();
+	{
+		std::lock_guard<std::mutex> lock( s_state->mutex );
+		auto& logged = s_state->logged[size_t( reason )];
+		if( logged.size() >= MAX_LOGGED || !logged.insert( material ).second )
+		{
+			return;
+		}
+		if( logged.size() == MAX_LOGGED )
+		{
+			CCP_LOGERR( "Tr2Renderer::RunComputeShader: %u materials logged for one reason; further ones are not", unsigned( MAX_LOGGED ) );
+		}
+	}
+	const Tr2Effect* asEffect = dynamic_cast<const Tr2Effect*>( material );
+	const char* path = asEffect && asEffect->GetEffectPathName() ? asEffect->GetEffectPathName() : "(not a Tr2Effect)";
+	switch( reason )
+	{
+	case ComputeSkip::DISPATCH_FAILED:
+		CCP_LOGERR( "Tr2Renderer::RunComputeShader: the dispatch failed: %s", path );
+		break;
+	case ComputeSkip::NO_COMPUTE_PASS:
+		CCP_LOGERR( "Tr2Renderer::RunComputeShader: nothing dispatched, technique 0 has no compute pass: %s", path );
+		break;
+	default:
+		break;
+	}
+}
+}
+
 // --------------------------------------------------------------------------------------
 // Description:
 //   Execute compute shaders in all passes of the specified effect. The function will
@@ -1022,7 +1100,14 @@ bool Tr2Renderer::RunComputeShader( Tr2Material* effect,
 		{
 			shader->ApplyAllStateForPass( 0, i, renderContext );
 			effect->ApplyMaterialDataForPass( 0, i, renderContext );
-			CR_RETURN_VAL( renderContext.RunComputeShader( groupDimX, groupDimY, groupDimZ ), false );
+			if( FAILED( renderContext.RunComputeShader( groupDimX, groupDimY, groupDimZ ) ) )
+			{
+				// The AL refused the dispatch (on Vulkan: the material's resource set did not
+				// build, so a parameter the shader reads is unset). Named here, because the AL
+				// cannot say which effect it was.
+				LogComputeSkipOnce( ComputeSkip::DISPATCH_FAILED, effect );
+				return false;
+			}
 			NoteDispatch( effect, technique.name.c_str(), "direct" );
 			result = true;
 		}
@@ -1035,14 +1120,8 @@ bool Tr2Renderer::RunComputeShader( Tr2Material* effect,
 		// all fall back to a Clear or a `_no_effect_ps` technique -- and the output texture
 		// the caller hands on is then never written. Silent until 2026-09-11, when it was the
 		// EVE scene's whole frame on Vulkan: the tonemapper read an unwritten sharpening
-		// output and painted black. Once per material.
-		static std::set<const Tr2Material*> logged;
-		if( logged.insert( effect ).second )
-		{
-			const Tr2Effect* asEffect = dynamic_cast<const Tr2Effect*>( effect );
-			CCP_LOGERR( "Tr2Renderer::RunComputeShader: nothing dispatched, technique 0 has no compute pass: %s",
-						asEffect && asEffect->GetEffectPathName() ? asEffect->GetEffectPathName() : "(not a Tr2Effect)" );
-		}
+		// output and painted black.
+		LogComputeSkipOnce( ComputeSkip::NO_COMPUTE_PASS, effect );
 	}
 	return result;
 }
@@ -1364,10 +1443,15 @@ bool Tr2Renderer::IsTextureToResize( const char* filename )
 	return true;
 }
 
+// Low-quality rendering without the low shader model: objects marked hideOnLowQuality hide, scene
+// static particles and damage debris stay off, and the shaders stay as they are. Quality presets
+// (trinity.ApplyQualityPreset) set it for small screens.
+bool g_forceLowQuality = false;
+TRI_REGISTER_SETTING( "forceLowQuality", g_forceLowQuality );
+
 bool Tr2Renderer::IsLowQuality( void )
 {
-	// is this low quality rendering? Decide here
-	return ( GetShaderModel() <= TR2SM_3_0_LO );
+	return g_forceLowQuality || GetShaderModel() <= TR2SM_3_0_LO;
 }
 
 unsigned int Tr2Renderer::GetPerFrameVSStartRegister()

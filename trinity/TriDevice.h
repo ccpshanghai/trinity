@@ -8,6 +8,12 @@
 #include "include/ITriDevice.h"
 #include "TriViewport.h"
 #include <upscaling/Tr2UpscalingAL.h>
+#include <map>
+#include <memory>
+
+// Invoke canonical names of AL enums in hooked signatures (trinityal cannot include Blue).
+BLUE_INVOKE_CANONICAL_NAME( Tr2UpscalingAL::Technique, "Tr2UpscalingAL::Technique" );
+BLUE_INVOKE_CANONICAL_NAME( Tr2UpscalingAL::Setting, "Tr2UpscalingAL::Setting" );
 
 BLUE_DECLARE_INTERFACE( ITr2Scene );
 BLUE_DECLARE_INTERFACE( ITr2Updateable );
@@ -16,6 +22,7 @@ BLUE_DECLARE( TriCurveSet );
 BLUE_DECLARE_VECTOR( TriCurveSet );
 BLUE_DECLARE( Tr2RenderJobs );
 BLUE_DECLARE( Tr2RenderTargetGrabber );
+struct TriDeviceBufferRingProbe;
 
 struct Tr2UpscalingTechniqueInfo
 {
@@ -229,9 +236,47 @@ private:
 
 	void HandleRenderTick( Be::Time realTime, Be::Time simTime );
 
+	// The technique, setting and frame generation flag of an upscaling request or of what the
+	// render context applied.
+	struct UpscalingState
+	{
+		Tr2UpscalingAL::Technique technique = Tr2UpscalingAL::Technique::NONE;
+		Tr2UpscalingAL::Setting setting = Tr2UpscalingAL::Setting::NATIVE;
+		bool frameGeneration = false;
+
+		bool operator==( const UpscalingState& other ) const
+		{
+			return technique == other.technique && setting == other.setting && frameGeneration == other.frameGeneration;
+		}
+		bool operator!=( const UpscalingState& other ) const
+		{
+			return !( *this == other );
+		}
+	};
+
 	void UpdateAvailableUpscalingTechniques();
+	// Hands the requested state to the render context, which builds it at once on a live device and
+	// at device creation otherwise, and reads back what it applied.
 	void CreateUpscalingTechnique( uint32_t adapter );
+	// Copies the technique, setting and frame generation flag the render context applied.
+	void ReadUpscalingSetup();
+	UpscalingState GetAppliedUpscaling() const;
+	// Requests an upscaler; the render tick applies it. With the setting upscalingRequestChecks on
+	// (the default):
+	// - once the supported techniques are known, a technique they do not list (other than NONE)
+	//   is refused and logged, and the current upscaler keeps running;
+	// - the setting and frame generation are sanitised for the technique as the render context would;
+	// - a request equal to the last one does nothing.
+	// Off, every request differing from the applied state is passed on, as the render context's
+	// refusals read back as NONE.
 	void SetUpscaling( Tr2UpscalingAL::Technique technique, Tr2UpscalingAL::Setting setting, bool frameGeneration );
+	// The request sanitised for the supported techniques; false when they are known and do not list
+	// the technique. Before they are known the request comes back as it is.
+	bool SanitiseUpscalingRequest( UpscalingState& request ) const;
+	// At device creation, after the supported techniques are listed: a kept request the device
+	// cannot run is dropped (logged), otherwise it is sanitised, and the next tick applies a
+	// difference.
+	void ValidateUpscalingRequest();
 
 	uint32_t CreateUpscalingContext( uint32_t displayWidth, uint32_t displayHeight, Tr2RenderContextEnum::PixelFormat sourceFormat, Tr2RenderContextEnum::DepthStencilFormat depthFormat, bool allowFramegen, Be::Optional<uint32_t> existingContext );
 	void DeleteUpscalingContext( uint32_t contextID );
@@ -242,6 +287,9 @@ private:
 	Vector2 GetRenderResolution( uint32_t upscalingContextId );
 	PTr2UpscalingTechniqueInfoStructureList m_supportedUpscalingTechniques;
 
+	// ProbeBufferRing's buffers and readbacks; null while no probe runs. Defined only on Vulkan.
+	std::shared_ptr<TriDeviceBufferRingProbe> m_bufferRingProbe;
+
 	bool SetPresentParameters( unsigned adapter, const Tr2PresentParametersAL& pp );
 
 	// Hand the device a new native window and rebuild presentation on it. Android hands the
@@ -251,6 +299,91 @@ private:
 	// callback (M6 second-half spec §6.1). Elsewhere the handle never changes and this is a
 	// same-handle rebuild -- a resize's cost, and no more.
 	bool SetOutputWindow( Tr2WindowHandle window );
+
+	// Rebuild presentation at a new back buffer size on the same window. A Wayland surface
+	// dictates no extent (currentExtent 0xFFFFFFFF), so the Vulkan AL takes the swapchain's size
+	// from the present parameters (Tr2PrimaryRenderContextVulkan.cpp, ChooseSwapChainExtent) and
+	// only this call makes the back buffer follow the window. Where the surface dictates the
+	// extent (Win32, Android) it keeps width/height and size-derived resources in step. The
+	// sequence is RefreshDeviceResources' (release, SetPresentParameters, prepare); the record
+	// (present parameters, width, height, viewport) changes only on success.
+	bool SetBackBufferSize( int32_t width, int32_t height );
+
+	// The swapchain's present mode as the AL chose it for presentationInterval among the modes the
+	// surface offers: "IMMEDIATE", "MAILBOX", "FIFO" or "FIFO_RELAXED" (Vulkan); "" while there is no
+	// swapchain and on the other backends. presentationInterval is what was asked for, this what was
+	// got (a surface may offer FIFO only). A change of presentationInterval takes effect at the next
+	// rebuild of presentation (RefreshDeviceResources, SetBackBufferSize, SetOutputWindow).
+	std::string GetPresentMode();
+
+	// What the vertex/index-buffer rings did at their slot cap (the setting vulkanRenameSlotCap)
+	// since the device was created or ResetBufferRingOverflows, by key: vertexWaits, vertexSpills
+	// and vertexOverwrites. A wait blocked on the frame that last took the slot; a spill gave the
+	// ring a fresh allocation because the slot belongs to the frame being recorded; an overwrite
+	// reused a busy slot, which happens only with the setting vulkanBufferRingNoOverwrite off.
+	// constantWaits, constantSpills and constantOverwrites are always 0: constant buffers have no
+	// ring. Empty on backends other than Vulkan.
+	std::map<std::string, uint64_t> GetBufferRingOverflows();
+	// One entry of GetBufferRingOverflows by key, for callers that cannot take a dictionary;
+	// 0 for an unknown key.
+	uint64_t GetBufferRingOverflowCount( const std::string& key );
+	void ResetBufferRingOverflows();
+
+	// A check that the GPU reads what a buffer held when the command was recorded, whatever is
+	// written to it later. Each call writes one probe buffer of `kind` `locks` times ("constant": a
+	// constant buffer, committed to the frame's constant memory as a draw does; "vertex": a renaming
+	// vertex buffer's MapForWriting), each time with a stamp no other lock wrote, and records a GPU
+	// copy of the contents right after each write. The probe's buffers live until
+	// CheckBufferRingProbe, so calls in several frames share them. Returns the blocks of constant
+	// memory the frame holds after the call ("constant") or the ring's slot count ("vertex"), or -1
+	// (logged) for an unknown kind, no recording frame, a failed lock or a backend other than
+	// Vulkan. Main thread, from Python between frames.
+	int32_t ProbeBufferRing( const std::string& kind, uint32_t locks );
+	// Waits for every copy ProbeBufferRing recorded (a FlushAndSyncVulkan) and returns how many
+	// copies read another stamp than their lock wrote; 0 means nothing was overwritten. Ends the
+	// probe. -1 (logged) when nothing was probed or a readback failed.
+	int32_t CheckBufferRingProbe();
+
+	// The Vulkan buffer memory the device holds now (Tr2MemoryBlocksVulkan), by key:
+	// - blocks, blockBytes: the shared blocks and their size;
+	// - subAllocations, subAllocatedBytes: buffers whose memory is a range of a block;
+	// - dedicatedAllocations, dedicatedBytes: buffers with an allocation of their own (setting
+	//   vulkanSubAllocation off when they were created, or no block could be had);
+	// - the same four buffer counts per usage, prefixed vertex, index, constant or other, for
+	//   example vertexSubAllocations and constantDedicatedBytes. constant counts the blocks of
+	//   constant memory the frames share; constant buffers themselves are CPU memory and not counted.
+	// Buffers only: images and the device's own upload and scratch memory are not counted. Empty
+	// on backends other than Vulkan.
+	std::map<std::string, uint64_t> GetVulkanMemoryStats();
+	// One entry of GetVulkanMemoryStats by key, for callers that cannot take a dictionary; 0 for an
+	// unknown key.
+	uint64_t GetVulkanMemoryStat( const std::string& key );
+
+	// The pipelines the device created lazily, at their first draw or dispatch, since it was created
+	// or ResetPipelineStats, by key:
+	// - graphics, compute: every pipeline created;
+	// - preparedGraphics, preparedCompute: those created in prepare-only mode
+	//   (EveSpaceSceneRenderDriver.Prewarm);
+	// - graphicsCached: the graphics pipelines the device holds now, whoever created them (not reset).
+	// Empty on backends other than Vulkan.
+	std::map<std::string, uint64_t> GetPipelineStats();
+	// One entry of GetPipelineStats by key, for callers that cannot take a dictionary; 0 for an
+	// unknown key.
+	uint64_t GetPipelineStat( const std::string& key );
+	void ResetPipelineStats();
+
+	// Sizes the Vulkan buffer rings ahead of a load, so its first frames do not grow them. Each
+	// argument 0 leaves its part alone:
+	// - constantSlots: accepted and does nothing, because constant buffers have no ring;
+	// - vertexSlots: the slots a renaming vertex or index buffer starts with, for buffers created
+	//   from then on (default 4; at least 2, at most the setting vulkanRenameSlotCap);
+	// - uploadBytes: each frame slot's upload memory grows to at least this many bytes now and
+	//   never shrinks below it;
+	// - descriptorPools: each frame slot gets at least this many constant descriptor pools now.
+	// Holds until the device is destroyed. Returns false (logged) when the device cannot grow the
+	// memory or pools, and on backends other than Vulkan; true and nothing done with the setting
+	// renderWarmup off. Main thread, from Python while a frame is recording.
+	bool ReserveBufferRings( uint32_t constantSlots, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools );
 
 	static void LogAllLiveResources( Tr2ALMemoryTypes flags = AL_MEMORY_VIDEO | AL_MEMORY_MANAGED );
 
@@ -287,10 +420,20 @@ private:
 
 	bool mDeviceLost;
 
+	// A request is waiting for the render tick.
 	bool m_upscalingChanged;
+	// What the render context applied (the Blue attributes upscalingTechnique, upscalingSetting
+	// and frameGeneration).
 	Tr2UpscalingAL::Technique m_upscalingTechnique;
 	Tr2UpscalingAL::Setting m_upscalingSetting;
 	bool m_upscalingWithFrameGeneration;
+	// The last request SetUpscaling accepted, sanitised; what the next build asks for.
+	UpscalingState m_upscalingRequest;
+	// m_supportedUpscalingTechniques was listed for a live device (or for the FSR1-only setting),
+	// so an empty list means that nothing is supported.
+	bool m_supportedUpscalingTechniquesKnown = false;
+	// ResetDevice calls that ran, since the process started (Blue attribute deviceResetCount).
+	uint32_t m_deviceResetCount = 0;
 
 	int m_minimumModelLOD;
 

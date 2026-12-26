@@ -9,6 +9,9 @@
 #include "Tr2ShaderALVulkan.h"
 #include "Tr2ShaderBindingABIVulkan.h"
 #include "UtilitiesVulkan.h"
+#include "ALLog.h"
+
+#include <atomic>
 
 
 using namespace Tr2RenderContextEnum;
@@ -69,13 +72,39 @@ namespace
 	// kinds; why b and u can share block 0; what Tasks 4e and 4f got wrong).
 }
 
+CCP_STATS_DECLARE( constantProgramsDynamic, "Trinity/AL/constantProgramsDynamic", false, CST_COUNTER_LOW, "Shader programs created with set 0 UNIFORM_BUFFER_DYNAMIC." );
+CCP_STATS_DECLARE( constantProgramsStatic, "Trinity/AL/constantProgramsStatic", false, CST_COUNTER_LOW, "Shader programs with constants created with set 0 UNIFORM_BUFFER." );
+
+namespace
+{
+	std::atomic<uint32_t> s_constantProgramsDynamic( 0 );
+	std::atomic<uint32_t> s_constantProgramsStatic( 0 );
+	std::atomic<bool> s_staticReasonLogged( false );
+
+	// Counts a program with constants by its set-0 path. The log names the counts whenever their
+	// sum reaches a power of two, so a device log carries a running tally without a line per
+	// program; the first program kept on UNIFORM_BUFFER while dynamic constants are on is named
+	// with its reason.
+	void CountConstantPathVulkan( bool dynamic, uint32_t bindings, const char* unfit, const Tr2PrimaryRenderContextAL& renderContext )
+	{
+		const uint32_t dynamicCount = dynamic ? ++s_constantProgramsDynamic : s_constantProgramsDynamic.load();
+		const uint32_t staticCount = dynamic ? s_constantProgramsStatic.load() : ++s_constantProgramsStatic;
+		CCP_STATS_SET( constantProgramsDynamic, dynamicCount );
+		CCP_STATS_SET( constantProgramsStatic, staticCount );
+		if( !dynamic && renderContext.DynamicConstantsEnabledVulkan() && !s_staticReasonLogged.exchange( true ) )
+		{
+			CCP_AL_LOGNOTICE( "vulkan: a program with %u constant bindings keeps set 0 UNIFORM_BUFFER: %s", bindings, unfit );
+		}
+		const uint32_t total = dynamicCount + staticCount;
+		if( ( total & ( total - 1 ) ) == 0 )
+		{
+			CCP_AL_LOGNOTICE( "vulkan: set 0 programs: %u UNIFORM_BUFFER_DYNAMIC, %u UNIFORM_BUFFER", dynamicCount, staticCount );
+		}
+	}
+}
+
 namespace TrinityALImpl
 {
-	VkDescriptorType DescriptorTypeVulkan( Tr2ShaderRegisterAL::RegisterType registerType )
-	{
-		return GetDescriptorType( registerType );
-	}
-
 	Tr2ShaderProgramAL::Tr2ShaderProgramAL()
 		:m_owner( nullptr ),
 		m_resourceLayout( VK_NULL_HANDLE ),
@@ -199,11 +228,69 @@ namespace TrinityALImpl
 					resourceSetBindings.push_back( binding );
 				}
 
-				RegisterInput ri = { binding.binding, static_cast<uint32_t>( shaders[i].GetType() ), it->registerIndex, arrayCount, it->registerType };
+				RegisterInput ri = { binding.binding, static_cast<uint32_t>( shaders[i].GetType() ), it->registerIndex, arrayCount, it->registerType, binding.descriptorType, false };
 				m_registerInput.push_back( ri );
 			}
 		}
 
+		FORWARD_HR( CreateLayoutsVulkan( resourceSetBindings, constantBindings, poolCounts, ConstantPathVulkan::DYNAMIC_WHERE_FIT, renderContext ) );
+		m_owner = &renderContext;
+		m_id = NewObjectIdVulkan();
+
+		m_registerMap = Tr2RegisterMapAL( shaders, count );
+
+		return S_OK;
+	}
+
+
+	const char* Tr2ShaderProgramAL::DynamicConstantsUnfitVulkan( const std::vector<VkDescriptorSetLayoutBinding>& constantBindings,
+																  const Tr2PrimaryRenderContextAL& renderContext )
+	{
+		if( !renderContext.DynamicConstantsEnabledVulkan() )
+		{
+			return "dynamic constants are off";
+		}
+		const VkPhysicalDeviceLimits& limits = renderContext.m_physicalDeviceProperties.limits;
+		std::set<uint32_t> numbers;
+		std::map<VkShaderStageFlags, uint32_t> perStage;
+		for( auto& binding : constantBindings )
+		{
+			// A dynamic offset per array element is legal, but nothing binds a constant-buffer
+			// array element by element, so such a program keeps the path it was written for.
+			if( binding.descriptorCount != 1 )
+			{
+				return "a constant-buffer array";
+			}
+			if( !numbers.insert( binding.binding ).second )
+			{
+				return "a binding number declared twice";
+			}
+			++perStage[binding.stageFlags];
+		}
+		if( constantBindings.size() > renderContext.GetDynamicConstantLimitVulkan() )
+		{
+			return "more bindings than the dynamic limit";
+		}
+		if( constantBindings.size() > limits.maxDescriptorSetUniformBuffers )
+		{
+			return "more bindings than maxDescriptorSetUniformBuffers";
+		}
+		for( auto& stage : perStage )
+		{
+			if( stage.second > limits.maxPerStageDescriptorUniformBuffers )
+			{
+				return "more bindings in one stage than maxPerStageDescriptorUniformBuffers";
+			}
+		}
+		return nullptr;
+	}
+
+	ALResult Tr2ShaderProgramAL::CreateLayoutsVulkan( const std::vector<VkDescriptorSetLayoutBinding>& resourceSetBindings,
+													  std::vector<VkDescriptorSetLayoutBinding> constantBindings,
+													  const std::map<VkDescriptorType, uint32_t>& poolCounts,
+													  ConstantPathVulkan constantPath,
+													  Tr2PrimaryRenderContextAL& renderContext )
+	{
 		if( !resourceSetBindings.empty() )
 		{
 			VkDescriptorSetLayoutCreateInfo layoutInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0 };
@@ -218,9 +305,16 @@ namespace TrinityALImpl
 
 		if( !constantBindings.empty() )
 		{
+			const char* unfit = constantPath == ConstantPathVulkan::STATIC ? "the ray tracing global input" : DynamicConstantsUnfitVulkan( constantBindings, renderContext );
+			m_dynamicConstants = unfit == nullptr;
+			CountConstantPathVulkan( m_dynamicConstants, uint32_t( constantBindings.size() ), unfit, renderContext );
 			for( auto it = begin( constantBindings ); it != end( constantBindings ); ++it )
 			{
 				m_constantBindings.insert( it->binding );
+				if( m_dynamicConstants )
+				{
+					it->descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+				}
 			}
 
 			VkDescriptorSetLayoutCreateInfo layoutInfo = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0 };
@@ -276,10 +370,80 @@ namespace TrinityALImpl
 		};
 
 		CR_RETURN_HR( Vk2Al( vkCreatePipelineLayout( renderContext.m_device, &layoutInfo, nullptr, &m_pipelineLayout ) ) );
+		return S_OK;
+	}
+
+
+	ALResult Tr2ShaderProgramAL::CreateRtGlobalVulkan( const Tr2ShaderSignatureAL& signature,
+													   const Tr2BindingSetVulkan& accelerationStructures,
+													   const Tr2BindingSetVulkan& usedBindings,
+													   Tr2PrimaryRenderContextAL& renderContext )
+	{
+		Destroy();
+
+		if( !renderContext.IsValid() )
+		{
+			return E_INVALIDCALL;
+		}
+		// First, so that Destroy releases whatever a failure below leaves created.
 		m_owner = &renderContext;
 
-		m_registerMap = Tr2RegisterMapAL( shaders, count );
+		const VkShaderStageFlags rayTracingStages = VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR | VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR | VK_SHADER_STAGE_INTERSECTION_BIT_KHR | VK_SHADER_STAGE_CALLABLE_BIT_KHR;
+		const ShaderType bindingStage = COMPUTE_SHADER;
 
+		std::map<VkDescriptorType, uint32_t> poolCounts;
+		std::vector<VkDescriptorSetLayoutBinding> resourceSetBindings, constantBindings;
+		Tr2BindingSetVulkan declared;
+
+		for( auto it = begin( signature.registers ); it != end( signature.registers ); ++it )
+		{
+			const uint32_t set = Tr2VulkanBindingABI::DescriptorSetIndex( it->registerType );
+			const uint32_t bindingNumber = Tr2VulkanBindingABI::BindingNumber( it->registerType, it->registerIndex, bindingStage );
+			const auto key = std::make_pair( set, bindingNumber );
+			const VkDescriptorType type = accelerationStructures.count( key ) ? VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR : GetDescriptorType( it->registerType );
+			const bool constant = set == Tr2VulkanBindingABI::DESCRIPTOR_SET_CONSTANTS;
+			auto& bindings = constant ? constantBindings : resourceSetBindings;
+
+			if( !declared.insert( key ).second )
+			{
+				for( auto& existing : bindings )
+				{
+					if( existing.binding == bindingNumber && existing.descriptorType != type )
+					{
+						CCP_AL_LOGERR( "Tr2RtPipelineStateAL: global set %u binding %u is declared as two descriptor types", set, bindingNumber );
+						return E_INVALIDARG;
+					}
+				}
+				continue;
+			}
+
+			const uint32_t arrayCount = it->arrayCount ? it->arrayCount : 1;
+			VkDescriptorSetLayoutBinding binding = { bindingNumber, type, arrayCount, rayTracingStages, nullptr };
+			bindings.push_back( binding );
+			if( !constant )
+			{
+				poolCounts[type] += arrayCount;
+			}
+			RegisterInput ri = { bindingNumber, static_cast<uint32_t>( bindingStage ), it->registerIndex, arrayCount, it->registerType, type, usedBindings.count( key ) == 0 };
+			m_registerInput.push_back( ri );
+		}
+
+		// A binding a module reads that the signature does not declare would fail pipeline
+		// creation with a VUID; name it instead.
+		for( auto& used : usedBindings )
+		{
+			if( !declared.count( used ) )
+			{
+				CCP_AL_LOGERR( "Tr2RtPipelineStateAL: a library reads set %u binding %u, which the global input does not declare", used.first, used.second );
+				return E_INVALIDARG;
+			}
+		}
+
+		// The ray tracing global input is bound with the constants of every ray tracing stage at
+		// once and keeps set 0 UNIFORM_BUFFER.
+		FORWARD_HR( CreateLayoutsVulkan( resourceSetBindings, constantBindings, poolCounts, ConstantPathVulkan::STATIC, renderContext ) );
+
+		m_registerMap = Tr2RegisterMapAL( &bindingStage, &signature, 1 );
 		return S_OK;
 	}
 
@@ -300,6 +464,7 @@ namespace TrinityALImpl
 			m_resourceLayout = VK_NULL_HANDLE;
 			m_constantLayout = VK_NULL_HANDLE;
 			m_constantBindings.clear();
+			m_dynamicConstants = false;
 			m_emptyLayout = VK_NULL_HANDLE;
 			m_pipelineLayout = VK_NULL_HANDLE;
 			m_owner = nullptr;
@@ -311,6 +476,37 @@ namespace TrinityALImpl
 		m_poolSizes.clear();
 		m_registerInput.clear();
 		m_registerMap = Tr2RegisterMapAL();
+	}
+
+	ALResult Tr2ShaderProgramAL::GetComputePipelineVulkan( VkPipeline& pipeline, bool* created )
+	{
+		if( created )
+		{
+			*created = false;
+		}
+		if( !m_computePipeline )
+		{
+			if( !m_owner || !m_pipelineLayout || m_shaderInfo.size() != 1 || m_shaderInfo[0].stage != VK_SHADER_STAGE_COMPUTE_BIT )
+			{
+				return E_INVALIDCALL;
+			}
+			VkComputePipelineCreateInfo pipelineInfo = {
+				VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+				nullptr,
+				0,
+				m_shaderInfo[0],
+				m_pipelineLayout,
+				VK_NULL_HANDLE,
+				0
+			};
+			CR_RETURN_HR( Vk2Al( vkCreateComputePipelines( m_owner->m_device, m_owner->m_pipelineCache, 1, &pipelineInfo, nullptr, &m_computePipeline ) ) );
+			if( created )
+			{
+				*created = true;
+			}
+		}
+		pipeline = m_computePipeline;
+		return S_OK;
 	}
 
 	bool Tr2ShaderProgramAL::IsValid() const

@@ -12,6 +12,8 @@ using namespace Tr2RenderContextEnum;
 
 CCP_STATS_DECLARED_ELSEWHERE( presentTime );
 
+extern bool g_upscalingRequestChecks;
+
 
 void TriDevice::HandleRenderTick( Be::Time realTime, Be::Time simTime )
 {
@@ -28,12 +30,37 @@ void TriDevice::HandleRenderTick( Be::Time realTime, Be::Time simTime )
 		return;
 	}
 
+	// A request the render context already runs needs no build; rebuilding it would only replace
+	// the technique and drop every context's history.
+	if( m_upscalingChanged && g_upscalingRequestChecks && m_upscalingRequest == GetAppliedUpscaling() )
+	{
+		m_upscalingChanged = false;
+	}
+
 	if( m_upscalingChanged )
 	{
-		CCP_LOGNOTICE( "Resetting device - Upscaler changed" );
+		const UpscalingState applied = GetAppliedUpscaling();
 		CreateUpscalingTechnique( mAdapter );
-		ResetDevice();
-		return;
+		if( g_upscalingRequestChecks && GetAppliedUpscaling() == applied )
+		{
+			CCP_LOGNOTICE( "Upscaler unchanged (%s); no device reset", Tr2UpscalingAL::GetTechniqueName( applied.technique ) );
+		}
+		else if( g_upscalingRequestChecks )
+		{
+			// No device reset: the technique belongs to the render context and nothing else the reset
+			// rebuilds depends on it. Render drivers find their upscaling contexts gone and create new
+			// ones this frame (EveSpaceSceneRenderDriver::SetupUpscaling); the render-size targets are
+			// pool textures asked for at the new size, and the output size is unchanged. The frame
+			// being recorded keeps the old technique's textures alive, since Metal command buffers
+			// retain what they reference. A reset would drop this tick and present an empty frame.
+			CCP_LOGNOTICE( "Upscaler changed to %s; no device reset", Tr2UpscalingAL::GetTechniqueName( GetAppliedUpscaling().technique ) );
+		}
+		else
+		{
+			CCP_LOGNOTICE( "Resetting device - Upscaler changed" );
+			ResetDevice();
+			return;
+		}
 	}
 
 	if( mDeviceLost )

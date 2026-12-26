@@ -481,9 +481,10 @@ bool TriTextureRes::Save( const wchar_t* filename )
 		return false;
 	}
 
-	if( !ImageIO::IsSaveSupported( filename, *this ) )
+	const auto saveSupported = ImageIO::IsSaveSupported( filename, *this );
+	if( !saveSupported )
 	{
-		CCP_LOGERR( "Unsupported format for saving (%S)", filename );
+		CCP_LOGERR( "Unsupported format for saving (%S): %s", filename, saveSupported.GetErrorMessage().c_str() );
 		return false;
 	}
 
@@ -525,9 +526,10 @@ bool TriTextureRes::DoPrepareAsyncSave( void )
 		CCP_LOGERR( "Unsupported extension for saving (%S)", m_saveFilename.c_str() );
 		return false;
 	}
-	if( !ImageIO::IsSaveSupported( m_saveFilename.c_str(), *this ) )
+	const auto saveSupported = ImageIO::IsSaveSupported( m_saveFilename.c_str(), *this );
+	if( !saveSupported )
 	{
-		CCP_LOGERR( "Unsupported format for saving (%S)", m_saveFilename.c_str() );
+		CCP_LOGERR( "Unsupported format for saving (%S): %s", m_saveFilename.c_str(), saveSupported.GetErrorMessage().c_str() );
 		return false;
 	}
 
@@ -577,12 +579,12 @@ namespace
 // Desktop only: the mobile builds substitute unconditionally (GetSubstituteKtx2ForDds).
 std::atomic<bool> s_substituteKtx2ForDds( false );
 
-// "….dds" -> "….ktx2", or false when the path is not a .dds at all.
-//
+} // namespace
+
 // Case-insensitive on the extension, because the .red files are EVE's content and the shipped
 // closure is lowercase by convention rather than by rule -- the staging tool had to match
 // case-insensitively for the same reason.
-bool SubstituteKtx2ForDdsInPath( const std::wstring& path, std::wstring& substituted )
+bool TriTextureRes::SubstituteKtx2ForDdsInPath( const std::wstring& path, std::wstring& substituted )
 {
 	if( path.size() < 4 )
 	{
@@ -599,8 +601,6 @@ bool SubstituteKtx2ForDdsInPath( const std::wstring& path, std::wstring& substit
 	substituted += L".ktx2";
 	return true;
 }
-
-} // namespace
 
 void TriTextureRes::SetSubstituteKtx2ForDds( bool substitute )
 {
@@ -650,7 +650,19 @@ bool TriTextureRes::OpenTextureStream( const std::wstring& path, IBlueStreamPtr&
 // Called on background thread
 bool TriTextureRes::DoOpenStream()
 {
-	return OpenTextureStream( m_path, m_dataStream, m_actualPath );
+	const bool opened = OpenTextureStream( m_path, m_dataStream, m_actualPath );
+
+	// One info line per load, naming the requested path and the file opened, so a run can tell
+	// which container every texture came from (the device checks of the ASTC path read it).
+	if( opened )
+	{
+		CCP_LOG( "Texture load: %ls opened %ls", m_path.c_str(), m_actualPath.empty() ? m_path.c_str() : m_actualPath.c_str() );
+	}
+	else
+	{
+		CCP_LOG( "Texture load: %ls opened nothing", m_path.c_str() );
+	}
+	return opened;
 }
 
 // Called on background thread
@@ -695,15 +707,16 @@ BlueAsyncRes::LoadingResult TriTextureRes::DoLoad()
 	auto mipSkip = m_requestedLoadMip + ComputeMipSkipCount();
 	// The opened path, not the requested one: imageio dispatches on the extension.
 	const std::wstring& loadedPath = m_actualPath.empty() ? m_path : m_actualPath;
-	ImageIO::LoadParameters params( loadedPath.c_str(), mipSkip, m_mipLevelMaxCount );
+	const std::wstring decodeName = Tr2ImageIOHelpers::GetDecodeName( loadedPath, *m_dataStream );
+	ImageIO::LoadParameters params( decodeName.c_str(), mipSkip, m_mipLevelMaxCount );
 	result = ImageIO::ReadImage( *m_dataStream, params, *m_loadedBitmap, &m_metadata );
 
 	if( !result )
 	{
-		CCP_LOGERR( "Tr2ImageHandler failed to load texture '%S': %s", GetPath(), result.GetErrorMessage().c_str() );
+		CCP_LOGERR( "Tr2ImageHandler failed to load texture '%S' as %S: %s", GetPath(), std::wstring( Tr2ImageIOHelpers::GetFileExtension( decodeName ) ).c_str(), result.GetErrorMessage().c_str() );
 		m_loadedBitmap.reset();
 	}
-	else if( IsTga( GetPath() ) )
+	else if( IsTga( decodeName.c_str() ) )
 	{
 		if( !m_loadedBitmap->GenerateMipMaps() )
 		{
@@ -711,7 +724,7 @@ BlueAsyncRes::LoadingResult TriTextureRes::DoLoad()
 			m_loadedBitmap.reset();
 		}
 	}
-	if( result )
+	if( m_loadedBitmap )
 	{
 		m_loadedBitmap->GetAverageColor( m_averageColor.r, m_averageColor.g, m_averageColor.b, m_averageColor.a );
 	}

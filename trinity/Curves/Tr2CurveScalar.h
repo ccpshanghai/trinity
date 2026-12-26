@@ -17,6 +17,7 @@ enum Type
 	HERMITE = 2,
 };
 }
+BLUE_INVOKE_CANONICAL_NAME( Tr2CurveInterpolation::Type, "Tr2CurveInterpolation::Type" );
 
 
 namespace Tr2CurveTangentType
@@ -33,6 +34,7 @@ enum Type
 	FREE_SPLIT = 3,
 };
 }
+BLUE_INVOKE_CANONICAL_NAME( Tr2CurveTangentType::Type, "Tr2CurveTangentType::Type" );
 
 
 namespace Tr2CurveExtrapolation
@@ -49,6 +51,7 @@ enum Type
 	LINEAR = 3,
 };
 }
+BLUE_INVOKE_CANONICAL_NAME( Tr2CurveExtrapolation::Type, "Tr2CurveExtrapolation::Type" );
 
 
 struct Tr2CurveScalarKey
@@ -96,6 +99,9 @@ public:
 	Tr2CurveScalar( IRoot* lockobj = nullptr );
 
 	EXPOSE_TO_BLUE();
+
+	// Puts the value and the key search position back to where a fresh copy starts.
+	void ResetForReuse();
 
 	virtual void UpdateValue( double time );
 	virtual float Update( Be::Time time );

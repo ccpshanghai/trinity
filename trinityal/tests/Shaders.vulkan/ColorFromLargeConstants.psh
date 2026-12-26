@@ -1,0 +1,18 @@
+// Copyright © 2026 CCP ehf.
+
+struct VS_OUTPUT
+{
+	float4 Position : SV_Position;
+};
+
+// 16 KB, the smallest maxUniformBufferRange a Vulkan device may have.
+cbuffer Constants: register(b0)
+{
+    float4 colors[1024];
+};
+
+// Reads the first and the last element, so the color is right only when both ends arrived.
+float4 main(VS_OUTPUT In) : SV_Target
+{
+    return float4( colors[0].rg, colors[1023].ba );
+}

@@ -101,6 +101,11 @@ public:
 	bool IsValid() const;
 	bool IsDynamic() const;
 	void ClearParticles();
+	// Rebuilds the buffers for maxParticleCount when they were made for another count, and clears
+	// the particles. For a pooled copy whose persisted values were set back raw from its template:
+	// afterwards it holds what a fresh copy would, buffers within the particle budget included.
+	// Main thread only, like every other buffer rebuild.
+	void ResetForReuse();
 	void SaveToCMF( const char* resPath ) const;
 #if WITH_GRANNY
 	void SaveToGranny( const char* resPath ) const;
@@ -181,6 +186,7 @@ private:
 	}
 	void BuildBuffers();
 	void DestroyBuffers();
+	void RefuseUnbufferedParticle() const;
 	void RebuildDeclaration();
 	bool GetElementStream( Tr2ParticleElementDeclarationName::Type type, float*& element, unsigned& stride );
 	bool HasElement( Tr2ParticleElementDeclarationName::Type type ) const;
@@ -213,6 +219,10 @@ private:
 
 	// Maximum number of particles in the system
 	unsigned m_maxParticleCount;
+	// Particles the buffers hold and the budget counts for this system; 0 when there are no
+	// buffers. Differs from m_maxParticleCount only after a raw write of that member (persisted
+	// values copied past SetMaxParticleCount), until the buffers are rebuilt.
+	unsigned m_bufferedCount;
 	unsigned GetMaxParticleCount() const;
 
 	// Number of alive particles in the system

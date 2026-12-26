@@ -7,6 +7,7 @@
 #if TRINITY_PLATFORM == TRINITY_VULKAN
 
 #include "Tr2PrimaryRenderContextVulkan.h"
+#include "Tr2RtUtilitiesVulkan.h"
 #include "Tr2VideoAdapterInfoALVulkan.h"
 #include "ALLog.h"
 #include "VkResult.h"
@@ -45,6 +46,11 @@ extern const char* g_pipelineCacheDirectory;
 
 // Written by CreateDevice below, read by the round-trip test. Also in ALResult.cpp.
 extern size_t g_pipelineCacheBytesLoaded;
+
+uint32_t g_bufferRingSlotCapVulkan = 4096;
+bool g_bufferRingNoOverwriteVulkan = true;
+bool g_bindingCacheVulkan = true;
+bool g_dynamicConstantsVulkan = true;
 
 namespace
 {
@@ -305,8 +311,9 @@ namespace
 		Tr2DisplayModeInfo mode;
 		VkExtent2D extent;
 		VkSurfaceTransformFlagBitsKHR transform;
+		VkPresentModeKHR presentMode;
 
-		SwapChainObjects() : swapChain( VK_NULL_HANDLE ), extent{ 0, 0 }, transform( VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ) {}
+		SwapChainObjects() : swapChain( VK_NULL_HANDLE ), extent{ 0, 0 }, transform( VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ), presentMode( VK_PRESENT_MODE_MAX_ENUM_KHR ) {}
 	};
 
 	// The extent comes from the surface, not from the parameters.
@@ -426,6 +433,7 @@ namespace
 		}
 
 		CR_RETURN_HR( Vk2Al( vkCreateSwapchainKHR( device, &swapChainCreateInfo, nullptr, &out.swapChain ) ) );
+		out.presentMode = desiredPresentMode;
 
 		CR_RETURN_HR( TrinityALImpl::QueryArray( &vkGetSwapchainImagesKHR, device, out.swapChain, out.backBuffers ) );
 
@@ -489,6 +497,34 @@ namespace
 			reinterpret_cast<ANativeWindow*>( window )
 		};
 		CR_RETURN_HR( Vk2Al( vkCreateAndroidSurfaceKHR( instance, &surfacecreateInfo, nullptr, &surface ) ) );
+#elif defined( VK_USE_PLATFORM_WAYLAND_KHR )
+		// The shell owns this for the SDL window's lifetime and passes its address
+		// as Tr2WindowHandle. Layout is wl_display* then wl_surface*. Trinity reads
+		// the pointers and does not free them. window == 0 is handled above.
+		struct CarbonWaylandWindow
+		{
+			struct wl_display* display;
+			struct wl_surface* surface;
+		};
+		const auto* wayland = reinterpret_cast<const CarbonWaylandWindow*>( static_cast<uintptr_t>( window ) );
+		if( !wayland || !wayland->display || !wayland->surface )
+		{
+			surface = VK_NULL_HANDLE;
+			return E_FAIL;
+		}
+		VkWaylandSurfaceCreateInfoKHR surfacecreateInfo = {
+			VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
+			nullptr,
+			0,
+			wayland->display,
+			wayland->surface
+		};
+		const VkResult created = vkCreateWaylandSurfaceKHR( instance, &surfacecreateInfo, nullptr, &surface );
+		if( created != VK_SUCCESS )
+		{
+			CCP_AL_LOGERR( "vkCreateWaylandSurfaceKHR failed (%d); VK_KHR_wayland_surface was rejected. Not creating an X11 surface.", int( created ) );
+			return Vk2Al( created );
+		}
 #else
 		static_assert( false, "Define swapchain creation for this platform here" );
 #endif
@@ -515,7 +551,6 @@ Tr2PrimaryRenderContextAL::Tr2PrimaryRenderContextAL()
 	m_graphicsQueueFamilyIndex( 0xffffffffu ),
 	m_surface( VK_NULL_HANDLE ),
 	m_swapChain( VK_NULL_HANDLE ),
-	m_commandPool( VK_NULL_HANDLE ),
 	m_currentImage( 0 ),
 	m_zeroBuffer( VK_NULL_HANDLE ),
 	m_zeroBufferMemory( VK_NULL_HANDLE ),
@@ -524,6 +559,13 @@ Tr2PrimaryRenderContextAL::Tr2PrimaryRenderContextAL()
 	m_commandBufferRecording( false ),
 	m_recordingFrame( 0 ),
 	m_flushedFrame( 0 ),
+	m_flushCount( 0 ),
+	m_renderedFrameCache( 0 ),
+	m_bufferRingEvents(),
+	m_pipelinesCreated(),
+	m_pipelinesPrepared(),
+	m_initialRenameSlots( 4 ),
+	m_uploadReserve( 0 ),
 	m_needsSwapChainRebuild( false ),
 	m_vkCmdBeginRendering( nullptr ),
 	m_vkCmdEndRendering( nullptr ),
@@ -604,6 +646,8 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	Tr2WindowHandle  focusWindow,
 	const Tr2PresentParametersAL& presentationParameters )
 {
+	// Before Destroy, which queues what the old device still holds.
+	NoteRenderThreadVulkan();
 	Destroy();
 
 	VkInstance instance;
@@ -722,24 +766,28 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// it rather than failing device creation. Its dependencies (maintenance2,
 	// image_format_list) are core from 1.2, which every device past the two required
 	// features has.
-	bool swapChainMutableFormat = false;
+	std::vector<VkExtensionProperties> availableExtensions;
 	{
 		uint32_t extensionCount = 0;
 		vkEnumerateDeviceExtensionProperties( physicalDevice.device, nullptr, &extensionCount, nullptr );
-		std::vector<VkExtensionProperties> availableExtensions( extensionCount );
+		availableExtensions.resize( extensionCount );
 		if( extensionCount )
 		{
 			vkEnumerateDeviceExtensionProperties( physicalDevice.device, nullptr, &extensionCount, availableExtensions.data() );
 		}
+	}
+	auto hasExtension = [&availableExtensions]( const char* name ) {
 		for( auto it = begin( availableExtensions ); it != end( availableExtensions ); ++it )
 		{
-			if( strcmp( it->extensionName, VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME ) == 0 )
+			if( strcmp( it->extensionName, name ) == 0 )
 			{
-				swapChainMutableFormat = physicalDevice.properties.apiVersion >= VK_API_VERSION_1_2;
-				break;
+				return true;
 			}
 		}
-	}
+		return false;
+	};
+
+	const bool swapChainMutableFormat = hasExtension( VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME ) && physicalDevice.properties.apiVersion >= VK_API_VERSION_1_2;
 	if( swapChainMutableFormat )
 	{
 		extensions.push_back( VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME );
@@ -747,11 +795,146 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// Swappy's (VK_GOOGLE_display_timing where the device has it); Android only.
 	TrinityALImpl::FramePacer::AddDeviceExtensions( physicalDevice.device, extensions );
 
+	// Ray tracing: optional, and all or nothing. Three extensions, three features and (after
+	// vkCreateDevice) every entry point, or the cap stays false. When it is false nothing below
+	// adds an extension, a feature struct or a flag, so vkCreateDevice gets exactly the
+	// arguments it got before this backend knew about ray tracing -- that is the path the S23
+	// takes (it has acceleration_structure and ray_query but no ray_tracing_pipeline).
+	// buffer_device_address, descriptor_indexing and spirv_1_4, which the two KHR extensions
+	// depend on, are core from 1.2, hence the version floor; no extension name is needed for
+	// them.
+	//
+	// raytracingMissing is the reason the cap is false, for the one log line below; null means on.
+	// TRINITY_VULKAN_RAYTRACING=0 forces the cap off on a device that has everything, so the
+	// no-ray-tracing device can be exercised on a desktop GPU. A TRINITY_* name like the AL's
+	// other switches (TRINITY_PIPELINE_CACHE_DIR, TRINITY_SERIALIZE): it is read here, in the
+	// AL, because the app shell has no C++ path into this extension module (see
+	// PipelineCacheDirectory above) and device creation is the only place the answer is used.
+	const char* raytracingMissing = nullptr;
+	{
+		const char* forced = getenv( "TRINITY_VULKAN_RAYTRACING" );
+		if( forced && strcmp( forced, "0" ) == 0 )
+		{
+			raytracingMissing = "forced off by TRINITY_VULKAN_RAYTRACING=0";
+		}
+		else if( physicalDevice.properties.apiVersion < VK_API_VERSION_1_2 )
+		{
+			raytracingMissing = "device API version below 1.2";
+		}
+		else if( !hasExtension( VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME ) )
+		{
+			raytracingMissing = "no " VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
+		}
+		else if( !hasExtension( VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME ) )
+		{
+			raytracingMissing = "no " VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME;
+		}
+		else if( !hasExtension( VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME ) )
+		{
+			raytracingMissing = "no " VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
+		}
+	}
+	// Feature and property structs of an extension may only be chained once the device is
+	// known to have it, so both queries wait for the extension check above.
+	VkPhysicalDeviceRayTracingPipelinePropertiesKHR rayTracingPipelineProperties = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR };
+	VkPhysicalDeviceAccelerationStructurePropertiesKHR accelerationStructureProperties = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR };
+	if( !raytracingMissing )
+	{
+		VkPhysicalDeviceBufferDeviceAddressFeatures supportedBufferDeviceAddress = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES };
+		VkPhysicalDeviceAccelerationStructureFeaturesKHR supportedAccelerationStructure = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &supportedBufferDeviceAddress };
+		VkPhysicalDeviceRayTracingPipelineFeaturesKHR supportedRayTracingPipeline = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR, &supportedAccelerationStructure };
+		VkPhysicalDeviceFeatures2 supportedRaytracingFeatures = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &supportedRayTracingPipeline };
+		vkGetPhysicalDeviceFeatures2( physicalDevice.device, &supportedRaytracingFeatures );
+		if( !supportedAccelerationStructure.accelerationStructure )
+		{
+			raytracingMissing = "no accelerationStructure feature";
+		}
+		else if( !supportedRayTracingPipeline.rayTracingPipeline )
+		{
+			raytracingMissing = "no rayTracingPipeline feature";
+		}
+		else if( !supportedBufferDeviceAddress.bufferDeviceAddress )
+		{
+			raytracingMissing = "no bufferDeviceAddress feature";
+		}
+		else
+		{
+			rayTracingPipelineProperties.pNext = &accelerationStructureProperties;
+			VkPhysicalDeviceProperties2 properties2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &rayTracingPipelineProperties };
+			vkGetPhysicalDeviceProperties2( physicalDevice.device, &properties2 );
+			rayTracingPipelineProperties.pNext = nullptr;
+			accelerationStructureProperties.pNext = nullptr;
+		}
+	}
+	if( !raytracingMissing )
+	{
+		extensions.push_back( VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME );
+		extensions.push_back( VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME );
+		extensions.push_back( VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME );
+	}
+
 	// Enabled when reported, like ASTC LDR below; chained only where it was queried.
 	VkPhysicalDeviceTextureCompressionASTCHDRFeatures enabledAstcHdr = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXTURE_COMPRESSION_ASTC_HDR_FEATURES };
 	enabledAstcHdr.textureCompressionASTC_HDR = supportedAstcHdr.textureCompressionASTC_HDR;
-	VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures enabledDemote = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES,
-		astcHdrQueryable ? &enabledAstcHdr : nullptr };
+	// 16-bit float and integer arithmetic in shaders: Arm ASR's shaders declare the Float16 and
+	// Int16 capabilities and run subgroup operations on 16-bit values. Optional, and all three or
+	// none, so SupportsFloat16 has one meaning. shaderFloat16 and shaderSubgroupExtendedTypes are
+	// core from 1.2. TRINITY_VULKAN_FLOAT16=0 leaves them off on a device that has them, so the
+	// path that refuses Arm ASR can run on such a device.
+	const char* float16Missing = nullptr;
+	{
+		const char* forced = getenv( "TRINITY_VULKAN_FLOAT16" );
+		if( forced && strcmp( forced, "0" ) == 0 )
+		{
+			float16Missing = "forced off by TRINITY_VULKAN_FLOAT16=0";
+		}
+		else if( physicalDevice.properties.apiVersion < VK_API_VERSION_1_2 )
+		{
+			float16Missing = "device API version below 1.2";
+		}
+		else
+		{
+			VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures supportedSubgroupTypes = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES };
+			VkPhysicalDeviceShaderFloat16Int8Features supportedFloat16Int8 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, &supportedSubgroupTypes };
+			VkPhysicalDeviceFeatures2 supportedFloat16Features = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &supportedFloat16Int8 };
+			vkGetPhysicalDeviceFeatures2( physicalDevice.device, &supportedFloat16Features );
+			if( !supportedFloat16Int8.shaderFloat16 )
+			{
+				float16Missing = "no shaderFloat16 feature";
+			}
+			else if( !physicalDevice.features.shaderInt16 )
+			{
+				float16Missing = "no shaderInt16 feature";
+			}
+			else if( !supportedSubgroupTypes.shaderSubgroupExtendedTypes )
+			{
+				float16Missing = "no shaderSubgroupExtendedTypes feature";
+			}
+		}
+	}
+	if( float16Missing )
+	{
+		CCP_AL_LOG( "vulkan: 16-bit shader arithmetic off (%s)", float16Missing );
+	}
+	else
+	{
+		CCP_AL_LOG( "vulkan: 16-bit shader arithmetic on" );
+	}
+	VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures enabledSubgroupTypes = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES };
+	enabledSubgroupTypes.shaderSubgroupExtendedTypes = VK_TRUE;
+	VkPhysicalDeviceShaderFloat16Int8Features enabledFloat16Int8 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, &enabledSubgroupTypes };
+	enabledFloat16Int8.shaderFloat16 = VK_TRUE;
+
+	// The optional feature structs, each in the chain only where its feature was found. The
+	// 1.2-promoted ones are chained on their own, never through VkPhysicalDeviceVulkan12Features,
+	// which may not share a chain with the promoted structs the ray-tracing branch adds.
+	void* optionalFeatures = astcHdrQueryable ? &enabledAstcHdr : nullptr;
+	if( !float16Missing )
+	{
+		enabledSubgroupTypes.pNext = optionalFeatures;
+		optionalFeatures = &enabledFloat16Int8;
+	}
+	VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures enabledDemote = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES, optionalFeatures };
 	enabledDemote.shaderDemoteToHelperInvocation = supportedDemote.shaderDemoteToHelperInvocation;
 	if( !supportedDemote.shaderDemoteToHelperInvocation )
 	{
@@ -806,9 +989,24 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 		int( physicalDevice.features.textureCompressionASTC_LDR ), int( enabledFeatures.textureCompressionASTC_LDR ),
 		int( supportedAstcHdr.textureCompressionASTC_HDR ), int( astcHdrQueryable && enabledAstcHdr.textureCompressionASTC_HDR ) );
 
+	enabledFeatures.shaderInt16 = float16Missing ? VK_FALSE : VK_TRUE;
+
+	// Storage images in the extended formats (R11G11B10, RG16 and others) that upscaling
+	// shaders write, the StorageImageExtendedFormats capability.
+	enabledFeatures.shaderStorageImageExtendedFormats = physicalDevice.features.shaderStorageImageExtendedFormats;
+
+	// Chained in front of the existing features only when every ray-tracing requirement above
+	// was met; otherwise pNext is &enabledDynamicRendering, as it always was.
+	VkPhysicalDeviceBufferDeviceAddressFeatures enabledBufferDeviceAddress = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, &enabledDynamicRendering };
+	enabledBufferDeviceAddress.bufferDeviceAddress = VK_TRUE;
+	VkPhysicalDeviceAccelerationStructureFeaturesKHR enabledAccelerationStructure = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &enabledBufferDeviceAddress };
+	enabledAccelerationStructure.accelerationStructure = VK_TRUE;
+	VkPhysicalDeviceRayTracingPipelineFeaturesKHR enabledRayTracingPipeline = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR, &enabledAccelerationStructure };
+	enabledRayTracingPipeline.rayTracingPipeline = VK_TRUE;
+
 	VkDeviceCreateInfo device_create_info = {
 		VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-		&enabledDynamicRendering,
+		raytracingMissing ? static_cast<const void*>( &enabledDynamicRendering ) : static_cast<const void*>( &enabledRayTracingPipeline ),
 		0,
 		uint32_t( queueCreateInfos.size() ),
 		&queueCreateInfos[0],
@@ -850,9 +1048,60 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 		return E_FAIL;
 	}
 
+	// The ray-tracing entry points, through vkGetDeviceProcAddr for the reason the members give:
+	// Android's libvulkan exports no KHR prototypes, so a direct call would not even link there.
+	// A device that took the extensions and then fails to resolve one keeps the extensions (the
+	// device exists) but reports no ray tracing, so no buffer ever asks for a device address.
+	RaytracingEntryPointsVulkan raytracingEntryPoints;
+	if( !raytracingMissing )
+	{
+		raytracingEntryPoints.getAccelerationStructureBuildSizes = reinterpret_cast<PFN_vkGetAccelerationStructureBuildSizesKHR>( vkGetDeviceProcAddr( device, "vkGetAccelerationStructureBuildSizesKHR" ) );
+		raytracingEntryPoints.createAccelerationStructure = reinterpret_cast<PFN_vkCreateAccelerationStructureKHR>( vkGetDeviceProcAddr( device, "vkCreateAccelerationStructureKHR" ) );
+		raytracingEntryPoints.destroyAccelerationStructure = reinterpret_cast<PFN_vkDestroyAccelerationStructureKHR>( vkGetDeviceProcAddr( device, "vkDestroyAccelerationStructureKHR" ) );
+		raytracingEntryPoints.cmdBuildAccelerationStructures = reinterpret_cast<PFN_vkCmdBuildAccelerationStructuresKHR>( vkGetDeviceProcAddr( device, "vkCmdBuildAccelerationStructuresKHR" ) );
+		raytracingEntryPoints.getAccelerationStructureDeviceAddress = reinterpret_cast<PFN_vkGetAccelerationStructureDeviceAddressKHR>( vkGetDeviceProcAddr( device, "vkGetAccelerationStructureDeviceAddressKHR" ) );
+		raytracingEntryPoints.createRayTracingPipelines = reinterpret_cast<PFN_vkCreateRayTracingPipelinesKHR>( vkGetDeviceProcAddr( device, "vkCreateRayTracingPipelinesKHR" ) );
+		raytracingEntryPoints.getRayTracingShaderGroupHandles = reinterpret_cast<PFN_vkGetRayTracingShaderGroupHandlesKHR>( vkGetDeviceProcAddr( device, "vkGetRayTracingShaderGroupHandlesKHR" ) );
+		raytracingEntryPoints.cmdTraceRays = reinterpret_cast<PFN_vkCmdTraceRaysKHR>( vkGetDeviceProcAddr( device, "vkCmdTraceRaysKHR" ) );
+		// Core 1.2, KHR alias second, like the dynamic rendering entry points above.
+		raytracingEntryPoints.getBufferDeviceAddress = reinterpret_cast<PFN_vkGetBufferDeviceAddress>( vkGetDeviceProcAddr( device, "vkGetBufferDeviceAddress" ) );
+		if( !raytracingEntryPoints.getBufferDeviceAddress )
+		{
+			raytracingEntryPoints.getBufferDeviceAddress = reinterpret_cast<PFN_vkGetBufferDeviceAddress>( vkGetDeviceProcAddr( device, "vkGetBufferDeviceAddressKHR" ) );
+		}
+		// The level wanted is PIPELINE, and nothing uses ACCELERATION_STRUCTURE alone (see
+		// RaytracingLevelVulkan), so either group missing turns ray tracing off.
+		if( !raytracingEntryPoints.HasAccelerationStructureEntryPoints() )
+		{
+			raytracingMissing = "an acceleration structure entry point did not resolve";
+		}
+		else if( !raytracingEntryPoints.HasPipelineEntryPoints() )
+		{
+			raytracingMissing = "a ray tracing pipeline entry point did not resolve";
+		}
+		if( raytracingMissing )
+		{
+			raytracingEntryPoints = RaytracingEntryPointsVulkan();
+		}
+	}
+	const RaytracingLevelVulkan raytracingLevel = raytracingMissing ? RaytracingLevelVulkan::NONE : RaytracingLevelVulkan::PIPELINE;
+	if( raytracingMissing )
+	{
+		CCP_AL_LOG( "vulkan: ray tracing off (%s)", raytracingMissing );
+	}
+	else
+	{
+		CCP_AL_LOG( "vulkan: ray tracing on (level=pipeline shaderGroupHandleSize=%u shaderGroupBaseAlignment=%u maxRayRecursionDepth=%u minAccelerationStructureScratchOffsetAlignment=%u)",
+					rayTracingPipelineProperties.shaderGroupHandleSize,
+					rayTracingPipelineProperties.shaderGroupBaseAlignment,
+					rayTracingPipelineProperties.maxRayRecursionDepth,
+					accelerationStructureProperties.minAccelerationStructureScratchOffsetAlignment );
+	}
+
 	Tr2DisplayModeInfo actualMode = presentationParameters.mode;
 	VkExtent2D swapChainExtent = { 0, 0 };
 	VkSurfaceTransformFlagBitsKHR swapChainTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+	VkPresentModeKHR swapChainPresentMode = VK_PRESENT_MODE_MAX_ENUM_KHR;
 
 	if( !isWindowless )
 	{
@@ -864,6 +1113,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 		actualMode = created.mode;
 		swapChainExtent = created.extent;
 		swapChainTransform = created.transform;
+		swapChainPresentMode = created.presentMode;
 	}
 
 
@@ -874,18 +1124,30 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 		presentQueue
 	};
 
-	VkCommandPool commandPool = VK_NULL_HANDLE;
-	ON_BLOCK_EXIT( [=] {if( commandPool != VK_NULL_HANDLE ) vkDestroyCommandPool( device, commandPool, nullptr ); } );
-	CR_RETURN_HR( Vk2Al( vkCreateCommandPool( device, &cmd_pool_create_info, nullptr, &commandPool ) ) );
+	// One pool per frame slot, so BeginFrame can reset a slot's whole pool once its fence is
+	// waited on. RESET_COMMAND_BUFFER stays: FlushAndSyncVulkan begins the recording buffer
+	// again mid-frame, and with vulkanBindingCache off every frame resets its buffer that way.
+	VkCommandPool commandPools[VIRTUAL_FRAMES] = {};
+	ON_BLOCK_EXIT( [&] {
+		for( VkCommandPool pool : commandPools )
+		{
+			if( pool != VK_NULL_HANDLE )
+			{
+				vkDestroyCommandPool( device, pool, nullptr );
+			}
+		}
+	} );
 
 	FrameData frameData[VIRTUAL_FRAMES];
 
 	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
 	{
+		CR_RETURN_HR( Vk2Al( vkCreateCommandPool( device, &cmd_pool_create_info, nullptr, &commandPools[i] ) ) );
+		frameData[i].commandPool = commandPools[i];
 		VkCommandBufferAllocateInfo cmd_buffer_allocate_info = {
 			VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
 			nullptr,
-			commandPool,
+			commandPools[i],
 			VK_COMMAND_BUFFER_LEVEL_PRIMARY,
 			1
 		};
@@ -928,11 +1190,22 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	m_physicalDevice = physicalDevice.device;
 	m_physicalDeviceProperties = physicalDevice.properties;
 	m_enabledFeatures = enabledFeatures;
-	m_caps.m_supportsAstcTextures = enabledFeatures.textureCompressionASTC_LDR == VK_TRUE;
+	ChooseDynamicConstantsVulkan();
 	m_vkCmdBeginRendering = beginRendering;
 	m_vkCmdEndRendering = endRendering;
 	m_vkCmdPipelineBarrier2 = pipelineBarrier2;
 	m_vkQueueSubmit2 = queueSubmit2;
+	// Before anything below creates a buffer: Tr2BufferAL::Create reads the cap to decide its
+	// usage bits, and m_zeroBuffer / the dummy texture are created further down.
+	m_caps.m_raytracingLevel = raytracingLevel;
+	m_caps.m_supportsAstcTextures = enabledFeatures.textureCompressionASTC_LDR == VK_TRUE;
+	m_caps.m_supportsFloat16 = float16Missing == nullptr;
+	m_caps.m_physicalDevice = physicalDevice.device;
+	CCP_AL_LOGNOTICE( m_caps.m_supportsAstcTextures ? "Device samples ASTC textures"
+													: "Device does not sample ASTC textures" );
+	m_raytracing = raytracingEntryPoints;
+	m_rayTracingPipelineProperties = rayTracingPipelineProperties;
+	m_accelerationStructureProperties = accelerationStructureProperties;
 	// Before AssignFromSwapChainVulkan below, which reads it to decide whether the back
 	// buffer gets sRGB views.
 	m_swapChainMutableFormat = swapChainMutableFormat;
@@ -950,6 +1223,9 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// detection and the surface rebuild it drives would work off a value nobody used.
 	m_presentParameters.outputWindow = focusWindow;
 	m_needsSwapChainRebuild = false;
+	// A device re-created after one whose window was minimised starts with a swapchain, so
+	// with nothing suspended (see IsPresentationSuspendedVulkan).
+	m_presentationSuspended = false;
 
 	// The pipeline cache, loaded before anything can build a pipeline. Every failure here
 	// is non-fatal by design: a missing, stale or corrupt blob costs a cold start, and a
@@ -1013,6 +1289,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	m_swapChain = swapChain;
 	m_swapChainExtent = swapChainExtent;
 	m_swapChainTransform = swapChainTransform;
+	m_swapChainPresentMode = swapChainPresentMode;
 	if( m_swapChain != VK_NULL_HANDLE )
 	{
 		TrinityALImpl::FramePacer::OnSwapchain( m_physicalDevice, m_device, m_swapChain, reinterpret_cast<uintptr_t>( m_presentParameters.outputWindow ) );
@@ -1029,7 +1306,6 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	// So the draw log can say "backbuffer" for the one target the pool never named.
 	m_defaultBackBuffer.m_texture->SetName( "backbuffer" );
 
-	m_commandPool = commandPool;
 	m_frameIndex = 0;
 
 	device = VK_NULL_HANDLE;
@@ -1037,7 +1313,10 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 	swapChain = VK_NULL_HANDLE;
 	backBuffers.clear();
 	finishedRenderingSemaphores.clear();
-	commandPool = VK_NULL_HANDLE;
+	for( VkCommandPool& pool : commandPools )
+	{
+		pool = VK_NULL_HANDLE;
+	}
 
 	m_owner = this;
 
@@ -1045,6 +1324,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 
 	{
 		TrinityALImpl::CreateBuffer( m_zeroBuffer, m_zeroBufferMemory, 4, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, *this );
+		CreateConstantPlaceholderVulkan();
 
 		// See the members' comment. Opaque black, matching what D3D9 samples from an
 		// unassigned stage.
@@ -1098,6 +1378,17 @@ ALResult Tr2PrimaryRenderContextAL::CreateDevice(
 		}
 	}
 
+	// A technique asked for before the device existed: its availability depends on the
+	// features enabled above.
+	if( m_upscalingRequest.technique != Tr2UpscalingAL::Technique::NONE )
+	{
+		const Tr2UpscalingAL::Result result = BuildUpscalingTechniqueVulkan();
+		if( result != Tr2UpscalingAL::Result::OK )
+		{
+			Tr2UpscalingAL::LogResult( result );
+		}
+	}
+
 	if( m_events )
 	{
 		m_events->OnContextCreated( *this );
@@ -1110,8 +1401,10 @@ void Tr2PrimaryRenderContextAL::Destroy()
 {
 	Tr2RenderContextAL::Destroy();
 
+	m_commandBufferRecording = false;
 	m_recordingFrame = 0;
 	m_flushedFrame = 0;
+	m_renderedFrameCache = 0;
 
 	m_samplerStateFactory.Clear();
 
@@ -1120,11 +1413,21 @@ void Tr2PrimaryRenderContextAL::Destroy()
 		vkDeviceWaitIdle( m_device );
 	}
 
+	// The technique's objects belong to this device. The request stays, so a device created
+	// next builds the same technique again.
+	delete m_upscalingTechnique;
+	m_upscalingTechnique = nullptr;
+
 	for( auto it = begin( m_pipelines ); it != end( m_pipelines ); ++it )
 	{
 		vkDestroyPipeline( m_device, it->second, nullptr );
 	}
 	m_pipelines.clear();
+	for( auto& entry : m_pipelinesByKey )
+	{
+		vkDestroyPipeline( m_device, entry.second, nullptr );
+	}
+	m_pipelinesByKey.clear();
 
 	m_dummyTexture = Tr2TextureAL();
 	if( m_dummySampler != VK_NULL_HANDLE )
@@ -1143,13 +1446,28 @@ void Tr2PrimaryRenderContextAL::Destroy()
 		vkFreeMemory( m_device, m_zeroBufferMemory, nullptr );
 		m_zeroBufferMemory = VK_NULL_HANDLE;
 	}
+	if( m_constantPlaceholder )
+	{
+		vkDestroyBuffer( m_device, m_constantPlaceholder, nullptr );
+		m_constantPlaceholder = VK_NULL_HANDLE;
+		vkFreeMemory( m_device, m_constantPlaceholderMemory, nullptr );
+		m_constantPlaceholderMemory = VK_NULL_HANDLE;
+		m_constantPlaceholderRange = 0;
+	}
 	DestroyUploadVulkan();
+	DestroyRtScratchVulkan();
+	m_frameConstants.Destroy( m_device, m_memoryBlocks );
 	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
 	{
 		if( m_frameData[i].commandBuffer != VK_NULL_HANDLE )
 		{
-			vkFreeCommandBuffers( m_device, m_commandPool, 1, &m_frameData[i].commandBuffer );
+			vkFreeCommandBuffers( m_device, m_frameData[i].commandPool, 1, &m_frameData[i].commandBuffer );
 			m_frameData[i].commandBuffer = VK_NULL_HANDLE;
+		}
+		if( m_frameData[i].commandPool != VK_NULL_HANDLE )
+		{
+			vkDestroyCommandPool( m_device, m_frameData[i].commandPool, nullptr );
+			m_frameData[i].commandPool = VK_NULL_HANDLE;
 		}
 		if( m_frameData[i].fence != VK_NULL_HANDLE )
 		{
@@ -1162,12 +1480,10 @@ void Tr2PrimaryRenderContextAL::Destroy()
 			m_frameData[i].imageAvailableSemaphore = VK_NULL_HANDLE;
 		}
 
-		for( auto it = begin( m_frameData[i].pendingDestroys ); it != end( m_frameData[i].pendingDestroys ); ++it )
-		{
-			( *it->destroyFunction )( m_device, it->object, nullptr );
-		}
-		m_frameData[i].pendingDestroys.clear();
+		RunPendingDestroysVulkan( m_frameData[i].pendingDestroys );
 	}
+	// After every pending range free, so the blocks go with nothing still pointing into them.
+	m_memoryBlocks.Destroy( m_device );
 
 	for( size_t i = 0; i < m_finishedRenderingSemaphores.size(); ++i )
 	{
@@ -1178,17 +1494,13 @@ void Tr2PrimaryRenderContextAL::Destroy()
 	}
 	m_finishedRenderingSemaphores.clear();
 
-	if( m_commandPool != VK_NULL_HANDLE )
-	{
-		vkDestroyCommandPool( m_device, m_commandPool, nullptr );
-		m_commandPool = VK_NULL_HANDLE;
-	}
 
 	if( m_swapChain != VK_NULL_HANDLE )
 	{
 		TrinityALImpl::FramePacer::OnSwapchainDestroy( m_device, m_swapChain );
 		vkDestroySwapchainKHR( m_device, m_swapChain, nullptr );
 		m_swapChain = VK_NULL_HANDLE;
+		m_swapChainPresentMode = VK_PRESENT_MODE_MAX_ENUM_KHR;
 	}
 	if( m_surface != VK_NULL_HANDLE )
 	{
@@ -1233,6 +1545,13 @@ void Tr2PrimaryRenderContextAL::Destroy()
 		vkDestroyDevice( m_device, nullptr );
 		m_device = VK_NULL_HANDLE;
 	}
+	// After the device and everything destroyed with it: a pending destroy above may still
+	// call through one of these entry points.
+	m_caps.m_raytracingLevel = RaytracingLevelVulkan::NONE;
+	m_caps.m_supportsAstcTextures = false;
+	m_caps.m_supportsFloat16 = false;
+	m_caps.m_physicalDevice = VK_NULL_HANDLE;
+	m_raytracing = RaytracingEntryPointsVulkan();
 	m_graphicsQueue = VK_NULL_HANDLE;
 	m_presentQueue = VK_NULL_HANDLE;
 	m_graphicsQueueFamilyIndex = 0xffffffffu;
@@ -1259,6 +1578,7 @@ void Tr2PrimaryRenderContextAL::QuiesceSwapChainStateVulkan()
 	{
 		m_frameData[i].submittedFrame = 0;
 	}
+	RefreshRenderedFrameCacheVulkan();
 
 	// The back buffer's image views are ours and have to go; its images belong to the
 	// swapchain and Tr2TextureAL::Destroy already knows not to touch those.
@@ -1278,6 +1598,7 @@ ALResult Tr2PrimaryRenderContextAL::RebuildSwapChainVulkan( bool alreadyQuiesced
 	{
 		// Windowless: there is no swapchain to rebuild and nothing to recover from.
 		m_needsSwapChainRebuild = false;
+		m_presentationSuspended = false;
 		return S_OK;
 	}
 
@@ -1297,15 +1618,24 @@ ALResult Tr2PrimaryRenderContextAL::RebuildSwapChainVulkan( bool alreadyQuiesced
 	}
 	if( built == S_FALSE )
 	{
-		// A zero-sized surface: the window is minimised. Leave the flag set and try again
-		// next frame rather than tearing down what is still there.
+		// A zero-sized surface: the window is minimised. Try again next frame rather than
+		// tearing down what is still there. The rebuild flag is set here, not only left set:
+		// SetPresentParameters (TriDevice::SetBackBufferSize while minimised) reaches this
+		// with it clear and has already quiesced the old swapchain's state, so without it
+		// BeginFrame would acquire from that swapchain, no later frame would rebuild, and
+		// presentation would stay suspended after the restore. With it, every Present
+		// retries through BeginFrame, as when Present found the zero extent itself.
+		m_presentationSuspended = true;
+		m_needsSwapChainRebuild = true;
 		return S_FALSE;
 	}
+	m_presentationSuspended = false;
 
 	VkSwapchainKHR oldSwapChain = m_swapChain;
 	m_swapChain = created.swapChain;
 	m_swapChainExtent = created.extent;
 	m_swapChainTransform = created.transform;
+	m_swapChainPresentMode = created.presentMode;
 
 	// ORDER MATTERS HERE, and getting it wrong cost a device loss in one full-suite run out
 	// of twelve while the control lost none.
@@ -1398,6 +1728,7 @@ ALResult Tr2PrimaryRenderContextAL::RecreateSurfaceVulkan()
 		TrinityALImpl::FramePacer::OnSwapchainDestroy( m_device, m_swapChain );
 		vkDestroySwapchainKHR( m_device, m_swapChain, nullptr );
 		m_swapChain = VK_NULL_HANDLE;
+		m_swapChainPresentMode = VK_PRESENT_MODE_MAX_ENUM_KHR;
 	}
 
 	VkInstance instance;
@@ -1713,7 +2044,7 @@ ALResult Tr2PrimaryRenderContextAL::CreateZeroImagesVulkan()
 ALResult Tr2PrimaryRenderContextAL::BeginSetupCommandsVulkan( VkCommandBuffer& commandBuffer )
 {
 	VkCommandBufferAllocateInfo allocateInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
-	allocateInfo.commandPool = m_commandPool;
+	allocateInfo.commandPool = m_frameData[m_frameIndex].commandPool;
 	allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 	allocateInfo.commandBufferCount = 1;
 	commandBuffer = VK_NULL_HANDLE;
@@ -1724,7 +2055,7 @@ ALResult Tr2PrimaryRenderContextAL::BeginSetupCommandsVulkan( VkCommandBuffer& c
 	const VkResult result = vkBeginCommandBuffer( commandBuffer, &beginInfo );
 	if( result != VK_SUCCESS )
 	{
-		vkFreeCommandBuffers( m_device, m_commandPool, 1, &commandBuffer );
+		vkFreeCommandBuffers( m_device, m_frameData[m_frameIndex].commandPool, 1, &commandBuffer );
 		commandBuffer = VK_NULL_HANDLE;
 	}
 	return Vk2Al( result );
@@ -1755,7 +2086,7 @@ ALResult Tr2PrimaryRenderContextAL::SubmitSetupCommandsVulkan( VkCommandBuffer c
 	// failed wait (a lost device) leaves it to the pool's destruction.
 	if( !submitted || result == VK_SUCCESS )
 	{
-		vkFreeCommandBuffers( m_device, m_commandPool, 1, &commandBuffer );
+		vkFreeCommandBuffers( m_device, m_frameData[m_frameIndex].commandPool, 1, &commandBuffer );
 	}
 	return Vk2Al( result );
 }
@@ -1796,16 +2127,6 @@ void Tr2PrimaryRenderContextAL::DestroyZeroImagesVulkan()
 // counted -- the one every frame of the samples is recorded on.
 namespace
 {
-uint32_t BindingStatsWindow()
-{
-	static const uint32_t frames = []{
-		const char* value = getenv( "TRINITY_BINDING_STATS" );
-		const long parsed = value ? strtol( value, nullptr, 10 ) : 0;
-		return parsed > 0 ? uint32_t( parsed ) : uint32_t( 0 );
-	}();
-	return frames;
-}
-
 template <typename T>
 T Percentile( std::vector<T> values, double fraction )
 {
@@ -1852,7 +2173,7 @@ ALResult Tr2PrimaryRenderContextAL::Present()
 		return E_INVALIDCALL;
 	}
 
-	if( const uint32_t window = BindingStatsWindow() )
+	if( const uint32_t window = TrinityALImpl::BindingStatsWindowVulkan() )
 	{
 		NoteBindingStats( TakeResourceBindingStatsVulkan(), window );
 	}
@@ -2012,7 +2333,7 @@ ALResult Tr2PrimaryRenderContextAL::FlushAndSyncVulkan()
 	// path in Tr2RenderContextVulkan.cpp), so dropping it here is not a new behaviour --
 	// but it does mean a caller that flushes mid-pass pays a pass restart, which on a
 	// tiler is a resolve and a reload. That is the tile-GPU cost this backend's design
-	// notes warn about, and it is why this is a readback path and not a general one.
+	// notes warn about, and it is why only the stalls listed in the header call this.
 	EndRenderPassVulkan();
 
 	CR_RETURN_HR( Vk2Al( vkEndCommandBuffer( m_commandBuffer ) ) );
@@ -2039,10 +2360,12 @@ ALResult Tr2PrimaryRenderContextAL::FlushAndSyncVulkan()
 	// path is a stall regardless of how the wait is spelled.
 	CR_RETURN_HR( Vk2Al( vkQueueWaitIdle( m_presentQueue ) ) );
 
-	// The queue is idle, so everything submitted for this frame and every earlier one has
-	// completed. Callers that flushed in order to read something back need this to be
-	// visible immediately -- Tr2FenceAL::Wait is exactly that caller.
-	m_flushedFrame = m_recordingFrame;
+	// The queue is idle, so every earlier frame has completed, and so has what this frame
+	// recorded until here. The flush count says the latter (IsFinishedVulkan); the frame number
+	// must not, because the frame goes on recording.
+	m_flushedFrame = m_recordingFrame > 0 ? m_recordingFrame - 1 : 0;
+	++m_flushCount;
+	RefreshRenderedFrameCacheVulkan();
 
 	// Carry on recording into the same command buffer. vkBeginCommandBuffer implicitly
 	// resets it because the pool carries VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT.
@@ -2060,6 +2383,8 @@ ALResult Tr2PrimaryRenderContextAL::FlushAndSyncVulkan()
 	CR_RETURN_HR( Vk2Al( vkBeginCommandBuffer( m_commandBuffer, &cmd_buffer_begin_info ) ) );
 	m_commandBufferRecording = true;
 	m_frameRecordedWork = false;
+	// The buffer was reset, and its bound pipeline with it.
+	InvalidateAfterExternalCommandsVulkan();
 
 	return S_OK;
 }
@@ -2071,47 +2396,199 @@ uint64_t Tr2PrimaryRenderContextAL::GetRecordingFrameNumber() const
 
 ALResult Tr2PrimaryRenderContextAL::AllocateUploadVulkan( VkDeviceSize size, VkBuffer& buffer, VkDeviceSize& offset, void*& mapped )
 {
+	return AllocateUploadChunkVulkan( size, 0, buffer, offset, mapped );
+}
+
+ALResult Tr2PrimaryRenderContextAL::AllocateUploadVulkan( VkDeviceSize size, VkDeviceSize alignment, VkDeviceAddress& address, void*& mapped )
+{
+	address = 0;
+	mapped = nullptr;
+	if( !m_caps.SupportsAccelerationStructuresVulkan() )
+	{
+		return E_INVALIDCALL;
+	}
+	VkBuffer buffer = VK_NULL_HANDLE;
+	VkDeviceSize offset = 0;
+	FORWARD_HR( AllocateUploadChunkVulkan( size, std::max<VkDeviceSize>( alignment, 1 ), buffer, offset, mapped ) );
+	address = m_upload[m_frameIndex].address + offset;
+	return S_OK;
+}
+
+ALResult Tr2PrimaryRenderContextAL::AllocateUploadChunkVulkan( VkDeviceSize size, VkDeviceSize addressAlignment, VkBuffer& buffer, VkDeviceSize& offset, void*& mapped )
+{
+	AssertRenderThreadVulkan( "AllocateUploadChunkVulkan" );
 	UploadChunk& chunk = m_upload[m_frameIndex];
 	// 16-byte aligned starts: nothing a vkCmdCopyBuffer source needs, everything a caller
-	// writing vectors through the pointer is happier with.
-	VkDeviceSize start = ( chunk.used + 15 ) & ~VkDeviceSize( 15 );
+	// writing vectors through the pointer is happier with. An address the GPU reads is aligned
+	// as an address, not as an offset: the chunk's own address is only as aligned as its memory
+	// requirements say, which need not cover a shader binding table's base alignment.
+	auto startIn = [addressAlignment]( const UploadChunk& c ) -> VkDeviceSize {
+		return addressAlignment ? TrinityALImpl::AlignUpVulkan( c.address + c.used, addressAlignment ) - c.address : ( c.used + 15 ) & ~VkDeviceSize( 15 );
+	};
+	VkDeviceSize start = startIn( chunk );
 	if( chunk.buffer == VK_NULL_HANDLE || start + size > chunk.size )
 	{
-		// The chunk retires with this frame, not now: copies recorded earlier this frame
-		// still read it, and DestroyLater frees it when this slot's fence has passed.
-		if( chunk.buffer != VK_NULL_HANDLE )
-		{
-			vkUnmapMemory( m_device, chunk.memory );
-			DestroyLaterVulkan( chunk.buffer, &vkDestroyBuffer );
-			DestroyLaterVulkan( chunk.memory, &vkFreeMemory );
-			chunk = UploadChunk();
-		}
 		// Doubling, from a megabyte: a frame's synchronized writes are a few screen quads and
 		// a light buffer, and a chunk that was too small once is replaced by one that will
 		// not be for that frame's shape again.
-		VkDeviceSize wanted = std::max<VkDeviceSize>( VkDeviceSize( 1 ) << 20, size * 2 );
-		wanted = std::max( wanted, chunk.size * 2 );
-		FORWARD_HR( TrinityALImpl::CreateBuffer( chunk.buffer, chunk.memory, size_t( wanted ), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-			VkMemoryPropertyFlagBits( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ), *this ) );
-		void* base = nullptr;
-		const ALResult mappedResult = Vk2Al( vkMapMemory( m_device, chunk.memory, 0, VK_WHOLE_SIZE, 0, &base ) );
-		if( FAILED( mappedResult ) )
-		{
-			DestroyLaterVulkan( chunk.buffer, &vkDestroyBuffer );
-			DestroyLaterVulkan( chunk.memory, &vkFreeMemory );
-			chunk = UploadChunk();
-			return mappedResult;
-		}
-		chunk.mapped = static_cast<uint8_t*>( base );
-		chunk.size = wanted;
-		chunk.used = 0;
-		start = 0;
+		VkDeviceSize wanted = std::max<VkDeviceSize>( VkDeviceSize( 1 ) << 20, ( size + addressAlignment ) * 2 );
+		wanted = std::max( wanted, m_uploadReserve );
+		FORWARD_HR( ReplaceUploadChunkVulkan( chunk, wanted ) );
+		start = startIn( chunk );
 	}
 	buffer = chunk.buffer;
 	offset = start;
 	mapped = chunk.mapped + start;
 	chunk.used = start + size;
 	return S_OK;
+}
+
+ALResult Tr2PrimaryRenderContextAL::ReplaceUploadChunkVulkan( UploadChunk& chunk, VkDeviceSize wanted )
+{
+	// The chunk retires with this frame, not now: copies recorded earlier this frame
+	// still read it, and DestroyLater frees it when this slot's fence has passed.
+	if( chunk.buffer != VK_NULL_HANDLE )
+	{
+		vkUnmapMemory( m_device, chunk.memory );
+		DestroyLaterVulkan( chunk.buffer, &vkDestroyBuffer );
+		DestroyLaterVulkan( chunk.memory, &vkFreeMemory );
+		chunk = UploadChunk();
+	}
+	// Ray tracing reads its per-frame data from here too (shader binding tables, TLAS
+	// instance descriptors), by device address; a device without acceleration structures
+	// keeps the transfer-source chunk it always had.
+	VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+	if( m_caps.SupportsAccelerationStructuresVulkan() )
+	{
+		usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+	}
+	if( m_caps.SupportsRaytracing() )
+	{
+		usage |= VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR;
+	}
+	FORWARD_HR( TrinityALImpl::CreateBuffer( chunk.buffer, chunk.memory, size_t( wanted ), usage,
+		VkMemoryPropertyFlagBits( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ), *this ) );
+	void* base = nullptr;
+	const ALResult mappedResult = Vk2Al( vkMapMemory( m_device, chunk.memory, 0, VK_WHOLE_SIZE, 0, &base ) );
+	if( FAILED( mappedResult ) )
+	{
+		DestroyLaterVulkan( chunk.buffer, &vkDestroyBuffer );
+		DestroyLaterVulkan( chunk.memory, &vkFreeMemory );
+		chunk = UploadChunk();
+		return mappedResult;
+	}
+	if( usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT )
+	{
+		VkBufferDeviceAddressInfo addressInfo = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+		addressInfo.buffer = chunk.buffer;
+		chunk.address = m_raytracing.getBufferDeviceAddress( m_device, &addressInfo );
+	}
+	chunk.mapped = static_cast<uint8_t*>( base );
+	chunk.size = wanted;
+	chunk.used = 0;
+	return S_OK;
+}
+
+ALResult Tr2PrimaryRenderContextAL::ReserveBufferRingsVulkan( uint32_t, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools )
+{
+	// A ring needs two slots to rename at all; one slot is a buffer written in place.
+	const uint32_t cap = BufferRingSlotCapVulkan();
+	auto clampSlots = [cap]( uint32_t slots ) {
+		slots = std::max( slots, 2u );
+		return cap >= 2 ? std::min( slots, cap ) : slots;
+	};
+	if( vertexSlots )
+	{
+		m_initialRenameSlots = clampSlots( vertexSlots );
+	}
+	if( !IsValid() )
+	{
+		return uploadBytes || descriptorPools ? E_INVALIDCALL : S_OK;
+	}
+	if( uploadBytes )
+	{
+		m_uploadReserve = std::max<VkDeviceSize>( m_uploadReserve, uploadBytes );
+		// Every slot's chunk, not only the recording one's: DestroyLaterVulkan frees a retired
+		// chunk after this frame, by which time the earlier frames that may read it are done too.
+		for( UploadChunk& chunk : m_upload )
+		{
+			if( chunk.size < m_uploadReserve )
+			{
+				FORWARD_HR( ReplaceUploadChunkVulkan( chunk, m_uploadReserve ) );
+			}
+		}
+	}
+	if( descriptorPools )
+	{
+		FORWARD_HR( ReserveConstantPoolsVulkan( descriptorPools ) );
+	}
+	return S_OK;
+}
+
+void Tr2PrimaryRenderContextAL::ResetPipelineCreationCountsVulkan()
+{
+	for( uint32_t kind = 0; kind < PIPELINE_KIND_COUNT; ++kind )
+	{
+		m_pipelinesCreated[kind] = 0;
+		m_pipelinesPrepared[kind] = 0;
+	}
+}
+
+ALResult Tr2PrimaryRenderContextAL::AllocateRtScratchVulkan( VkDeviceSize size, VkDeviceAddress& address )
+{
+	address = 0;
+	if( !m_caps.SupportsAccelerationStructuresVulkan() )
+	{
+		return E_INVALIDCALL;
+	}
+	// A refit may need no scratch (updateScratchSize 0 is legal); it still gets an address
+	// inside the arena rather than a failed build.
+	size = std::max<VkDeviceSize>( size, 1 );
+	const VkDeviceSize alignment = std::max<VkDeviceSize>( m_accelerationStructureProperties.minAccelerationStructureScratchOffsetAlignment, 1 );
+	RtScratchArena& arena = m_rtScratch[m_frameIndex];
+	// Aligned as an address, not as an offset: the buffer's own address is only as aligned as
+	// its memory requirements say, which need not cover the scratch alignment.
+	VkDeviceAddress start = ( arena.address + arena.used + alignment - 1 ) / alignment * alignment;
+	if( arena.buffer == VK_NULL_HANDLE || start + size > arena.address + arena.size )
+	{
+		// Builds recorded earlier this frame still use the old arena; it goes when this slot's
+		// fence has passed.
+		const VkDeviceSize retired = arena.size;
+		if( arena.buffer != VK_NULL_HANDLE )
+		{
+			DestroyLaterVulkan( arena.buffer, &vkDestroyBuffer );
+			DestroyLaterVulkan( arena.memory, &vkFreeMemory );
+			arena = RtScratchArena();
+		}
+		VkDeviceSize wanted = std::max<VkDeviceSize>( VkDeviceSize( 1 ) << 20, size + alignment );
+		wanted = std::max( wanted, retired * 2 );
+		FORWARD_HR( TrinityALImpl::CreateBuffer( arena.buffer, arena.memory, size_t( wanted ), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, *this ) );
+		VkBufferDeviceAddressInfo addressInfo = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+		addressInfo.buffer = arena.buffer;
+		arena.address = m_raytracing.getBufferDeviceAddress( m_device, &addressInfo );
+		arena.size = wanted;
+		arena.used = 0;
+		start = ( arena.address + alignment - 1 ) / alignment * alignment;
+		// A handful of lines over a run: the arena only grows, and by doubling.
+		CCP_AL_LOG( "vulkan: ray tracing scratch arena for frame slot %u is now %llu KiB", m_frameIndex, (unsigned long long)( wanted >> 10 ) );
+	}
+	address = start;
+	arena.used = start + size - arena.address;
+	return S_OK;
+}
+
+void Tr2PrimaryRenderContextAL::DestroyRtScratchVulkan()
+{
+	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
+	{
+		RtScratchArena& arena = m_rtScratch[i];
+		if( arena.buffer != VK_NULL_HANDLE )
+		{
+			vkDestroyBuffer( m_device, arena.buffer, nullptr );
+			vkFreeMemory( m_device, arena.memory, nullptr );
+		}
+		arena = RtScratchArena();
+	}
 }
 
 void Tr2PrimaryRenderContextAL::DestroyUploadVulkan()
@@ -2158,10 +2635,13 @@ uint64_t Tr2PrimaryRenderContextAL::GetRenderedFrameNumber() const
 	// Then pull it back below anything still in flight. The answer has to be "every frame
 	// up to N is done", not "some frame N is done", because that is what the callers
 	// compare against -- and with VIRTUAL_FRAMES in flight the newest fence can signal
-	// while an older one has not.
+	// while an older one has not. A slot whose fence is not pending is not in flight: BeginFrame
+	// waited on it and reset it, or its submit failed. Polling that reset fence would hold the
+	// answer three frames behind for the whole frame.
 	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
 	{
 		if( m_frameData[i].submittedFrame != 0 &&
+			m_frameData[i].fencePending &&
 			vkGetFenceStatus( m_device, m_frameData[i].fence ) != VK_SUCCESS &&
 			rendered > m_frameData[i].submittedFrame - 1 )
 		{
@@ -2172,8 +2652,104 @@ uint64_t Tr2PrimaryRenderContextAL::GetRenderedFrameNumber() const
 	return rendered > m_flushedFrame ? rendered : m_flushedFrame;
 }
 
+void Tr2PrimaryRenderContextAL::RunPendingDestroysVulkan( std::vector<PendingDestroy>& pendingDestroys )
+{
+	for( const PendingDestroy& pending : pendingDestroys )
+	{
+		if( pending.destroyFunction )
+		{
+			( *pending.destroyFunction )( m_device, pending.object, nullptr );
+		}
+		else
+		{
+			m_memoryBlocks.Free( m_device, pending.range );
+		}
+	}
+	pendingDestroys.clear();
+}
+
+void Tr2PrimaryRenderContextAL::RefreshRenderedFrameCacheVulkan()
+{
+	const uint64_t rendered = GetRenderedFrameNumber();
+	const uint64_t beforeRecording = m_recordingFrame > 0 ? m_recordingFrame - 1 : 0;
+	m_renderedFrameCache = rendered < beforeRecording ? rendered : beforeRecording;
+}
+
+bool Tr2PrimaryRenderContextAL::WaitForFrameVulkan( uint64_t frame )
+{
+	if( frame <= m_renderedFrameCache )
+	{
+		return true;
+	}
+	if( frame >= m_recordingFrame )
+	{
+		return false;
+	}
+	for( size_t i = 0; i < VIRTUAL_FRAMES; ++i )
+	{
+		if( m_frameData[i].submittedFrame != frame )
+		{
+			continue;
+		}
+		// A slot whose fence is not pending was either waited on and reset by BeginFrame, or
+		// its submit failed and the GPU never ran it. The fence is left signalled: BeginFrame
+		// waits on it again and resets it.
+		if( m_frameData[i].fencePending &&
+			vkWaitForFences( m_device, 1, &m_frameData[i].fence, VK_FALSE, FRAME_FENCE_TIMEOUT_NS ) != VK_SUCCESS )
+		{
+			return false;
+		}
+		RefreshRenderedFrameCacheVulkan();
+		return true;
+	}
+	// No frame slot holds it: the frame was begun and abandoned without a submit, or its slot
+	// has been reused, which BeginFrame does only after waiting on the slot's fence.
+	return true;
+}
+
+Tr2PrimaryRenderContextAL::RingSlotAtCapVulkan Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan( BufferRingKindVulkan kind, uint64_t slotFrame )
+{
+	AssertRenderThreadVulkan( "ClaimRingSlotAtCapVulkan" );
+	if( !g_bufferRingNoOverwriteVulkan )
+	{
+		++m_bufferRingEvents[kind][BUFFER_RING_OVERWRITE];
+		return RingSlotAtCapVulkan::REUSE;
+	}
+	if( WaitForFrameVulkan( slotFrame ) )
+	{
+		++m_bufferRingEvents[kind][BUFFER_RING_WAIT];
+		return RingSlotAtCapVulkan::REUSE;
+	}
+	++m_bufferRingEvents[kind][BUFFER_RING_SPILL];
+	return RingSlotAtCapVulkan::SPILL;
+}
+
+void Tr2PrimaryRenderContextAL::StopOnWrongThreadVulkan( const char* what, CcpThreadId_t renderThread ) const
+{
+	CCP_AL_LOGERR( "vulkan: %s called on thread %llu, but the render thread is %llu; this state has no lock, stopping", what,
+		(unsigned long long)CcpGetCurrentThreadId(), (unsigned long long)renderThread );
+#ifdef _MSC_VER
+	__debugbreak();
+#else
+	__builtin_trap();
+#endif
+}
+
+void Tr2PrimaryRenderContextAL::ResetBufferRingEventCountsVulkan()
+{
+	for( auto& kind : m_bufferRingEvents )
+	{
+		for( auto& count : kind )
+		{
+			count = 0;
+		}
+	}
+}
+
 ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 {
+	NoteRenderThreadVulkan();
+
 	// The one place that is between frames by construction, so the one place a rebuild can
 	// happen. Anything Present discovered too late to act on lands here.
 	if( m_needsSwapChainRebuild )
@@ -2236,13 +2812,13 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 		vkResetFences( m_device, 1, &m_frameData[m_frameIndex].fence );
 		m_frameData[m_frameIndex].fencePending = false;
 	}
+	RefreshRenderedFrameCacheVulkan();
 
-	for( auto it = begin( m_frameData[m_frameIndex].pendingDestroys ); it != end( m_frameData[m_frameIndex].pendingDestroys ); ++it )
-	{
-		( *it->destroyFunction )( m_device, it->object, nullptr );
-	}
-	m_frameData[m_frameIndex].pendingDestroys.clear();
+	RunPendingDestroysVulkan( m_frameData[m_frameIndex].pendingDestroys );
 
+	// Before the acquire, which can fail and leave the frame unbegun: the slot's blocks are taken
+	// back whenever its fence wait has passed.
+	m_frameConstants.BeginFrame( m_frameIndex, m_recordingFrame, m_renderedFrameCache );
 
 	CR_RETURN_HR( Vk2Al( vkAcquireNextImageKHR( m_device, m_swapChain, UINT64_MAX, m_frameData[m_frameIndex].imageAvailableSemaphore, VK_NULL_HANDLE, &m_currentImage ) ) );
 	// The fence above has been waited on, so nothing submitted for this slot is still in
@@ -2251,6 +2827,10 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 	// once the GPU has finished every frame that used them.
 	BeginFrameConstantsVulkan();
 	m_upload[m_frameIndex].used = 0;
+	m_rtScratch[m_frameIndex].used = 0;
+	// The open batch's "before" barrier, if any, is in the last frame's command buffer, and
+	// whatever that frame recorded after it is not ordered before this frame's first build.
+	m_asBatch.open = false;
 
 	m_defaultBackBuffer.m_texture->SetCurrentImageVulkan( m_currentImage );
 
@@ -2260,6 +2840,14 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 	// presentation engine never made.
 	m_defaultBackBuffer.m_texture->SetLayoutVulkan( VK_IMAGE_LAYOUT_UNDEFINED );
 	m_commandBuffer = m_frameData[m_frameIndex].commandBuffer;
+	if( g_bindingCacheVulkan )
+	{
+		// The slot's fence was waited on above, so nothing from its pool is pending. One pool
+		// reset replaces the implicit reset vkBeginCommandBuffer does per buffer.
+		vkResetCommandPool( m_device, m_frameData[m_frameIndex].commandPool, 0 );
+	}
+	// A new command buffer has no pipeline bound.
+	InvalidateAfterExternalCommandsVulkan();
 
 	// Freshly signalled, and nothing has waited on it yet. See the member's comment.
 	m_acquireWaited = false;
@@ -2293,5 +2881,232 @@ ALResult Tr2PrimaryRenderContextAL::BeginFrame()
 VkBuffer Tr2PrimaryRenderContextAL::GetZeroBufferVulkan() const
 {
 	return m_zeroBuffer;
+}
+
+void Tr2PrimaryRenderContextAL::ChooseDynamicConstantsVulkan()
+{
+	const VkPhysicalDeviceLimits& limits = m_physicalDeviceProperties.limits;
+	m_dynamicConstantsVulkan = g_dynamicConstantsVulkan;
+	const char* forced = getenv( "TRINITY_VULKAN_DYNAMIC_CONSTANTS" );
+	if( forced && ( strcmp( forced, "0" ) == 0 || strcmp( forced, "1" ) == 0 ) )
+	{
+		m_dynamicConstantsVulkan = forced[0] == '1';
+	}
+	m_dynamicConstantLimitVulkan = limits.maxDescriptorSetUniformBuffersDynamic;
+	const char* limit = getenv( "TRINITY_VULKAN_DYNAMIC_CONSTANTS_LIMIT" );
+	if( limit && *limit )
+	{
+		m_dynamicConstantLimitVulkan = std::min( m_dynamicConstantLimitVulkan, uint32_t( strtoul( limit, nullptr, 10 ) ) );
+	}
+	CCP_AL_LOGNOTICE( "vulkan: set 0 %s (setting vulkanDynamicConstants %s%s); limits: maxDescriptorSetUniformBuffersDynamic %u, "
+					  "maxPerStageDescriptorUniformBuffers %u, maxDescriptorSetUniformBuffers %u, maxUniformBufferRange %u, "
+					  "minUniformBufferOffsetAlignment %llu; dynamic programs take at most %u bindings",
+					  m_dynamicConstantsVulkan ? "UNIFORM_BUFFER_DYNAMIC where a program fits" : "UNIFORM_BUFFER",
+					  g_dynamicConstantsVulkan ? "on" : "off",
+					  forced && *forced ? ", overridden by TRINITY_VULKAN_DYNAMIC_CONSTANTS" : "",
+					  limits.maxDescriptorSetUniformBuffersDynamic, limits.maxPerStageDescriptorUniformBuffers,
+					  limits.maxDescriptorSetUniformBuffers, limits.maxUniformBufferRange,
+					  (unsigned long long)limits.minUniformBufferOffsetAlignment, m_dynamicConstantLimitVulkan );
+}
+
+void Tr2PrimaryRenderContextAL::CreateConstantPlaceholderVulkan()
+{
+	if( !m_dynamicConstantsVulkan )
+	{
+		return;
+	}
+	// As large as any uniform block a shader may declare, so a shader that reads an unset binding
+	// stays inside the descriptor's range and reads zeros.
+	const VkDeviceSize range = std::min<VkDeviceSize>( m_physicalDeviceProperties.limits.maxUniformBufferRange, 65536 );
+	ALResult hr = TrinityALImpl::CreateBuffer( m_constantPlaceholder, m_constantPlaceholderMemory, size_t( range ), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+		VkMemoryPropertyFlagBits( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ), *this );
+	void* mapped = nullptr;
+	if( SUCCEEDED( hr ) && vkMapMemory( m_device, m_constantPlaceholderMemory, 0, VK_WHOLE_SIZE, 0, &mapped ) == VK_SUCCESS )
+	{
+		memset( mapped, 0, size_t( range ) );
+		vkUnmapMemory( m_device, m_constantPlaceholderMemory );
+		m_constantPlaceholderRange = range;
+		return;
+	}
+	CCP_AL_LOGERR( "vulkan: the constant placeholder buffer could not be created; set 0 stays UNIFORM_BUFFER" );
+	if( m_constantPlaceholder )
+	{
+		vkDestroyBuffer( m_device, m_constantPlaceholder, nullptr );
+		vkFreeMemory( m_device, m_constantPlaceholderMemory, nullptr );
+	}
+	m_constantPlaceholder = VK_NULL_HANDLE;
+	m_constantPlaceholderMemory = VK_NULL_HANDLE;
+	m_dynamicConstantsVulkan = false;
+}
+
+bool Tr2CapsAL::SupportsStorageImage( Tr2RenderContextEnum::PixelFormat format ) const
+{
+	if( m_physicalDevice == VK_NULL_HANDLE )
+	{
+		return false;
+	}
+	const VkFormat vkFormat = TrinityALImpl::GetVulkanFormat( format );
+	if( vkFormat == VK_FORMAT_UNDEFINED )
+	{
+		return false;
+	}
+	VkFormatProperties properties = {};
+	vkGetPhysicalDeviceFormatProperties( m_physicalDevice, vkFormat, &properties );
+	return ( properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT ) != 0;
+}
+
+void Tr2PrimaryRenderContextAL::DeleteUpscalingTechniqueVulkan()
+{
+	if( m_upscalingTechnique == nullptr )
+	{
+		return;
+	}
+	// Frames in flight still read the technique's images and pipelines, and a switch is rare
+	// enough that a full wait costs nothing worth saving.
+	if( m_device != VK_NULL_HANDLE )
+	{
+		vkDeviceWaitIdle( m_device );
+	}
+	delete m_upscalingTechnique;
+	m_upscalingTechnique = nullptr;
+}
+
+Tr2UpscalingAL::Result Tr2PrimaryRenderContextAL::BuildUpscalingTechniqueVulkan()
+{
+	DeleteUpscalingTechniqueVulkan();
+
+	const UpscalingRequest& request = m_upscalingRequest;
+	if( request.technique == Tr2UpscalingAL::Technique::NONE )
+	{
+		return Tr2UpscalingAL::Result::OK;
+	}
+	if( std::find( TrinityALImpl::AVAILABLE_UPSCALING_TECHNIQUES.begin(), TrinityALImpl::AVAILABLE_UPSCALING_TECHNIQUES.end(), request.technique ) == TrinityALImpl::AVAILABLE_UPSCALING_TECHNIQUES.end() )
+	{
+		m_upscalingRequest = UpscalingRequest();
+		return Tr2UpscalingAL::Result::TECHNIQUE_NOT_SUPPORTED;
+	}
+
+	Tr2UpscalingTechniqueAL* technique = TrinityALImpl::CreateUpscalingTechnique( *this, request.technique, request.setting, request.frameGeneration, request.adapter );
+	if( technique == nullptr )
+	{
+		m_upscalingRequest = UpscalingRequest();
+		return Tr2UpscalingAL::Result::TECHNIQUE_NOT_SUPPORTED;
+	}
+	if( !technique->IsAvailable() )
+	{
+		delete technique;
+		m_upscalingRequest = UpscalingRequest();
+		return Tr2UpscalingAL::Result::HARDWARE_NOT_SUPPORTED;
+	}
+	m_upscalingTechnique = technique;
+	return Tr2UpscalingAL::Result::OK;
+}
+
+Tr2UpscalingAL::Result Tr2PrimaryRenderContextAL::EnableUpscaling( Tr2UpscalingAL::Technique tech, Tr2UpscalingAL::Setting setting, bool framegeneration, uint32_t adapter )
+{
+	m_upscalingRequest.technique = tech;
+	m_upscalingRequest.setting = setting;
+	m_upscalingRequest.frameGeneration = framegeneration;
+	m_upscalingRequest.adapter = adapter;
+
+	if( m_device == VK_NULL_HANDLE )
+	{
+		DeleteUpscalingTechniqueVulkan();
+		return Tr2UpscalingAL::Result::OK;
+	}
+	return BuildUpscalingTechniqueVulkan();
+}
+
+Tr2UpscalingContextAL* Tr2PrimaryRenderContextAL::GetUpscalingContext( uint32_t upscalingContextID ) const
+{
+	if( m_upscalingTechnique == nullptr )
+	{
+		return nullptr;
+	}
+	return m_upscalingTechnique->GetContext( upscalingContextID );
+}
+
+Tr2UpscalingContextAL* Tr2PrimaryRenderContextAL::CreateUpscalingContext( Tr2UpscalingAL::UpscalingContextParams params, uint32_t existingContext )
+{
+	if( m_upscalingTechnique == nullptr || params.displayWidth == 0 || params.displayHeight == 0 )
+	{
+		return nullptr;
+	}
+	return m_upscalingTechnique->CreateContext( params, existingContext );
+}
+
+void Tr2PrimaryRenderContextAL::DeleteUpscalingContext( uint32_t contextID )
+{
+	if( m_upscalingTechnique == nullptr )
+	{
+		return;
+	}
+	m_upscalingTechnique->DeleteContext( contextID );
+}
+
+Tr2UpscalingAL::UpscalingInfo Tr2PrimaryRenderContextAL::GetUpscalingInfo( uint32_t upscalingContextID ) const
+{
+	Tr2UpscalingAL::UpscalingInfo info = Tr2UpscalingAL::UpscalingInfo();
+	auto context = GetUpscalingContext( upscalingContextID );
+	if( context != nullptr )
+	{
+		info.temporal = m_upscalingTechnique->IsTemporal();
+		info.upscalingAmount = context->GetUpscalingAmount();
+		info.mipLevelBias = context->GetMipLevelBias( info.temporal );
+		info.hasSharpening = context->HasSharpening();
+		context->GetJitter( info.jitterX, info.jitterY );
+		context->GetRenderDimensions( info.renderWidth, info.renderHeight );
+		context->GetDisplayDimensions( info.displayWidth, info.displayHeight );
+		m_upscalingTechnique->GetState( info.technique, info.setting, info.frameGeneration );
+	}
+	return info;
+}
+
+std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>> Tr2PrimaryRenderContextAL::GetSupportedUpscalingTechniques( uint32_t adapter )
+{
+	std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>> supported;
+	if( m_device == VK_NULL_HANDLE )
+	{
+		return supported;
+	}
+	for( const auto technique : TrinityALImpl::AVAILABLE_UPSCALING_TECHNIQUES )
+	{
+		std::unique_ptr<Tr2UpscalingTechniqueAL> probe( TrinityALImpl::CreateUpscalingTechnique( *this, technique, Tr2UpscalingAL::Setting::NATIVE, false, adapter ) );
+		if( !probe || !probe->IsAvailable() )
+		{
+			continue;
+		}
+		uint32_t allSettings = 0;
+		for( const auto setting : probe->GetAvailableSettings() )
+		{
+			allSettings |= setting;
+		}
+		supported.push_back( { technique, allSettings, probe->SupportsFrameGeneration() } );
+	}
+	return supported;
+}
+
+void Tr2PrimaryRenderContextAL::GetUpscalingSetup( Tr2UpscalingAL::Technique& technique, Tr2UpscalingAL::Setting& setting, bool& framegeneration, bool& temporal ) const
+{
+	if( m_upscalingTechnique )
+	{
+		m_upscalingTechnique->GetState( technique, setting, framegeneration );
+		temporal = m_upscalingTechnique->IsTemporal();
+		return;
+	}
+	// Before the device exists the request is what will be built; it reads as applied until
+	// CreateDevice finds out otherwise.
+	technique = m_device == VK_NULL_HANDLE ? m_upscalingRequest.technique : Tr2UpscalingAL::Technique::NONE;
+	setting = m_device == VK_NULL_HANDLE ? m_upscalingRequest.setting : Tr2UpscalingAL::Setting::NATIVE;
+	framegeneration = false;
+	temporal = false;
+}
+
+void Tr2PrimaryRenderContextAL::MarkFrameEvent( Tr2RenderContextEnum::FrameEvent frameEvent )
+{
+	if( m_upscalingTechnique )
+	{
+		m_upscalingTechnique->MarkFrameEvent( frameEvent );
+	}
 }
 #endif

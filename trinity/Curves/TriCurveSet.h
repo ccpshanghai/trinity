@@ -59,6 +59,11 @@ public:
 
 	void PlayFrom( double time );
 
+	// Returns the set to the state a fresh copy of it starts in, for an effect instance that is reused
+	// instead of copied: a playOnLoad set replays from 0, any other set is stopped at 0. The time range,
+	// a pending stop and its callback are dropped. Main thread only.
+	void ResetForReuse();
+
 	bool IsPlaying() const;
 
 	void Apply();

@@ -265,6 +265,14 @@ void Tr2DynamicEmitter::ResetEmittedParticleCount()
 	m_emittedParticles = 0;
 }
 
+void Tr2DynamicEmitter::ResetForReuse()
+{
+	m_accumulatedRate = 0.0f;
+	m_lastUpdate = 0;
+	m_lastEmitterPos = Vector4( 0.f, 0.f, 0.f, 0.f );
+	m_emittedParticles = 0;
+}
+
 // --------------------------------------------------------------------------------------
 // Description:
 //   Returns the number of emitted particles.

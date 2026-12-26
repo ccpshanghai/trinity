@@ -659,6 +659,9 @@ protected:
 	// valid if we're inside the frustum.
 	float m_estimatedPixelDiameter;
 	float m_estimatedPixelDiameterWithChildren;
+	// The attachment kinds (EveAttachmentKindBit) the last visibility update culled by size; their
+	// quads are left out.
+	uint32_t m_sizeCulledAttachmentKinds = 0;
 	float m_meshScreenSize;
 
 
@@ -801,6 +804,8 @@ protected:
 
 private:
 #if BLUE_WITH_PYTHON
+	Vector3 TransformLocatorPosition( const Vector3& position, const Quaternion& rotation, int boneIndex );
+	Quaternion TransformLocatorRotation( const Vector3& position, const Quaternion& rotation, int boneIndex );
 	static PyObject* PyTransformLocators( PyObject * self, PyObject * args );
 	static PyObject* PyGetTransformedLocatorsFromSet( PyObject * self, PyObject * args );
 #endif
