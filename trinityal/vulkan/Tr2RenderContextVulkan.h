@@ -255,13 +255,17 @@ public:
 	// Real, not the stub it was: with this set the depth attachment is bound in
 	// DEPTH_STENCIL_READ_ONLY_OPTIMAL, which is what lets the same depth buffer be
 	// sampled by the very draw that is depth-testing against it -- the only reason a
-	// caller sets this.
+	// caller sets this. RS_ZWRITEENABLE has no effect until it is cleared again.
 	void SetReadOnlyDepth( bool enable ) throw( )
 	{
 		if( m_readOnlyDepth != enable )
 		{
 			m_readOnlyDepth = enable;
 			m_dirtyPass = true;
+			// Materials keep asking for depth writes while the scene holds the depth
+			// read-only; the layout forbids them (VUID-vkCmdDrawIndexed-None-06886), and the
+			// draw is sampling what it would write. RS_ZWRITEENABLE counts again afterwards.
+			SetPipelineFieldVulkan( m_pipelineSource.m_depthStencilState.depthWriteEnable, VkBool32( m_depthWriteRequested && !enable ) );
 		}
 	}
 	bool GetReadOnlyDepth() const
@@ -569,6 +573,8 @@ private:
 	bool m_dirtyPso;
 	bool m_dirtyPass;
 	bool m_readOnlyDepth;
+	// What RS_ZWRITEENABLE last asked for; the pipeline gets it only while the depth is writable.
+	bool m_depthWriteRequested;
 
 	// RS_SRGBWRITEENABLE. Which slots it actually takes effect on is a per-texture
 	// question -- see SrgbWriteMaskVulkan.

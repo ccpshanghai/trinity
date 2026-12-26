@@ -3,6 +3,7 @@
 #include "StdAfx.h"
 #if ( TRINITY_PLATFORM == TRINITY_METAL )
 
+#include <TargetConditionals.h>
 #include "Tr2TextureALMetal.h"
 #include "Tr2RenderContextMetal.h"
 #include "MetalContext.h"
@@ -175,7 +176,7 @@ ALResult Tr2TextureAL::Create( const Tr2BitmapDimensions& desc,
 		return E_INVALIDARG;
 	}
 
-	// TODO: MTLTextureUsagePixelFormatView has been removed but might be necessary in the future (e.g. if we need a special pixel format/component layout).
+	// TODO: MTLTextureUsagePixelFormatView might be necessary on devices too in the future (e.g. if we need a special pixel format/component layout).
 	MTLTextureUsage metalTextureUsage = 0;
 
 	MetalContext* metalContext = renderContext.GetMetalContext();
@@ -196,6 +197,15 @@ ALResult Tr2TextureAL::Create( const Tr2BitmapDimensions& desc,
 	{
 		metalTextureUsage |= MTLTextureUsageShaderWrite;
 	}
+
+#if TARGET_OS_SIMULATOR
+	// For CreateSRGBViewOfMetalTexture. A device needs no flag for a view that only adds sRGB,
+	// and would lose lossless compression by it; the Simulator's validation asks for it.
+	if( !HasFlag( gpuUsage, Tr2GpuUsage::DEPTH_STENCIL ) )
+	{
+		metalTextureUsage |= MTLTextureUsagePixelFormatView;
+	}
+#endif
 
 	MTLPixelFormat metalPixelFormat = metalContext->m_utils->GetMTLPixelFormat( desc.GetFormat() );
 

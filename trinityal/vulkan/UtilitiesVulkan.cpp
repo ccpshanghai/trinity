@@ -477,6 +477,20 @@ namespace TrinityALImpl
 		}
 	}
 
+	VkFormat GetImageFormatVulkan( Tr2RenderContextEnum::PixelFormat format, VkPhysicalDevice physicalDevice )
+	{
+		const VkFormat vkFormat = GetVulkanFormat( format );
+		if( vkFormat != VK_FORMAT_D24_UNORM_S8_UINT )
+		{
+			return vkFormat;
+		}
+		VkFormatProperties properties = {};
+		vkGetPhysicalDeviceFormatProperties( physicalDevice, vkFormat, &properties );
+		return ( properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT )
+			? vkFormat
+			: VK_FORMAT_D32_SFLOAT_S8_UINT;
+	}
+
 	VkImageAspectFlags GetAspectMaskVulkan( VkFormat format )
 	{
 		switch( format )
@@ -538,7 +552,7 @@ namespace TrinityALImpl
 			nullptr,
 			flags,
 			imageType,
-			GetVulkanFormat( desc.GetFormat() ),
+			GetImageFormatVulkan( desc.GetFormat(), renderContext.m_physicalDevice ),
 			{ desc.GetWidth(), desc.GetHeight(), desc.GetDepth() },
 			desc.GetTrueMipCount(),
 			desc.GetArraySize(),

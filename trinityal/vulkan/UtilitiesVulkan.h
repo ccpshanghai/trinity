@@ -87,6 +87,12 @@ namespace TrinityALImpl
 
 	VkFormat GetVulkanFormat( Tr2RenderContextEnum::PixelFormat format );
 
+	// The format an image of this AL format gets on this device: GetVulkanFormat's, but
+	// D32_SFLOAT_S8_UINT for D24_UNORM_S8_UINT where the device cannot use that as a depth
+	// attachment (AMD, some emulators). Vulkan guarantees one of the two. Images and their
+	// views have to agree, so both ask here.
+	VkFormat GetImageFormatVulkan( Tr2RenderContextEnum::PixelFormat format, VkPhysicalDevice physicalDevice );
+
 	// The presentable formats, named back the other way. GetVulkanFormat is many-to-one --
 	// TYPELESS and B8G8R8X8 collapse onto the same VkFormat -- so it has no inverse, and
 	// this is not one: it covers only the formats a surface can actually hand back, and

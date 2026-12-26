@@ -1907,7 +1907,11 @@ bool MetalWorkQueue::EmitRenderEncoderState()
 
 	if( m_dirtyRenderEncoderState & METAL_RENDERENCODERDIRTYSTATE_DEPTHCLIP )
 	{
+#if !TARGET_OS_SIMULATOR
+		// The Simulator's device has no depth clip mode: it always clips, and its validation
+		// reports every call.
 		[m_currentRenderEncoder setDepthClipMode:m_depthClipMode];
+#endif
 		m_dirtyRenderEncoderState &= ~METAL_RENDERENCODERDIRTYSTATE_DEPTHCLIP;
 	}
 
