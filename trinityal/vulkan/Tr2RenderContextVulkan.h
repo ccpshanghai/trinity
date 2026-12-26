@@ -7,18 +7,40 @@
 
 #include <map>
 #include <memory>
+#include <unordered_map>
+#include <vector>
 
 #include "../Tr2HalHelperStructures.h"
 #include "../Tr2RenderContextEnum.h"
 #include "../Tr2DrawUPHelper.h"
 #include "../include/Tr2ConstantBufferAL.h"
+#include "Tr2FrameConstantsVulkan.h"
 #include "Tr2ResourceBindingsVulkan.h"
 #include "../include/Tr2TextureAL.h"
 #include "../include/Tr2VertexLayoutAL.h"
 #include "../include/Tr2ShaderProgramAL.h"
+#include "../include/Tr2RtPipelineStateAL.h"
 #include "../include/Tr2RenderPassAL.h"
 #include "../include/upscaling/Tr2UpscalingAL.h"
 
+
+// True (default): the draw path skips work whose result it already has. A draw binds its pipeline
+// only after a state that is part of the pipeline changed, the pipeline is found by its full key, a
+// descriptor set with the same contents as one written earlier in the frame is bound again instead
+// of a new one, the command buffer's pool is reset once per frame, and a material uploads its
+// constants only when they changed. False restores doing all of it on every draw, for A/B runs; the
+// rendered image is the same either way. Read at every draw, so a change applies from the next one.
+// trinity exposes it as the setting vulkanBindingCache.
+extern bool g_bindingCacheVulkan;
+
+// True (default): descriptor set 0, the constant buffers, is declared UNIFORM_BUFFER_DYNAMIC for
+// every program that can take it (Tr2ShaderProgramAL::Create), so one set per program layout, blocks
+// of constant memory and buffer sizes serves every place in those blocks, and new contents move only
+// the dynamic offset. False keeps set 0 UNIFORM_BUFFER for every program. Read once, when the device
+// is created: a program's layouts are fixed when it is created. TRINITY_VULKAN_DYNAMIC_CONSTANTS=0 or
+// 1 overrides it for the device being created. trinity exposes it as the setting
+// vulkanDynamicConstants.
+extern bool g_dynamicConstantsVulkan;
 
 class Tr2ConstantBufferAL;
 class Tr2VertexLayoutAL;
@@ -207,18 +229,18 @@ public:
 		return E_NOTIMPL;
 	}
 
-	ALResult DispatchRays( Tr2RtPipelineStateAL&, Tr2RtShaderTableAL&, const wchar_t*, uint32_t, uint32_t, uint32_t )
-	{
-		return E_FAIL;
-	}
+	// vkCmdTraceRaysKHR, with the global inputs the engine bound after SetRtPipelineState
+	// (SetConstants / SetSrv / SetUav / SetSampler on COMPUTE_SHADER) committed at the ray
+	// tracing bind point against the pipeline's layout. Synchronized like RunComputeShader: any
+	// open rendering scope ends, the bound images move to their layouts, and a barrier on each
+	// side orders the trace against what came before and what reads it after. The bindings go
+	// back to the shader program afterwards, as on DX12. E_FAIL without ray tracing.
+	ALResult DispatchRays( Tr2RtPipelineStateAL& pipeline, Tr2RtShaderTableAL& shaderTable, const wchar_t* rayGenShader, uint32_t width, uint32_t height, uint32_t depth );
 
-	// Upstream #123 (83ae21a5) binds the ray-gen program ahead of DispatchRays so material data
-	// can be applied to it. Vulkan has no ray tracing (TRINITY_PLATFORM_SUPPORTS_RAY_TRACING is
-	// off), so this fails like DispatchRays does and like the stub back end's.
-	ALResult SetRtPipelineState( Tr2RtPipelineStateAL&, const wchar_t* )
-	{
-		return E_FAIL;
-	}
+	// Upstream #123: select the ray tracing pipeline the following resource bindings are for,
+	// as SetShaderProgram does for draws and dispatches -- the direct bindings take the
+	// pipeline's global program (Tr2RtPipelineStateALVulkan). E_FAIL without ray tracing.
+	ALResult SetRtPipelineState( Tr2RtPipelineStateAL& pipeline, const wchar_t* rayGenShader );
 
 	ALResult SetRenderState( Tr2RenderContextEnum::RenderState state, uint32_t value ) throw( );
 	ALResult SetRenderStates( const uint32_t* stateValuePairs, uint32_t count ) throw( );
@@ -233,13 +255,17 @@ public:
 	// Real, not the stub it was: with this set the depth attachment is bound in
 	// DEPTH_STENCIL_READ_ONLY_OPTIMAL, which is what lets the same depth buffer be
 	// sampled by the very draw that is depth-testing against it -- the only reason a
-	// caller sets this.
+	// caller sets this. RS_ZWRITEENABLE has no effect until it is cleared again.
 	void SetReadOnlyDepth( bool enable ) throw( )
 	{
 		if( m_readOnlyDepth != enable )
 		{
 			m_readOnlyDepth = enable;
 			m_dirtyPass = true;
+			// Materials keep asking for depth writes while the scene holds the depth
+			// read-only; the layout forbids them (VUID-vkCmdDrawIndexed-None-06886), and the
+			// draw is sampling what it would write. RS_ZWRITEENABLE counts again afterwards.
+			SetPipelineFieldVulkan( m_pipelineSource.m_depthStencilState.depthWriteEnable, VkBool32( m_depthWriteRequested && !enable ) );
 		}
 	}
 	bool GetReadOnlyDepth() const
@@ -430,34 +456,44 @@ public:
 	// dx12's reason: it reads the owner, which this header cannot dereference.
 	uint64_t GetNativeBackBufferFormat() const;
 
-	// Upscaling (prototype-frame-pacing): the same plumbing as the Metal backend's
-	// (Tr2RenderContextMetal.mm), defined in upscaling/Tr2UpscalingALVulkan.cpp. The techniques are
-	// FSR1, BILINEAR and GSR1 (AVAILABLE_UPSCALING_TECHNIQUES there).
-	Tr2UpscalingAL::Result EnableUpscaling( Tr2UpscalingAL::Technique tech, Tr2UpscalingAL::Setting setting, bool framegeneration, uint32_t adapter );
-	Tr2UpscalingContextAL* GetUpscalingContext( uint32_t upscalingContextID ) const;
-	Tr2UpscalingContextAL* CreateUpscalingContext( Tr2UpscalingAL::UpscalingContextParams params, uint32_t existingContext = Tr2UpscalingAL::INVALID_CONTEXT_ID );
-	void DeleteUpscalingContext( uint32_t contextID );
-	std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>> GetSupportedUpscalingTechniques( uint32_t adapter );
-	void GetUpscalingSetup( Tr2UpscalingAL::Technique& technique, Tr2UpscalingAL::Setting& setting, bool& framegeneration, bool& temporal ) const;
-	Tr2UpscalingAL::UpscalingInfo GetUpscalingInfo( uint32_t upscalingContextID ) const;
-	void MarkFrameEvent( Tr2RenderContextEnum::FrameEvent frameEvent );
-	// Released in Destroy, while the device is live: its contexts hold shaders and buffers.
-	void ReleaseUpscaling();
-
 private:
-	Tr2UpscalingTechniqueAL* m_upscalingTechnique = nullptr;
-
 	ALResult SetPass();
 
 	ALResult SetPipeline();
 	ALResult CreatePipeline( VkPipeline& pipeline );
+	// The device's pipeline for the current pipeline and attachment state, created and counted
+	// when the device has none yet.
+	// `keyBuilt` says m_pipelineKey already holds the current key.
+	ALResult FindOrCreatePipelineVulkan( VkPipeline& pipeline, bool keyBuilt = false );
+	// SetPipeline in prepare-only mode: the pipeline is created if missing, and nothing is bound
+	// or recorded.
+	ALResult PreparePipelineVulkan();
+	// Fills m_pipelineKey with the bytes that decide the graphics pipeline: the pipeline source
+	// with the streams the vertex layout does not read zeroed and the program and vertex layout
+	// named by their ids, the attachments, and the sRGB write mask.
+	void BuildPipelineKeyVulkan();
+	// Assigns `value` to a pipeline state field and marks the pipeline dirty when it differs,
+	// or always with g_bindingCacheVulkan off.
+	template <typename T>
+	void SetPipelineFieldVulkan( T& field, T value )
+	{
+		if( !g_bindingCacheVulkan || !( field == value ) )
+		{
+			field = value;
+			m_dirtyPso = true;
+		}
+	}
 
 	// One bit per colour slot where sRGB write is on AND the bound texture can honour
 	// it. SetPass picks the attachment view by it, CreatePipeline declares the
 	// attachment format by it, and SetPipeline folds it into the pipeline key -- three
 	// places that must agree, so it is one function.
 	uint32_t SrgbWriteMaskVulkan() const;
-	ALResult BindConstantBuffers( VkPipelineBindPoint bindPoint );
+	// Set 0 for `program`'s constant layout: the bound shader program's for draws and
+	// dispatches, a ray tracing pipeline's global program for DispatchRays.
+	ALResult BindConstantBuffers( VkPipelineBindPoint bindPoint, const TrinityALImpl::Tr2ShaderProgramAL* program );
+	// The bindings back on the bound shader program, after a ray tracing pipeline had them.
+	void RestoreProgramBindingsVulkan();
 
 	// Four, matching Tr2VertexLayoutAL::m_streamRates. The two arrays are indexed by the
 	// same stream number and CreatePipeline reads them together.
@@ -475,8 +511,6 @@ private:
 		VkPipelineColorBlendAttachmentState m_attachmentBlend[4];
 
 		VkVertexInputBindingDescription m_streams[MAX_VERTEX_STREAMS];
-
-		size_t GetHash() const;
 	} m_pipelineSource;
 
 	// What vkCmdBindVertexBuffers / vkCmdBindIndexBuffer were last given, and the buffer it
@@ -506,14 +540,25 @@ private:
 	// Still an array of VkAttachmentDescription even though no VkRenderPass is created
 	// from it any more: the struct carries exactly the fields dynamic rendering needs
 	// (format, samples, the four ops, the layouts), SetRenderTarget/SetDepthStencil
-	// already fill it in, and its hash doubles as the attachment half of the pipeline
+	// already fill it in, and its bytes double as the attachment half of the pipeline
 	// key. Slot 0 is the depth attachment, slots 1-4 the colour slots.
 	struct RenderPassSource
 	{
 		VkAttachmentDescription m_rt[5]; //  0 - ds
-
-		size_t GetHash() const;
 	} m_renderPassSource;
+	// BuildPipelineKeyVulkan's output, kept so a lookup allocates nothing.
+	std::vector<uint8_t> m_pipelineKey;
+	// The key of the graphics pipeline the command buffer has bound, with g_bindingCacheVulkan
+	// on; empty when that is not known. A state that changes and changes back marks the
+	// pipeline dirty without changing the key, and then the bound pipeline is kept.
+	std::vector<uint8_t> m_boundPipelineKey;
+	// Marks the pipeline dirty and the bound one unknown: something other than SetPipeline may
+	// have bound another, or the command buffer is new.
+	void ForgetBoundPipelineVulkan()
+	{
+		m_dirtyPso = true;
+		m_boundPipelineKey.clear();
+	}
 	// The topology in the AL's own terms. m_pipelineSource.m_topology is the translated
 	// VkPrimitiveTopology, and Tr2DrawUPHelper needs the untranslated one to work out how
 	// many vertices a primitive count means.
@@ -528,6 +573,8 @@ private:
 	bool m_dirtyPso;
 	bool m_dirtyPass;
 	bool m_readOnlyDepth;
+	// What RS_ZWRITEENABLE last asked for; the pipeline gets it only while the depth is writable.
+	bool m_depthWriteRequested;
 
 	// RS_SRGBWRITEENABLE. Which slots it actually takes effect on is a per-texture
 	// question -- see SrgbWriteMaskVulkan.
@@ -535,14 +582,16 @@ private:
 	std::pair<uint32_t, uint32_t> m_primitiveToVertexCount;
 
 	Tr2ResourceBindings m_bindings;
+	// The pipeline SetRtPipelineState gave the bindings, kept alive while they hold its global
+	// program; null when they hold the shader program's. A pointer, so a render context that
+	// never traces never constructs a pipeline wrapper.
+	std::unique_ptr<Tr2RtPipelineStateAL> m_rtPipelineSource;
 
-	// Constant-buffer bindings (descriptor set 0), keyed by binding number. Set
-	// by SetConstants, written to a descriptor set and bound at SetPipeline time.
-	// What SetConstants bound, per binding number, and what the current descriptor set was
-	// last written with. The buffer is held live rather than as a VkBuffer handle because
-	// its contents MOVE: every Lock takes a fresh slot (Tr2ConstantBufferALVulkan), so the
-	// offset a descriptor has to carry is only known at bind time, and a slot that differs
-	// from the one last written is what marks the set dirty.
+	// Constant-buffer bindings (descriptor set 0), keyed by binding number: what SetConstants
+	// bound, and what the current descriptor set was last written with there (a null buffer when it
+	// names none of the caller's). SetConstants keeps the buffer itself, because where its contents
+	// are is only known once a draw commits them to the frame's constant memory
+	// (Tr2FrameConstantsVulkan); a place the set does not name is what outdates the set.
 	struct ConstantBinding
 	{
 		std::shared_ptr<TrinityALImpl::Tr2ConstantBufferAL> buffer;
@@ -551,11 +600,28 @@ private:
 		VkDeviceSize writtenRange = 0;
 	};
 	std::map<uint32_t, ConstantBinding> m_constantBuffers;
+	// The current set has to be looked up or written again, whatever its record says.
 	bool m_constantsDirty;
-	// A pool's budget of constant descriptor sets: one per SetConstants (or per Lock of a
-	// bound buffer) that changes something. 64 was enough while every object read the same
-	// constants; with each object bound at its own slot the EVE scene needs a few hundred. A
-	// frame that needs more takes another pool of the same size from its group.
+	// A binding of the program a draw is recorded with, once its constants are committed.
+	struct CommittedConstantVulkan
+	{
+		uint32_t number = 0;
+		// The caller's binding; null when SetConstants never set it.
+		ConstantBinding* bound = nullptr;
+		// Empty when nothing is set, or when the buffer that is set has been destroyed.
+		TrinityALImpl::ConstantPlacementVulkan placement;
+		// The bytes a shader may read: the buffer's size, at most maxUniformBufferRange.
+		VkDeviceSize range = 0;
+	};
+	// Every constant binding of the program, in binding-number order. Kept between draws so a draw
+	// allocates nothing.
+	std::vector<CommittedConstantVulkan> m_committedConstants;
+	// Fills m_committedConstants for `program`. On failure the frame may already hold some of the
+	// contents, but no descriptor set or record of one has changed.
+	ALResult CommitConstantsVulkan( const TrinityALImpl::Tr2ShaderProgramAL& program );
+	// A pool's budget of constant descriptor sets. With static set 0 every draw whose constants are
+	// at another place takes one, so a frame of several thousand draws needs several pools. A frame
+	// that needs more takes another pool of the same size from its group.
 	static const uint32_t CONSTANT_SETS_PER_POOL = 1024;
 
 	// The pools constant sets come from: one group per frame in flight, reset once the GPU
@@ -564,7 +630,16 @@ private:
 	// creating one cost the S23 a driver memset of the whole pool, about 85,000 page faults a
 	// second on the main thread in the Upwell hangar (prototype-profiling-tools, 2026-12-12).
 	Tr2DescriptorPoolGroups m_constantPools;
+	// What each of those pools holds.
+	static const Tr2DescriptorPoolGroups::PoolShape& GetConstantPoolShapeVulkan();
 
+protected:
+	// Gives the pool group of every frame in flight at least `pools` constant descriptor pools, so
+	// a frame that needs that many does not create one while it records. Pools are only added,
+	// never reset, so this is safe while a frame records.
+	ALResult ReserveConstantPoolsVulkan( uint32_t pools );
+
+private:
 	// The set last written and bound, and the frame whose pools it came from. It may be bound
 	// again only while that frame is recording: once the frame is over, the group it came
 	// from can be reset as soon as the GPU has finished that frame, while a later frame that
@@ -572,6 +647,23 @@ private:
 	VkDescriptorSet m_constantSet;
 	uint64_t m_constantSetFrame;
 	VkDescriptorSetLayout m_boundConstantLayout;
+	// Set 0's writes for the bound program, kept between draws so writing a set allocates
+	// nothing. The writes point into the buffer infos. m_constantKey is what identifies them:
+	// the layout, then per binding its number, buffer, offset and range.
+	std::vector<VkWriteDescriptorSet> m_constantWrites;
+	std::vector<VkDescriptorBufferInfo> m_constantBufferInfos;
+	std::vector<uint64_t> m_constantKey;
+	// Fills the scratch writes and the key above from `constants`, for a set not named yet. A
+	// binding without a placement is not written.
+	void ResolveConstantSetVulkan( const std::vector<CommittedConstantVulkan>& constants, VkDescriptorSetLayout layout );
+	// The same for a program whose set 0 is UNIFORM_BUFFER_DYNAMIC: every binding is written, from
+	// offset 0 of its block over the buffer's range, and one without a placement gets the device's
+	// constant placeholder. The key is the layout, then per binding its block and range; the places
+	// in the blocks are the dynamic offsets, which the key leaves out.
+	void ResolveDynamicConstantSetVulkan( const std::vector<CommittedConstantVulkan>& constants, VkDescriptorSetLayout layout );
+	// The dynamic offsets of the program's bindings in binding-number order, the order
+	// vkCmdBindDescriptorSets takes them in: each placement's offset, 0 for the placeholder.
+	std::vector<uint32_t> m_constantDynamicOffsets;
 
 public:
 	// If you need this, you're probably doing something wrong :P
@@ -579,7 +671,10 @@ public:
 protected:
 	static const uint32_t RENDER_TARGET_COUNT = 4;
 	Tr2TextureAL m_boundRenderTargets[RENDER_TARGET_COUNT];
-	std::vector<Tr2TextureAL> m_rtStack[RENDER_TARGET_COUNT];
+	// The array slice (cube face) SetRenderTarget named for each slot: the attachment view
+	// and a target clear address that layer, as dx12's RTV and ClearRenderTargetView do.
+	uint32_t m_boundRenderTargetSlices[RENDER_TARGET_COUNT] = {};
+	std::vector<std::pair<Tr2TextureAL, uint32_t>> m_rtStack[RENDER_TARGET_COUNT];
 
 	// Tracked even though binding one is still E_NOTIMPL, so that the push/pop pairing is
 	// already correct when SetDepthStencil grows a real implementation.
@@ -599,6 +694,9 @@ protected:
 	// tracked explicitly.
 	bool m_renderingActive;
 
+	// SetPrepareOnlyVulkan.
+	bool m_prepareOnly = false;
+
 public:
 	// A new frame starts recording: the constant set of the last one is not bound again
 	// (see m_constantSetFrame), so the first bind of this frame writes a fresh one from this
@@ -613,6 +711,19 @@ public:
 	// see at the call site than a bare flag assignment.
 	void InvalidateAttachmentsVulkan();
 
+	// For a library that records its own commands into m_commandBuffer (Arm ASR). The caller ends
+	// any open rendering scope first (EndRenderPassVulkan), hands each image over with
+	// TransitionForExternalVulkan, records the library's commands, then reports the layout the
+	// library left each image in with AdoptExternalLayoutVulkan and calls
+	// InvalidateAfterExternalCommandsVulkan.
+	// Moves the texture's current image to `layout` with a barrier and returns it.
+	VkImage TransitionForExternalVulkan( const Tr2TextureAL& texture, VkImageLayout layout );
+	// Records that the image is now in `layout`; records no barrier.
+	void AdoptExternalLayoutVulkan( const Tr2TextureAL& texture, VkImageLayout layout );
+	// The library bound its own pipelines, descriptor sets, viewport and scissor: the next draw
+	// begins rendering again and binds all of trinity's.
+	void InvalidateAfterExternalCommandsVulkan();
+
 	// Close any rendering instance that is open, so that a command which is illegal
 	// inside one can be recorded. vkCmdResetQueryPool is the case that needs it; the
 	// clear path in Tr2RenderContextVulkan.cpp does the same thing inline for
@@ -621,11 +732,55 @@ public:
 	//
 	// On a tiler this is a resolve and a reload, so it is not free; it is here because
 	// Vulkan 1.0 has no host-side vkResetQueryPool, which arrived in 1.2.
+	//
+	// Also closes an open acceleration structure build batch (m_asBatch): every command that is
+	// not a build and is recorded outside a rendering scope calls this first, so it is the one
+	// place that knows something other than a build came next.
 	void EndRenderPassVulkan();
+
+	// Acceleration structure builds recorded back to back share one "before" barrier
+	// (RecordAccelerationStructureBuildVulkan, Tr2RtUtilitiesVulkan.cpp). Open from the first
+	// build of a run until another command is recorded: EndRenderPassVulkan, the start of a
+	// rendering scope and BeginFrame close it. Only ray tracing builds open it, so on a device
+	// without the capability it is never open.
+	struct AccelerationStructureBatchVulkan
+	{
+		bool open = false;
+		// The scratch range the batch's builds have written since its last barrier, as device
+		// addresses (one interval: the scratch arena hands out increasing ranges).
+		VkDeviceAddress scratchLow = 0;
+		VkDeviceAddress scratchHigh = 0;
+		// The structures built since the last barrier, which a later build must not read
+		// (a TLAS over them, or a refit of one) or write again without one.
+		std::vector<VkAccelerationStructureKHR> written;
+		// A TLAS was built since the last barrier. It read BLASes `written` does not name, so a
+		// later build, which may rewrite one of them in place, waits for it.
+		bool topLevelBuilt = false;
+	};
+	AccelerationStructureBatchVulkan m_asBatch;
+
 	// Whether a dynamic rendering instance is open right now -- what EndRenderPassVulkan
 	// would close. Tr2BufferAL asks, so the draw log can count the pass restarts its
 	// synchronized copies cause.
 	bool IsRenderingActiveVulkan() const { return m_renderingActive; }
+
+	// Prepare-only mode, for creating pipelines ahead of their first real draw
+	// (EveSpaceSceneRenderDriver.Prewarm). While it is on:
+	// - draws create their graphics pipelines and dispatches their compute pipelines, against the
+	//   formats and sample counts of the bound targets, exactly as a real draw keys them;
+	// - nothing that renders is recorded: no rendering scope, clear, copy, resolve, mip generation,
+	//   query, timer, draw, dispatch, ray trace or the barriers around them, and no external
+	//   library gets the command buffer (GetNativeCommandBuffer returns 0);
+	// - acceleration structure refits and top-level builds are not recorded and leave the
+	//   structures as the last real frame built them;
+	// - vertex and index buffer binds, resource uploads and the first build of a bottom-level
+	//   acceleration structure still record. They are legal outside a rendering scope, their
+	//   contents would be lost otherwise, and the effect state manager above the AL skips a bind it
+	//   believes done.
+	// Turning it on closes an open rendering scope. Turning it off marks the pass and the pipeline
+	// dirty, so the next real draw begins rendering and binds its state. Main thread.
+	void SetPrepareOnlyVulkan( bool prepareOnly );
+	bool IsPrepareOnlyVulkan() const { return m_prepareOnly; }
 
 	// TRINITY_DRAW_LOG=1 only: one draw's worth of the per-scene tally EndScene prints. A
 	// member rather than free, so it can see whether a colour target is bound -- a draw with
@@ -635,7 +790,14 @@ public:
 
 	// SetRenderTarget and SetDepthStencil reopen the pass when the bound IMAGE changes, not
 	// only when its attachment description does; this is the comparison they use.
+	// SetRenderTarget also reopens it when the bound image stays and the slice changes.
 	bool SameImageVulkan( const Tr2TextureAL& a, const Tr2TextureAL& b ) const;
+
+	// SetRenderTarget and SetDepthStencil end here, as dx11 and dx12 do: the viewport becomes the
+	// whole of render target 0, or of the depth buffer when no colour target is bound. Callers set
+	// a smaller viewport after binding; the space driver's post-process relies on the reset when it
+	// moves from the render-size scene targets to the display-size upscaled output.
+	void ResetViewportToTargetsVulkan();
 
 	VkCommandBuffer m_commandBuffer;
 

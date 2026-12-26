@@ -128,6 +128,38 @@ HRESULT CreateDeviceInt(
 		TriTextureRes::GetSubstituteKtx2ForDds() ? "on" : "off", astc ? "yes" : "no" );
 #endif
 
+	// The startup arg textureContainer=auto|dds|ktx2 overrides the policy above on desktop:
+	// - auto (the default, also an absent or unknown value): the policy above.
+	// - dds: never substitute.
+	// - ktx2: substitute when the device samples ASTC; on one that does not, stay on .dds (an ASTC
+	//   upload there would fail) and say so.
+	// The mobile builds load .ktx2 only, whatever it says. The outcome is logged at warn level, so
+	// it reaches the log at a default echo level.
+	const std::wstring container = BeOS->GetStartupArgValue( L"textureContainer" );
+	if( !container.empty() && container != L"auto" && container != L"dds" && container != L"ktx2" )
+	{
+		CCP_LOGWARN( "textureContainer=%ls is not auto, dds or ktx2; using auto", container.c_str() );
+	}
+#if TRINITY_TEXTURES_KTX2_ONLY
+	if( container == L"dds" )
+	{
+		CCP_LOGWARN( "textureContainer=dds has no effect: the mobile builds load .ktx2 only" );
+	}
+#else
+	if( container == L"dds" )
+	{
+		TriTextureRes::SetSubstituteKtx2ForDds( false );
+	}
+	else if( container == L"ktx2" )
+	{
+		TriTextureRes::SetSubstituteKtx2ForDds( astc );
+	}
+#endif
+	CCP_LOGWARN( "Texture container: %s (textureContainer=%ls, device %s ASTC)",
+		TriTextureRes::GetSubstituteKtx2ForDds() ? "ktx2" : "dds",
+		container.empty() ? L"auto" : container.c_str(),
+		astc ? "samples" : "does not sample" );
+
 	return hr;
 }
 
@@ -189,11 +221,50 @@ TRI_REGISTER_SETTING( "framePacingGpuFrameSerial", g_gpuFrameSerial );
 TRI_REGISTER_SETTING( "framePacingUpscaleGpuMs", g_upscaleGpuMs );
 TRI_REGISTER_SETTING( "framePacingUpscaleGpuSerial", g_upscaleGpuSerial );
 
+// False restores the unchecked TriDevice.SetUpscaling (no refusal, sanitising or change-only
+// filter) and a device reset on every applied request, for A/B runs.
+bool g_upscalingRequestChecks = true;
+TRI_REGISTER_SETTING( "upscalingRequestChecks", g_upscalingRequestChecks );
+
+// True resets the Vulkan device after an upscaler switch, as dx12 does, for A/B runs. The default
+// switches the technique in place (TriDeviceVulkan.cpp), without the reset's swap chain rebuild and
+// empty frame. Registered on every backend (below); only Vulkan reads it.
+bool g_upscalerSwitchResetVulkan = false;
+TRI_REGISTER_SETTING( "vulkanUpscalerSwitchReset", g_upscalerSwitchResetVulkan );
+
 extern uint32_t g_streamlineAppID;
 TRI_REGISTER_SETTING( "streamlineAppID", g_streamlineAppID );
 
 bool g_raytracingEnabled = true;
 TRI_REGISTER_SETTING( "raytracingEnabled", g_raytracingEnabled );
+
+#if TRINITY_PLATFORM != TRINITY_VULKAN
+// The vulkan* settings exist on every backend so that a game can apply one settings table everywhere:
+// off Vulkan, SetValue stores the value and GetValue reads it back, and nothing reads it. The defaults
+// are the Vulkan AL's.
+namespace
+{
+uint32_t g_bufferRingSlotCapVulkan = 4096;
+bool g_bufferRingNoOverwriteVulkan = true;
+bool g_subAllocationVulkan = true;
+bool g_bindingCacheVulkan = true;
+bool g_dynamicConstantsVulkan = true;
+}
+#endif
+// The Vulkan AL's vertex- and index-buffer ring switches (Tr2PrimaryRenderContextVulkan.h), read at
+// every map for writing.
+TRI_REGISTER_SETTING( "vulkanRenameSlotCap", g_bufferRingSlotCapVulkan );
+TRI_REGISTER_SETTING( "vulkanBufferRingNoOverwrite", g_bufferRingNoOverwriteVulkan );
+// The Vulkan AL's buffer memory switch (Tr2MemoryBlocksVulkan.h), read at every buffer creation.
+TRI_REGISTER_SETTING( "vulkanSubAllocation", g_subAllocationVulkan );
+// The Vulkan AL's draw-path caches (Tr2RenderContextVulkan.h), read at every draw.
+TRI_REGISTER_SETTING( "vulkanBindingCache", g_bindingCacheVulkan );
+// Set 0 as UNIFORM_BUFFER_DYNAMIC (Tr2RenderContextVulkan.h), read once at device creation.
+TRI_REGISTER_SETTING( "vulkanDynamicConstants", g_dynamicConstantsVulkan );
+
+// False turns EveSpaceSceneRenderDriver.Prewarm and TriDevice.ReserveBufferRings into no-ops, for A/B runs.
+bool g_renderWarmup = true;
+TRI_REGISTER_SETTING( "renderWarmup", g_renderWarmup );
 
 // NOTE: This is a global pointer to a ROT object, initialized by it
 // We never want this rot object to die, so we hold a reference here.
@@ -341,6 +412,7 @@ bool TriDevice::CreateSimpleDevice(
 #else
 	CreateDeviceInt( adapterToUse, hwnd, pp );
 #endif
+	ReadUpscalingSetup();
 
 	if( !DeviceExists() )
 	{
@@ -369,10 +441,11 @@ bool TriDevice::CreateSimpleDevice(
 		return false;
 	}
 
-	if( adapterChanged || m_supportedUpscalingTechniques.empty() )
+	if( adapterChanged || !m_supportedUpscalingTechniquesKnown )
 	{
 		UpdateAvailableUpscalingTechniques();
 	}
+	ValidateUpscalingRequest();
 	PrepareDeviceResources();
 
 	BeOS->RegisterForTicks( this, (void*)TRINITY );
@@ -448,6 +521,7 @@ bool TriDevice::ChangeDevice(
 #endif
 		return false;
 	}
+	ReadUpscalingSetup();
 
 	Tr2Renderer::SetResourceCreationAllowed( true );
 
@@ -469,10 +543,11 @@ bool TriDevice::ChangeDevice(
 	}
 
 	InitD3DDevice();
-	if( adaptersChanged || m_supportedUpscalingTechniques.empty() )
+	if( adaptersChanged || !m_supportedUpscalingTechniquesKnown )
 	{
 		UpdateAvailableUpscalingTechniques();
 	}
+	ValidateUpscalingRequest();
 	PrepareDeviceResources(); //call python to recreate its stuff.
 
 	return true;
@@ -953,6 +1028,7 @@ bool TriDevice::ResetDevice( unsigned adapter, const Tr2PresentParametersAL* pp 
 	}
 	inReset = true;
 	ON_BLOCK_EXIT( [&] { inReset = false; } );
+	++m_deviceResetCount;
 
 	Tr2Renderer::SetResourceCreationAllowed( false );
 
@@ -1127,6 +1203,120 @@ bool TriDevice::SetOutputWindow( Tr2WindowHandle window )
 	return true;
 }
 
+#if TRINITY_PLATFORM != TRINITY_VULKAN
+// The buffer rings that wait and spill at their cap are the Vulkan AL's; ProbeBufferRing and the
+// overflow counts are in TriDeviceVulkan.cpp.
+std::map<std::string, uint64_t> TriDevice::GetBufferRingOverflows()
+{
+	return {};
+}
+
+uint64_t TriDevice::GetBufferRingOverflowCount( const std::string& )
+{
+	return 0;
+}
+
+void TriDevice::ResetBufferRingOverflows()
+{
+}
+
+int32_t TriDevice::ProbeBufferRing( const std::string&, uint32_t )
+{
+	CCP_LOGERR( "ProbeBufferRing: Vulkan only" );
+	return -1;
+}
+
+int32_t TriDevice::CheckBufferRingProbe()
+{
+	CCP_LOGERR( "CheckBufferRingProbe: Vulkan only" );
+	return -1;
+}
+
+std::map<std::string, uint64_t> TriDevice::GetVulkanMemoryStats()
+{
+	return {};
+}
+
+uint64_t TriDevice::GetVulkanMemoryStat( const std::string& )
+{
+	return 0;
+}
+
+std::map<std::string, uint64_t> TriDevice::GetPipelineStats()
+{
+	return {};
+}
+
+uint64_t TriDevice::GetPipelineStat( const std::string& )
+{
+	return 0;
+}
+
+void TriDevice::ResetPipelineStats()
+{
+}
+
+bool TriDevice::ReserveBufferRings( uint32_t, uint32_t, uint64_t, uint32_t )
+{
+	return false;
+}
+#endif
+
+std::string TriDevice::GetPresentMode()
+{
+#if TRINITY_PLATFORM == TRINITY_VULKAN
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+	switch( renderContext.GetPresentModeVulkan() )
+	{
+	case VK_PRESENT_MODE_IMMEDIATE_KHR: return "IMMEDIATE";
+	case VK_PRESENT_MODE_MAILBOX_KHR: return "MAILBOX";
+	case VK_PRESENT_MODE_FIFO_KHR: return "FIFO";
+	case VK_PRESENT_MODE_FIFO_RELAXED_KHR: return "FIFO_RELAXED";
+	default: break;
+	}
+#endif
+	return "";
+}
+
+bool TriDevice::SetBackBufferSize( int32_t width, int32_t height )
+{
+	if( width <= 0 || height <= 0 )
+	{
+		CCP_LOGERR( "SetBackBufferSize: %dx%d is not a size", int( width ), int( height ) );
+		return false;
+	}
+	if( !DeviceExists() )
+	{
+		CCP_LOGERR( "SetBackBufferSize: no device" );
+		return false;
+	}
+	if( uint32_t( width ) == mPresentParam.mode.width && uint32_t( height ) == mPresentParam.mode.height &&
+		width == mWidth && height == mHeight )
+	{
+		return true;
+	}
+
+	Tr2PresentParametersAL pp = mPresentParam;
+	pp.mode.width = uint32_t( width );
+	pp.mode.height = uint32_t( height );
+
+	ReleaseDeviceResources( TRISTORAGE_ALL );
+	if( !SetPresentParameters( mAdapter, pp ) )
+	{
+		// Back to the size the record still describes, so the device keeps presenting.
+		SetPresentParameters( mAdapter, mPresentParam );
+		PrepareDeviceResources();
+		return false;
+	}
+	mPresentParam = pp;
+	mWidth = width;
+	mHeight = height;
+	mViewport.width = int( mWidth );
+	mViewport.height = int( mHeight );
+	PrepareDeviceResources();
+	return true;
+}
+
 #if BLUE_WITH_PYTHON
 PyObject* TriDevice::PySetOutputWindow( PyObject* args )
 {
@@ -1209,10 +1399,15 @@ void TriDevice::PyRender()
 // copies sprite sets on a background thread - these sprite sets are registered
 // here, and the builder might happen to do that just as something is being
 // created on the main thread.
+//
+// Never destroyed, like the set it guards (GetResourcesRegistered). Resources still unregister
+// during static destruction: blue's MotherLode releases cached effects from its own destructor,
+// and on Linux blue.so's destructors run after this module's, so a function-local static mutex
+// was already destroyed and locking it hung the process at exit.
 CcpMutex& GetResourcesRegisteredMutex()
 {
-	static CcpMutex s_resourcesRegisteredMutex( "TriDevice", "s_resourcesRegisteredMutex" );
-	return s_resourcesRegisteredMutex;
+	static CcpMutex* s_resourcesRegisteredMutex = new CcpMutex( "TriDevice", "s_resourcesRegisteredMutex" );
+	return *s_resourcesRegisteredMutex;
 }
 
 // We manage a set of weak references to objects that have registered themselves
@@ -1446,6 +1641,7 @@ void TriDevice::UpdateAvailableUpscalingTechniques()
 			false
 		};
 		m_supportedUpscalingTechniques.Append( &technique );
+		m_supportedUpscalingTechniquesKnown = true;
 		return;
 	}
 
@@ -1458,30 +1654,138 @@ void TriDevice::UpdateAvailableUpscalingTechniques()
 		std::tie( technique.technique, technique.supportedSettings, technique.framegen ) = techInfo;
 		m_supportedUpscalingTechniques.Append( &technique );
 	}
+	// Before the device exists the render context lists nothing, which says nothing about support.
+	m_supportedUpscalingTechniquesKnown = DeviceExists();
 }
 
 void TriDevice::CreateUpscalingTechnique( uint32_t adapter )
 {
 	USE_MAIN_THREAD_RENDER_CONTEXT();
 
-	auto upscalingResult = renderContext.EnableUpscaling( m_upscalingTechnique, m_upscalingSetting, m_upscalingWithFrameGeneration, adapter );
+	auto upscalingResult = renderContext.EnableUpscaling( m_upscalingRequest.technique, m_upscalingRequest.setting, m_upscalingRequest.frameGeneration, adapter );
 	if( upscalingResult != Tr2UpscalingAL::Result::OK )
 	{
-		CCP_LOGWARN( "Could not enable upscaling" );
+		CCP_LOGWARN( "Could not enable upscaling technique %s", Tr2UpscalingAL::GetTechniqueName( m_upscalingRequest.technique ) );
+		Tr2UpscalingAL::LogResult( upscalingResult );
 	}
-	bool _temporal;
-	// if setting up failed, or we pass in incorrect technique or setting or framegen then this will let us know what was actually applied
-	renderContext.GetUpscalingSetup( m_upscalingTechnique, m_upscalingSetting, m_upscalingWithFrameGeneration, _temporal );
+	ReadUpscalingSetup();
 
 	m_upscalingChanged = false;
 }
 
+void TriDevice::ReadUpscalingSetup()
+{
+	USE_MAIN_THREAD_RENDER_CONTEXT();
+
+	// What the render context applied: it may have refused the technique, or sanitised the
+	// setting or the frame generation flag.
+	bool temporal;
+	renderContext.GetUpscalingSetup( m_upscalingTechnique, m_upscalingSetting, m_upscalingWithFrameGeneration, temporal );
+}
+
+TriDevice::UpscalingState TriDevice::GetAppliedUpscaling() const
+{
+	return { m_upscalingTechnique, m_upscalingSetting, m_upscalingWithFrameGeneration };
+}
+
+bool TriDevice::SanitiseUpscalingRequest( UpscalingState& request ) const
+{
+	if( request.technique == Tr2UpscalingAL::Technique::NONE )
+	{
+		request = UpscalingState();
+		return true;
+	}
+	if( !m_supportedUpscalingTechniquesKnown )
+	{
+		return true;
+	}
+	const Tr2UpscalingTechniqueInfo* info = nullptr;
+	for( const auto& candidate : m_supportedUpscalingTechniques )
+	{
+		if( candidate.technique == uint32_t( request.technique ) )
+		{
+			info = &candidate;
+			break;
+		}
+	}
+	if( info == nullptr )
+	{
+		return false;
+	}
+	request.frameGeneration = request.frameGeneration && info->framegen;
+	if( info->supportedSettings != 0 && ( info->supportedSettings & uint32_t( request.setting ) ) == 0 )
+	{
+		// The nearest offered value, as Tr2UpscalingTechniqueAL::SanitizeState picks it, so the
+		// request compares equal to what the technique will report.
+		const int64_t asked = int64_t( request.setting );
+		uint32_t bestDistance = std::numeric_limits<uint32_t>::max();
+		for( uint32_t bit = 1; bit != 0 && bit <= info->supportedSettings; bit <<= 1 )
+		{
+			if( info->supportedSettings & bit )
+			{
+				const uint32_t distance = uint32_t( std::abs( asked - int64_t( bit ) ) );
+				if( distance < bestDistance )
+				{
+					bestDistance = distance;
+					request.setting = Tr2UpscalingAL::Setting( bit );
+				}
+			}
+		}
+	}
+	return true;
+}
+
+static void LogRefusedUpscalingRequest( Tr2UpscalingAL::Technique refused, Tr2UpscalingAL::Technique kept )
+{
+	CCP_LOGWARN( "Could not enable upscaling technique %s: supportedUpscalingTechniques does not list it; %s stays", Tr2UpscalingAL::GetTechniqueName( refused ), Tr2UpscalingAL::GetTechniqueName( kept ) );
+	// The supported list is what this device can run, so the refusal is the render context's
+	// HARDWARE_NOT_SUPPORTED, logged in its words for log readers that look for it.
+	Tr2UpscalingAL::LogResult( Tr2UpscalingAL::Result::HARDWARE_NOT_SUPPORTED );
+}
+
+void TriDevice::ValidateUpscalingRequest()
+{
+	if( !g_upscalingRequestChecks )
+	{
+		return;
+	}
+	UpscalingState request = m_upscalingRequest;
+	if( !SanitiseUpscalingRequest( request ) )
+	{
+		LogRefusedUpscalingRequest( request.technique, m_upscalingTechnique );
+		m_upscalingRequest = GetAppliedUpscaling();
+		return;
+	}
+	m_upscalingRequest = request;
+	if( m_upscalingRequest != GetAppliedUpscaling() )
+	{
+		m_upscalingChanged = true;
+	}
+}
+
 void TriDevice::SetUpscaling( Tr2UpscalingAL::Technique technique, Tr2UpscalingAL::Setting setting, bool frameGeneration )
 {
-	m_upscalingChanged = technique != m_upscalingTechnique || setting != m_upscalingSetting || frameGeneration != m_upscalingWithFrameGeneration;
-	m_upscalingTechnique = technique;
-	m_upscalingSetting = setting;
-	m_upscalingWithFrameGeneration = frameGeneration;
+	UpscalingState request = { technique, setting, frameGeneration };
+	if( !g_upscalingRequestChecks )
+	{
+		m_upscalingChanged = request != GetAppliedUpscaling();
+		m_upscalingRequest = request;
+		m_upscalingTechnique = technique;
+		m_upscalingSetting = setting;
+		m_upscalingWithFrameGeneration = frameGeneration;
+		return;
+	}
+	if( !SanitiseUpscalingRequest( request ) )
+	{
+		LogRefusedUpscalingRequest( technique, m_upscalingTechnique );
+		return;
+	}
+	if( request == m_upscalingRequest )
+	{
+		return;
+	}
+	m_upscalingRequest = request;
+	m_upscalingChanged = true;
 }
 
 uint32_t TriDevice::CreateUpscalingContext( uint32_t displayWidth, uint32_t displayHeight, Tr2RenderContextEnum::PixelFormat sourceFormat, Tr2RenderContextEnum::DepthStencilFormat depthFormat, bool allowFramegen, Be::Optional<uint32_t> existingContext )
@@ -1622,6 +1926,13 @@ PyObject* TriDevice::PyGetUpscalingInfo( PyObject* args )
 
 		value = PyFloat_FromDouble( info.upscalingAmount );
 		PyDict_SetItemString( contextInfo, "upscalingAmount", value );
+		Py_DecRef( value );
+
+		// Tr2UpscalingAL::DispatchRequirements bits: the inputs the post-process renderer passes to
+		// this context's dispatch.
+		auto upscalingContext = renderContext.GetUpscalingContext( contextId );
+		value = PyLong_FromUnsignedLong( upscalingContext ? upscalingContext->GetDispatchRequirements() : 0 );
+		PyDict_SetItemString( contextInfo, "dispatchRequirements", value );
 		Py_DecRef( value );
 
 		PyDict_SetItemString( result, "upsclaingContext", contextInfo );

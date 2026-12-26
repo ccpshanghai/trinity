@@ -676,7 +676,10 @@ Tr2GpuResourcePool::Texture Tr2VolumetricsRenderer::RenderFog(
 	renderContext.SetConstants( m_fogConstantBuffer, Tr2RenderContextEnum::COMPUTE_SHADER, Tr2Renderer::GetPerObjectVSStartRegister() );
 
 
-	Tr2BitmapDimensions dimensions( Tr2RenderContextEnum::TEX_TYPE_3D, Tr2RenderContextEnum::PIXEL_FORMAT_R11G11B10_FLOAT, width, height, depth, 1, 1 );
+	const auto fogFormat = renderContext.GetPrimaryRenderContext().GetCaps().SupportsStorageImage( Tr2RenderContextEnum::PIXEL_FORMAT_R11G11B10_FLOAT )
+		? Tr2RenderContextEnum::PIXEL_FORMAT_R11G11B10_FLOAT
+		: Tr2RenderContextEnum::PIXEL_FORMAT_R16G16B16A16_FLOAT;
+	Tr2BitmapDimensions dimensions( Tr2RenderContextEnum::TEX_TYPE_3D, fogFormat, width, height, depth, 1, 1 );
 	auto fogFroxels = gpuResourcePool.GetTempTexture(
 		"FogFroxels",
 		dimensions,
@@ -709,7 +712,11 @@ Tr2GpuResourcePool::Texture Tr2VolumetricsRenderer::RenderFog(
 
 				if( !pipelineState.IsValid() )
 				{
-					CCP_LOGERR( "Failed to get pipeline state for raytraced froxel fog shadows!" );
+					if( !m_rtFogFailureLogged )
+					{
+						CCP_LOGERR( "Failed to get pipeline state for raytraced froxel fog shadows!" );
+						m_rtFogFailureLogged = true;
+					}
 					return {};
 				}
 
@@ -721,7 +728,16 @@ Tr2GpuResourcePool::Texture Tr2VolumetricsRenderer::RenderFog(
 				m_shaderTableDesc.AddMissShader( missName.c_str(), material );
 
 				Tr2RtShaderTableAL shadowShaderTable;
-				shadowShaderTable.Create( m_shaderTableDesc, pipelineState, renderContext.GetPrimaryRenderContext() );
+				if( FAILED( shadowShaderTable.Create( m_shaderTableDesc, pipelineState, renderContext.GetPrimaryRenderContext() ) ) )
+				{
+					// A failed Create leaves the null table, which DispatchRays would be handed.
+					if( !m_rtFogFailureLogged )
+					{
+						CCP_LOGERR( "Failed to create the shader table for raytraced froxel fog shadows!" );
+						m_rtFogFailureLogged = true;
+					}
+					return {};
+				}
 
 				resources.rtCalculateFroxels->SetOption( BlueSharedString( "GOD_RAY_NOISE" ), BlueSharedString( m_froxelFogSettings.godRayNoiseIntensity.value > 0.0f ? "GOD_RAY_NOISE_ENABLED" : "GOD_RAY_NOISE_DISABLED" ) );
 				resources.rtCalculateFroxels->SetOption( BlueSharedString( "FOG_NOISE" ), BlueSharedString( m_froxelFogSettings.fogNoiseIntensity.value > 0.0f ? "FOG_NOISE_ENABLED" : "FOG_NOISE_DISABLED" ) );
@@ -740,6 +756,7 @@ Tr2GpuResourcePool::Texture Tr2VolumetricsRenderer::RenderFog(
 				}
 
 				renderContext.DispatchRays( pipelineState, shadowShaderTable, rayGenName.c_str(), width, height, depth );
+				m_rtFogFailureLogged = false;
 			}
 			else
 			{

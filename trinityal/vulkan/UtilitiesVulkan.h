@@ -4,6 +4,7 @@
 
 #include "VkResult.h"
 #include "../Tr2RenderContextEnum.h"
+#include "Tr2MemoryBlocksVulkan.h"
 
 class Tr2PrimaryRenderContextAL;
 struct Tr2MsaaDesc;
@@ -86,6 +87,12 @@ namespace TrinityALImpl
 
 	VkFormat GetVulkanFormat( Tr2RenderContextEnum::PixelFormat format );
 
+	// The format an image of this AL format gets on this device: GetVulkanFormat's, but
+	// D32_SFLOAT_S8_UINT for D24_UNORM_S8_UINT where the device cannot use that as a depth
+	// attachment (AMD, some emulators). Vulkan guarantees one of the two. Images and their
+	// views have to agree, so both ask here.
+	VkFormat GetImageFormatVulkan( Tr2RenderContextEnum::PixelFormat format, VkPhysicalDevice physicalDevice );
+
 	// The presentable formats, named back the other way. GetVulkanFormat is many-to-one --
 	// TYPELESS and B8G8R8X8 collapse onto the same VkFormat -- so it has no inverse, and
 	// this is not one: it covers only the formats a surface can actually hand back, and
@@ -102,8 +109,16 @@ namespace TrinityALImpl
 	// VK_FORMAT_B8G8R8A8_SRGB at 4. Every pair below is same-class by construction.
 	VkFormat GetSrgbCounterpartVulkan( VkFormat format );
 
-	ALResult AllocateMemory( VkDeviceMemory& memory, const VkMemoryRequirements& memoryRequirements, VkMemoryPropertyFlagBits memoryProperty, Tr2PrimaryRenderContextAL& renderContext );
+	// allocateFlags non-zero chains a VkMemoryAllocateFlagsInfo; CreateBuffer passes
+	// DEVICE_ADDRESS for a buffer with SHADER_DEVICE_ADDRESS usage and 0 otherwise.
+	ALResult AllocateMemory( VkDeviceMemory& memory, const VkMemoryRequirements& memoryRequirements, VkMemoryPropertyFlagBits memoryProperty, Tr2PrimaryRenderContextAL& renderContext, VkMemoryAllocateFlags allocateFlags = 0 );
 	ALResult CreateBuffer( VkBuffer& buffer, VkDeviceMemory& memory, size_t size, VkBufferUsageFlags usage, VkMemoryPropertyFlagBits memoryProperty, Tr2PrimaryRenderContextAL& renderContext );
+	// A buffer whose memory comes from the render context's block pools (Tr2MemoryBlocksVulkan),
+	// bound at the range's offset. `memoryUsage` only decides where the memory statistics count it.
+	// On failure both handles come back empty. Release with DestroyLaterVulkan( buffer ) and then
+	// FreeMemoryRangeLaterVulkan( range ), or at teardown, with the device idle, with
+	// vkDestroyBuffer and then Tr2MemoryBlocksVulkan::Free.
+	ALResult CreatePooledBufferVulkan( VkBuffer& buffer, MemoryRangeVulkan& range, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags memoryProperty, MemoryUsageVulkan memoryUsage, Tr2PrimaryRenderContextAL& renderContext );
 	ALResult CreateImage( VkImage& image, VkDeviceMemory& memory, const Tr2BitmapDimensions& desc, const Tr2MsaaDesc& msaa, VkImageUsageFlags usage, VkImageCreateFlags flags, VkMemoryPropertyFlagBits memoryProperty, Tr2PrimaryRenderContextAL& renderContext );
 
 	// The pipeline stage and access mask that go with an image layout. Every barrier in
@@ -118,6 +133,17 @@ namespace TrinityALImpl
 	// the texture prints its layout discards and copies under the same switch, so one variable
 	// turns on everything that answers "what did this frame actually do".
 	bool DrawLogEnabledVulkan();
+	// TRINITY_BINDING_STATS=<frames>, read once: the window of frames the primary render context
+	// summarises the descriptor-set binding cost over, or 0 when the stats are off. The bindings
+	// time their set writes only while it is non-zero.
+	uint32_t BindingStatsWindowVulkan();
+
+	// A 64-bit hash of `size` bytes, for keys that are also compared in full: equal hashes do
+	// not prove equal keys.
+	uint64_t HashBytesVulkan( const void* data, size_t size );
+	// A number no earlier call in this process returned, never 0. Names an object in the key of a
+	// cache that outlives the object: its address would name the next object made there too.
+	uint64_t NewObjectIdVulkan();
 	const char* LayoutNameVulkan( VkImageLayout layout );
 
 	// TRINITY_DRAW_LOG=1 only. A 32x32 box at the centre of `image` is copied into a probe

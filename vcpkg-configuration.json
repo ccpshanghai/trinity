@@ -8,8 +8,8 @@
     {
       "kind": "git",
       "repository": "https://github.com/ccpshanghai/vcpkg-registry.git",
-      "reference": "mobile-exp",
-      "baseline": "a486a61467c77888bfdc2ae2adf439951589606c",
+      "reference": "upstream/261225",
+      "baseline": "9c1a0177bbf51d1084946abf9ec79a309f3f408a",
       "packages": [
         "python3",
         "carbon-*",

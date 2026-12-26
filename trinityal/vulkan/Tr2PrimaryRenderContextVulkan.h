@@ -11,7 +11,46 @@
 #include "../include/Tr2SamplerStateAL.h"
 #include "../include/Tr2ShaderAL.h"
 #include "../include/Tr2TextureAL.h"
+#include "../include/upscaling/Tr2UpscalingAL.h"
 #include "../Tr2AdapterStructures.h"
+#include "RecordingPointVulkan.h"
+#include "Tr2FrameConstantsVulkan.h"
+#include "Tr2MemoryBlocksVulkan.h"
+
+#include <CcpThread.h>
+#include <atomic>
+#include <functional>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+// 1: AssertRenderThreadVulkan stops the process when the render context's unlocked state is used
+// from another thread than the render thread; 0: it compiles to nothing. On in builds with asserts;
+// the CMake option of the same name turns it on in any other build.
+#ifndef TRINITYAL_CHECK_RENDER_THREAD
+#if CCP_ASSERT_ENABLED
+#define TRINITYAL_CHECK_RENDER_THREAD 1
+#else
+#define TRINITYAL_CHECK_RENDER_THREAD 0
+#endif
+#endif
+
+// The most slots a renaming vertex/index-buffer ring grows to; at the cap a busy slot is waited
+// for or spilled (Tr2PrimaryRenderContextAL::ClaimRingSlotAtCapVulkan). Default 4096; values below
+// 1 count as 1. Read at every MapForWriting, so a change applies from the next one. trinity
+// exposes it as the setting vulkanRenameSlotCap.
+extern uint32_t g_bufferRingSlotCapVulkan;
+
+// g_bufferRingSlotCapVulkan as the rings use it: at least 1.
+inline uint32_t BufferRingSlotCapVulkan()
+{
+	return g_bufferRingSlotCapVulkan > 0 ? g_bufferRingSlotCapVulkan : 1;
+}
+
+// True (default): a ring at its cap never hands out a slot the GPU may still read. False: the
+// slot is reused anyway and counted as an overwrite, the behaviour before waits and spills,
+// kept for A/B runs. trinity exposes it as the setting vulkanBufferRingNoOverwrite.
+extern bool g_bufferRingNoOverwriteVulkan;
 
 
 
@@ -43,6 +82,32 @@ public:
 		
 	ALResult Present();
 
+	// True while the window's surface has a zero extent (a minimised Win32 window): no
+	// swapchain can exist, so no frame is being recorded and nothing rendered now could be
+	// presented. BeginFrame keeps trying every frame, and the first one that builds a
+	// swapchain again clears it. TriDevice skips the frame's rendering while it is set, so
+	// render jobs do not record into a frame that does not exist.
+	bool IsPresentationSuspendedVulkan() const
+	{
+		return m_presentationSuspended;
+	}
+
+	// True while a frame's command buffer is open for recording. FlushAndSyncVulkan needs
+	// one: it ends the buffer, and ending a buffer that is not recording is
+	// VUID-vkEndCommandBuffer-commandBuffer-00059.
+	bool IsRecordingFrameVulkan() const
+	{
+		return m_commandBufferRecording;
+	}
+
+	// The present mode the live swapchain was created with (GetSwapChainPresentMode's choice for
+	// the present interval among the modes the surface offers), VK_PRESENT_MODE_MAX_ENUM_KHR while
+	// there is no swapchain. A host that lets the user switch vsync reports what it got with it.
+	VkPresentModeKHR GetPresentModeVulkan() const
+	{
+		return m_swapChainPresentMode;
+	}
+
 	bool IsValid() const;
 
 	// The swapchain's format, which the default back buffer already carries -- it is set
@@ -63,6 +128,26 @@ public:
 		( 1 << Tr2RenderContextEnum::HULL_SHADER ) |
 		( 1 << Tr2RenderContextEnum::DOMAIN_SHADER );
 
+	// Guards state of the render context that has no lock: the deferred destruction lists, the
+	// buffer rings at their cap, the upload memory and the frame's constant memory. The render
+	// thread is the one that created the device or, if later, began the last frame. On any other
+	// thread this logs `what` and both thread ids and stops the process where it is, so that a
+	// debugger or crash dump shows the caller. Does nothing unless TRINITYAL_CHECK_RENDER_THREAD
+	// is 1, and before the first device.
+	void AssertRenderThreadVulkan( const char* what ) const
+	{
+#if TRINITYAL_CHECK_RENDER_THREAD
+		const CcpThreadId_t renderThread = m_renderThread.load( std::memory_order_relaxed );
+		if( renderThread != CcpThreadId_t() && renderThread != CcpGetCurrentThreadId() )
+		{
+			StopOnWrongThreadVulkan( what, renderThread );
+		}
+#else
+		(void)what;
+#endif
+	}
+
+	// Destroys `object` once this frame slot's fence has passed. Render thread only.
 	template <typename T>
 	void DestroyLaterVulkan( T object, void( VKAPI_CALL *destroyFunction )( VkDevice, T, const VkAllocationCallbacks* ) )
 	{
@@ -70,6 +155,7 @@ public:
 		{
 			return;
 		}
+		AssertRenderThreadVulkan( "DestroyLaterVulkan" );
 		PendingDestroy pd = { (VkBuffer)object, (DestroyFunction)destroyFunction };
 		m_frameData[m_frameIndex].pendingDestroys.push_back( pd );
 	}
@@ -83,7 +169,66 @@ public:
 		}
 	}
 
+	// Returns `range` to the block pools (or frees its dedicated memory) once this frame slot's
+	// fence has passed, in order with the DestroyLaterVulkan calls around it. An invalid range is
+	// ignored. Every range of a buffer that is released while the device lives goes this way, so
+	// none is reused while the GPU may read it. Render thread only.
+	void FreeMemoryRangeLaterVulkan( const TrinityALImpl::MemoryRangeVulkan& range )
+	{
+		if( !range.IsValid() )
+		{
+			return;
+		}
+		AssertRenderThreadVulkan( "FreeMemoryRangeLaterVulkan" );
+		PendingDestroy pd = { VK_NULL_HANDLE, nullptr, range };
+		m_frameData[m_frameIndex].pendingDestroys.push_back( pd );
+	}
+
+	// The device's buffer memory pools (Tr2BufferALVulkan, Tr2FrameConstantsVulkan).
+	TrinityALImpl::Tr2MemoryBlocksVulkan& GetMemoryBlocksVulkan()
+	{
+		return m_memoryBlocks;
+	}
+	const TrinityALImpl::Tr2MemoryBlocksVulkan& GetMemoryBlocksVulkan() const
+	{
+		return m_memoryBlocks;
+	}
+
+	// The memory the commands of the frame being recorded read constant buffers from.
+	TrinityALImpl::Tr2FrameConstantsVulkan& GetFrameConstantsVulkan()
+	{
+		return m_frameConstants;
+	}
+	const TrinityALImpl::Tr2FrameConstantsVulkan& GetFrameConstantsVulkan() const
+	{
+		return m_frameConstants;
+	}
+
 	VkBuffer GetZeroBufferVulkan() const;
+
+	// Whether programs created on this device may declare set 0 UNIFORM_BUFFER_DYNAMIC
+	// (g_dynamicConstantsVulkan), fixed when the device is created.
+	bool DynamicConstantsEnabledVulkan() const
+	{
+		return m_dynamicConstantsVulkan;
+	}
+	// The most set-0 bindings a dynamic program may have: the device's
+	// maxDescriptorSetUniformBuffersDynamic, lowered by TRINITY_VULKAN_DYNAMIC_CONSTANTS_LIMIT
+	// when that is set, so that a desktop run can send some programs down the UNIFORM_BUFFER path.
+	uint32_t GetDynamicConstantLimitVulkan() const
+	{
+		return m_dynamicConstantLimitVulkan;
+	}
+	// A zero-filled uniform buffer of GetConstantPlaceholderRangeVulkan() bytes, which a dynamic
+	// set 0 names at every binding the caller has not set. Null when dynamic constants are off.
+	VkBuffer GetConstantPlaceholderVulkan() const
+	{
+		return m_constantPlaceholder;
+	}
+	VkDeviceSize GetConstantPlaceholderRangeVulkan() const
+	{
+		return m_constantPlaceholderRange;
+	}
 
 	// `size` bytes of host-visible, persistently mapped upload memory that stays valid until
 	// this frame's fence has passed -- the source side of every synchronized MapForWriting
@@ -92,6 +237,27 @@ public:
 	// frame and replaced by a bigger one, so after the first few frames nothing here allocates.
 	// HOST_COHERENT, so the caller neither flushes nor unmaps.
 	ALResult AllocateUploadVulkan( VkDeviceSize size, VkBuffer& buffer, VkDeviceSize& offset, void*& mapped );
+
+	// The same memory read by the GPU through its device address, at an address aligned to
+	// `alignment`: a shader binding table (shaderGroupBaseAlignment) or a TLAS build's instance
+	// descriptors (16). Valid, like every upload, only in the frame that allocated it -- what a
+	// table records and DispatchRays checks (Tr2RtShaderTableALVulkan). The chunks carry the
+	// address and build-input usage only on a device that can build acceleration structures, and
+	// the shader binding table usage only with the ray tracing pipeline; E_INVALIDCALL without.
+	ALResult AllocateUploadVulkan( VkDeviceSize size, VkDeviceSize alignment, VkDeviceAddress& address, void*& mapped );
+
+	// `size` bytes of device-local scratch for one acceleration structure build, at an address
+	// aligned to minAccelerationStructureScratchOffsetAlignment
+	// (VUID-vkCmdBuildAccelerationStructuresKHR-pInfos-03710), inside one buffer (-03671 and
+	// -03672), created with STORAGE_BUFFER usage (-03674). A build reads and writes its scratch
+	// only while it executes, and an UPDATE build needs updateScratchSize bytes of scratch, not
+	// the scratch of the build it refits, so nothing outlives the command. One bump arena per
+	// frame slot, reset in BeginFrame after the slot's fence: ranges handed out in one frame never
+	// overlap, so builds back to back need no barrier for their scratch. An arena that runs out
+	// is retired with the frame (DestroyLaterVulkan) and replaced by one at least twice its size;
+	// it never shrinks. Created on the first build, which needs the ray tracing capability, so a
+	// device without it never has one.
+	ALResult AllocateRtScratchVulkan( VkDeviceSize size, VkDeviceAddress& address );
 public:
 	Tr2TextureAL m_defaultBackBuffer;
 		
@@ -106,16 +272,14 @@ public:
 	}
 
 	// Submit everything recorded so far and wait for the GPU to finish it, then carry on
-	// recording into the same command buffer. The dx12 equivalent is FlushAndSyncDx12,
-	// and it is called from the same place: a CPU read of something the GPU wrote.
-	//
-	// Until this existed the only vkQueueSubmit in the backend was the one inside
-	// Present, so there was no way to make GPU work observable without also presenting a
-	// frame -- and every Map-for-read returned host memory the GPU had not written yet.
-	// That is what made all three Compute tests return zeros while every AL call
-	// reported S_OK.
-	//
-	// This is a full stall by design, as dx12's is. It is a readback path.
+	// recording into the same command buffer. The dx12 equivalent is FlushAndSyncDx12.
+	// It is for the few places that must see recorded work finished:
+	// - a CPU read of something the GPU wrote (Map-for-read, fences, readbacks);
+	// - device setup, so the dummy resources' uploads are not dropped;
+	// - the device, before the device reset of an upscaler change, so the reset destroys
+	//   nothing the open frame still uses.
+	// This is a full stall by design, as dx12's is. Call it only while a frame is
+	// recording (IsRecordingFrameVulkan).
 	ALResult FlushAndSyncVulkan();
 
 	// True when the frame being recorded holds anything beyond what BeginFrame put there
@@ -168,14 +332,149 @@ public:
 	//
 	// GetRenderedFrameNumber is the largest N for which every frame up to and including N
 	// has completed on the GPU. It polls the per-frame fences rather than caching, so it
-	// needs no callback and cannot go stale. A FlushAndSyncVulkan also advances it,
-	// because after that vkQueueWaitIdle everything submitted so far is done.
+	// needs no callback and cannot go stale. A FlushAndSyncVulkan advances it to the frame
+	// before the one being recorded and no further: that frame goes on recording, and rings,
+	// pools and fences would otherwise take back what the rest of it still uses.
 	uint64_t GetRecordingFrameNumber() const;
+	// How many frames can be in flight at once, the recording one included.
+	static const uint32_t VIRTUAL_FRAMES = 3;
 	uint64_t GetRenderedFrameNumber() const;
 
-	// The device's minUniformBufferOffsetAlignment, for a constant buffer that hands out
-	// slots of itself at offsets (Tr2ConstantBufferALVulkan). Never below 16.
+	TrinityALImpl::RecordingPointVulkan GetRecordingPointVulkan() const
+	{
+		return { m_recordingFrame, m_flushCount };
+	}
+	// Whether the GPU has finished the work recorded up to `point`. Never waits.
+	bool IsFinishedVulkan( const TrinityALImpl::RecordingPointVulkan& point ) const
+	{
+		return point.flushCount != m_flushCount || GetRenderedFrameNumber() >= point.frame;
+	}
+
+	// Whether a ring slot last taken in `slotFrame` (0: never taken) may still be read by the
+	// GPU. Answered from the rendered frame number cached at the frame start, at the last flush
+	// and at the last WaitForFrameVulkan, so it polls no fence. A slot of the frame being recorded
+	// is always in use, even after a FlushAndSyncVulkan, because draws recorded after the flush
+	// may still read it.
+	bool IsRingSlotInUseVulkan( uint64_t slotFrame ) const
+	{
+		return slotFrame != 0 && slotFrame > m_renderedFrameCache;
+	}
+
+	// What a buffer ring at its slot cap does with its next slot, which IsRingSlotInUseVulkan
+	// reported in use. REUSE: the slot is free to write (the GPU is done with it, or the
+	// no-overwrite switch is off). SPILL: the ring takes a fresh allocation of the same size and
+	// retires the old one through DestroyLaterVulkan.
+	enum class RingSlotAtCapVulkan
+	{
+		REUSE,
+		SPILL,
+	};
+
+	// The buffer rings whose cap events are counted apart.
+	enum BufferRingKindVulkan
+	{
+		BUFFER_RING_VERTEX,    // Tr2BufferAL::MapForWriting of a renaming vertex or index buffer
+		BUFFER_RING_KIND_COUNT
+	};
+
+	// What happened at a ring's cap.
+	enum BufferRingEventVulkan
+	{
+		BUFFER_RING_WAIT,      // waited for the frame that last took the slot
+		BUFFER_RING_SPILL,     // the slot belongs to the frame being recorded: a fresh allocation
+		BUFFER_RING_OVERWRITE, // the slot was reused while in use (only with g_bufferRingNoOverwriteVulkan off)
+		BUFFER_RING_EVENT_COUNT
+	};
+
+	// Decides, counts and carries out the cap case for a ring of `kind` whose next slot was last
+	// taken in `slotFrame`. With g_bufferRingNoOverwriteVulkan on, a slot of an earlier frame is
+	// waited for (WaitForFrameVulkan) and a slot the GPU cannot finish before this frame is
+	// submitted is spilled; nothing is overwritten and the queue is never drained. Render thread,
+	// while a frame is recording.
+	RingSlotAtCapVulkan ClaimRingSlotAtCapVulkan( BufferRingKindVulkan kind, uint64_t slotFrame );
+
+	// Blocks until the GPU has finished every read of frame `frame`, and returns true; false when
+	// that cannot happen before this frame is submitted: `frame` is the frame being recorded, or
+	// the fence wait failed. A frame that was never submitted, or whose frame slot has been
+	// reused since, counts as finished. Never drains the queue.
+	bool WaitForFrameVulkan( uint64_t frame );
+
+	// The cap events counted since the device was created or the last reset, by kind and event.
+	uint64_t GetBufferRingEventCountVulkan( BufferRingKindVulkan kind, BufferRingEventVulkan event ) const
+	{
+		return m_bufferRingEvents[kind][event];
+	}
+	void ResetBufferRingEventCountsVulkan();
+
+	// Sizes the buffer rings ahead of a load, so their first frames do not grow them:
+	// - `constantSlots`: accepted and ignored. Constant buffers have no ring; the frame's constant
+	//   memory (GetFrameConstantsVulkan) grows by whole blocks and keeps them.
+	// - `vertexSlots`: the slots a renaming vertex/index buffer starts with, for buffers created
+	//   from then on. Clamped to at least 2 and at most the slot cap (vulkanRenameSlotCap) when
+	//   that is 2 or more. 0 keeps the current count; the default is 4.
+	// - `uploadBytes`: each frame slot's upload chunk grows to at least this size now, and a chunk
+	//   that is replaced later is never made smaller. 0 changes nothing.
+	// - `descriptorPools`: each frame slot gets at least this many constant descriptor pools now.
+	//   0 changes nothing.
+	// Holds until the device is destroyed. Main thread, while a frame is recording: a chunk the
+	// recording frame or an earlier one may still read is retired through DestroyLaterVulkan.
+	ALResult ReserveBufferRingsVulkan( uint32_t constantSlots, uint32_t vertexSlots, uint64_t uploadBytes, uint32_t descriptorPools );
+	// The slot count ReserveBufferRingsVulkan set, for Tr2BufferAL.
+	uint32_t GetInitialRenameSlotsVulkan() const
+	{
+		return m_initialRenameSlots;
+	}
+
+	// The pipelines the device creates lazily, on their first draw or dispatch.
+	enum PipelineKindVulkan
+	{
+		PIPELINE_GRAPHICS,
+		PIPELINE_COMPUTE,
+		PIPELINE_KIND_COUNT
+	};
+	// Counts one pipeline of `kind` created, apart for those created in prepare-only mode.
+	void CountPipelineCreationVulkan( PipelineKindVulkan kind, bool prepareOnly )
+	{
+		++m_pipelinesCreated[kind];
+		if( prepareOnly )
+		{
+			++m_pipelinesPrepared[kind];
+		}
+	}
+	// The pipelines of `kind` created since the device was created or the last reset; with
+	// `preparedOnly`, only those created in prepare-only mode.
+	uint64_t GetPipelineCreationCountVulkan( PipelineKindVulkan kind, bool preparedOnly ) const
+	{
+		return preparedOnly ? m_pipelinesPrepared[kind] : m_pipelinesCreated[kind];
+	}
+	void ResetPipelineCreationCountsVulkan();
+	// The graphics pipelines the device holds, whoever created them.
+	size_t GetGraphicsPipelineCountVulkan() const
+	{
+		return m_pipelines.size() + m_pipelinesByKey.size();
+	}
+
+	// The device's minUniformBufferOffsetAlignment, which every constant buffer's place in the
+	// frame's constant memory is aligned to. Never below 16.
 	VkDeviceSize GetUniformBufferOffsetAlignmentVulkan() const;
+
+	// trinity's upscaling contract (Tr2UpscalingAL.h). The primary context owns the one live
+	// technique. Main thread only.
+	// - EnableUpscaling replaces the technique, waiting for the GPU before the old one goes.
+	//   It returns TECHNIQUE_NOT_SUPPORTED for a technique this backend lacks and
+	//   HARDWARE_NOT_SUPPORTED for one this device cannot run; either leaves no technique.
+	//   Called before the device exists, it keeps the request and builds it in CreateDevice.
+	// - A context id stays valid until its context is deleted or the technique is replaced.
+	Tr2UpscalingAL::Result EnableUpscaling( Tr2UpscalingAL::Technique tech, Tr2UpscalingAL::Setting setting, bool framegeneration, uint32_t adapter );
+	Tr2UpscalingContextAL* GetUpscalingContext( uint32_t upscalingContextID ) const;
+	Tr2UpscalingContextAL* CreateUpscalingContext( Tr2UpscalingAL::UpscalingContextParams params, uint32_t existingContext = Tr2UpscalingAL::INVALID_CONTEXT_ID );
+	void DeleteUpscalingContext( uint32_t contextID );
+	Tr2UpscalingAL::UpscalingInfo GetUpscalingInfo( uint32_t upscalingContextID ) const;
+	// Only the techniques this device can run, each with the settings it offers. Every probe
+	// technique is deleted before the call returns.
+	std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>> GetSupportedUpscalingTechniques( uint32_t adapter );
+	void GetUpscalingSetup( Tr2UpscalingAL::Technique& technique, Tr2UpscalingAL::Setting& setting, bool& framegeneration, bool& temporal ) const;
+	void MarkFrameEvent( Tr2RenderContextEnum::FrameEvent frameEvent );
 
 private:
 	Tr2PrimaryRenderContextAL( const Tr2PrimaryRenderContextAL& ) /* = delete */;
@@ -183,15 +482,32 @@ private:
 
 	typedef void( VKAPI_CALL *DestroyFunction )( VkDevice, VkBuffer, const VkAllocationCallbacks* );
 
+	// A handle and its destroy function, or, with no destroy function, a memory range to free.
 	struct PendingDestroy
 	{
 		VkBuffer object;
 		DestroyFunction destroyFunction;
+		TrinityALImpl::MemoryRangeVulkan range;
 	};
+	void RunPendingDestroysVulkan( std::vector<PendingDestroy>& pendingDestroys );
+
+	TrinityALImpl::Tr2MemoryBlocksVulkan m_memoryBlocks;
+	TrinityALImpl::Tr2FrameConstantsVulkan m_frameConstants;
+
+	// AssertRenderThreadVulkan's render thread; 0 before the first device. Atomic because the
+	// threads the check is there to catch read it.
+	std::atomic<CcpThreadId_t> m_renderThread{ CcpThreadId_t() };
+	void NoteRenderThreadVulkan()
+	{
+		m_renderThread.store( CcpGetCurrentThreadId(), std::memory_order_relaxed );
+	}
+	void StopOnWrongThreadVulkan( const char* what, CcpThreadId_t renderThread ) const;
 
 	struct FrameData 
 	{
 		VkCommandBuffer commandBuffer;
+		// The pool commandBuffer comes from, the slot's own.
+		VkCommandPool commandPool = VK_NULL_HANDLE;
 		VkSemaphore imageAvailableSemaphore;
 		VkFence fence;
 		std::vector<PendingDestroy> pendingDestroys;
@@ -229,7 +545,6 @@ private:
 	// have to agree and neither can see the other, so the constant is the agreement.
 	static const VkPipelineStageFlags2 ACQUIRE_WAIT_STAGE = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
 
-	static const uint32_t VIRTUAL_FRAMES = 3;
 	FrameData m_frameData[VIRTUAL_FRAMES];
 	uint32_t m_frameIndex;
 
@@ -238,11 +553,30 @@ private:
 		VkBuffer buffer = VK_NULL_HANDLE;
 		VkDeviceMemory memory = VK_NULL_HANDLE;
 		uint8_t* mapped = nullptr;
+		VkDeviceAddress address = 0; // of byte 0; 0 without acceleration structures
 		VkDeviceSize size = 0;
 		VkDeviceSize used = 0;
 	};
 	UploadChunk m_upload[VIRTUAL_FRAMES];
+	// Both AllocateUploadVulkan: `addressAlignment` 0 aligns the offset to 16 and needs no address.
+	ALResult AllocateUploadChunkVulkan( VkDeviceSize size, VkDeviceSize addressAlignment, VkBuffer& buffer, VkDeviceSize& offset, void*& mapped );
+	// Retires `chunk` (if any) through DestroyLaterVulkan and gives it a fresh, mapped buffer of
+	// `size` bytes.
+	ALResult ReplaceUploadChunkVulkan( UploadChunk& chunk, VkDeviceSize size );
 	void DestroyUploadVulkan();
+
+	// AllocateRtScratchVulkan's arenas. `address` is the buffer's device address, unaligned;
+	// `size` is the bytes from it.
+	struct RtScratchArena
+	{
+		VkBuffer buffer = VK_NULL_HANDLE;
+		VkDeviceMemory memory = VK_NULL_HANDLE;
+		VkDeviceAddress address = 0;
+		VkDeviceSize size = 0;
+		VkDeviceSize used = 0;
+	};
+	RtScratchArena m_rtScratch[VIRTUAL_FRAMES];
+	void DestroyRtScratchVulkan();
 
 	// imageAvailableSemaphore is a binary semaphore signalled by vkAcquireNextImageKHR in
 	// BeginFrame, and BeginFrame immediately records a barrier against the acquired image
@@ -266,10 +600,26 @@ private:
 	// life of the device, unlike m_frameIndex, which cycles 0..VIRTUAL_FRAMES-1.
 	uint64_t m_recordingFrame;
 
-	// Raised by FlushAndSyncVulkan once its vkQueueWaitIdle returns: everything submitted
-	// up to and including that frame is complete, whether or not the frame has reached a
-	// fence yet. Without this a Tr2FenceAL::Wait would return with IsReached still false.
+	// The newest frame known complete because the queue was idle, whether or not its fence has
+	// been polled since.
 	uint64_t m_flushedFrame;
+
+	// How many times FlushAndSyncVulkan has waited for the queue.
+	uint64_t m_flushCount;
+
+	// GetRenderedFrameNumber as of the last RefreshRenderedFrameCacheVulkan, held below the
+	// frame being recorded. What IsRingSlotInUseVulkan compares against.
+	uint64_t m_renderedFrameCache;
+	void RefreshRenderedFrameCacheVulkan();
+
+	uint64_t m_bufferRingEvents[BUFFER_RING_KIND_COUNT][BUFFER_RING_EVENT_COUNT];
+
+	uint64_t m_pipelinesCreated[PIPELINE_KIND_COUNT];
+	uint64_t m_pipelinesPrepared[PIPELINE_KIND_COUNT];
+
+	// ReserveBufferRingsVulkan's sizes.
+	uint32_t m_initialRenameSlots;
+	VkDeviceSize m_uploadReserve;
 
 	ALResult BeginFrame();
 
@@ -311,6 +661,20 @@ private:
 	// SetPresentParameters call, by RebuildSwapChainVulkan( true ).
 	ALResult RecreateSurfaceVulkan();
 
+	// Builds the requested technique on the live device; deletes it when the device cannot run it.
+	Tr2UpscalingAL::Result BuildUpscalingTechniqueVulkan();
+	void DeleteUpscalingTechniqueVulkan();
+
+	struct UpscalingRequest
+	{
+		Tr2UpscalingAL::Technique technique = Tr2UpscalingAL::Technique::NONE;
+		Tr2UpscalingAL::Setting setting = Tr2UpscalingAL::Setting::NATIVE;
+		bool frameGeneration = false;
+		uint32_t adapter = 0;
+	};
+	UpscalingRequest m_upscalingRequest;
+	Tr2UpscalingTechniqueAL* m_upscalingTechnique = nullptr;
+
 	Tr2CapsAL m_caps;
 	VkQueue m_graphicsQueue;
 	VkQueue m_presentQueue;
@@ -326,11 +690,13 @@ private:
 	// be checked against what a rebuild would choose now -- see SwapChainMatchesSurfaceVulkan.
 	VkExtent2D m_swapChainExtent = { 0, 0 };
 	VkSurfaceTransformFlagBitsKHR m_swapChainTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+	VkPresentModeKHR m_swapChainPresentMode = VK_PRESENT_MODE_MAX_ENUM_KHR; // see GetPresentModeVulkan
 
 	// Set when the swapchain has to be thrown away and built again: a present that reported
 	// OUT_OF_DATE (or SUBOPTIMAL when a rebuild would change the swapchain -- Present says
-	// why that qualifier exists), a submit that failed, or SetPresentParameters. Acted on in
-	// BeginFrame, which is the one place that is between frames by construction.
+	// why that qualifier exists), a submit that failed, or a rebuild that met a zero-sized
+	// surface (a minimised window, whether Present or SetPresentParameters asked for it).
+	// Acted on in BeginFrame, which is the one place that is between frames by construction.
 	//
 	// Recovery is deliberately one action for all of those causes. A failed submit leaves
 	// the acquire semaphore signalled with nothing to wait on it, and Vulkan has no
@@ -338,6 +704,10 @@ private:
 	// the sync objects along with the swapchain. Trying to un-signal a semaphore, or to
 	// carry on from a half-submitted frame, is what makes this look like it needs cleverness.
 	bool m_needsSwapChainRebuild;
+
+	// The last RebuildSwapChainVulkan found a zero-sized surface (see
+	// IsPresentationSuspendedVulkan). Set and cleared there, and cleared by CreateDevice.
+	bool m_presentationSuspended = false;
 	uint32_t m_currentImage;
 
 	// One binary semaphore per swapchain image, NOT per virtual frame. It is signalled by
@@ -355,10 +725,17 @@ private:
 	// VK_ERROR_DEVICE_LOST.
 	std::vector<VkSemaphore> m_finishedRenderingSemaphores;
 
-	VkCommandPool m_commandPool;
-
 	VkBuffer m_zeroBuffer;
 	VkDeviceMemory m_zeroBufferMemory;
+	bool m_dynamicConstantsVulkan = false;
+	uint32_t m_dynamicConstantLimitVulkan = 0;
+	VkBuffer m_constantPlaceholder = VK_NULL_HANDLE;
+	VkDeviceMemory m_constantPlaceholderMemory = VK_NULL_HANDLE;
+	VkDeviceSize m_constantPlaceholderRange = 0;
+	// Reads the setting and its overrides, and logs them with the device's uniform buffer limits.
+	void ChooseDynamicConstantsVulkan();
+	// Creates the placeholder buffer when dynamic constants are on; turns them off if it cannot.
+	void CreateConstantPlaceholderVulkan();
 public:
 	VkDevice m_device;
 	VkPhysicalDevice m_physicalDevice;
@@ -395,6 +772,41 @@ public:
 	// synchronization2's entry points, fetched the same way and for the same reason.
 	PFN_vkCmdPipelineBarrier2 m_vkCmdPipelineBarrier2;
 	PFN_vkQueueSubmit2 m_vkQueueSubmit2;
+
+	// The ray-tracing entry points, fetched with vkGetDeviceProcAddr at device creation for the
+	// same reason as the two pairs above, in the two groups of RaytracingLevelVulkan. All null
+	// unless the device has a ray tracing level, and a level is only enabled when every entry
+	// point of it and of the levels below resolved.
+	struct RaytracingEntryPointsVulkan
+	{
+		// VK_KHR_acceleration_structure, and the buffer addresses its builds read.
+		PFN_vkGetAccelerationStructureBuildSizesKHR getAccelerationStructureBuildSizes = nullptr;
+		PFN_vkCreateAccelerationStructureKHR createAccelerationStructure = nullptr;
+		PFN_vkDestroyAccelerationStructureKHR destroyAccelerationStructure = nullptr;
+		PFN_vkCmdBuildAccelerationStructuresKHR cmdBuildAccelerationStructures = nullptr;
+		PFN_vkGetAccelerationStructureDeviceAddressKHR getAccelerationStructureDeviceAddress = nullptr;
+		PFN_vkGetBufferDeviceAddress getBufferDeviceAddress = nullptr;
+		// VK_KHR_ray_tracing_pipeline.
+		PFN_vkCreateRayTracingPipelinesKHR createRayTracingPipelines = nullptr;
+		PFN_vkGetRayTracingShaderGroupHandlesKHR getRayTracingShaderGroupHandles = nullptr;
+		PFN_vkCmdTraceRaysKHR cmdTraceRays = nullptr;
+
+		bool HasAccelerationStructureEntryPoints() const
+		{
+			return getAccelerationStructureBuildSizes && createAccelerationStructure && destroyAccelerationStructure && cmdBuildAccelerationStructures && getAccelerationStructureDeviceAddress && getBufferDeviceAddress;
+		}
+		bool HasPipelineEntryPoints() const
+		{
+			return createRayTracingPipelines && getRayTracingShaderGroupHandles && cmdTraceRays;
+		}
+	};
+	RaytracingEntryPointsVulkan m_raytracing;
+
+	// Read at device creation when ray tracing is on (zeroed, sType aside, otherwise): the
+	// shader binding table's handle size and alignments, the recursion limit, and the scratch
+	// alignment acceleration structure builds need.
+	VkPhysicalDeviceRayTracingPipelinePropertiesKHR m_rayTracingPipelineProperties = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR };
+	VkPhysicalDeviceAccelerationStructurePropertiesKHR m_accelerationStructureProperties = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR };
 
 	// True when the device was created with VK_KHR_swapchain_mutable_format, which is
 	// what lets the swapchain carry an sRGB view alongside its UNORM one -- the whole
@@ -460,11 +872,21 @@ private:
 
 public:
 
-	// size_t, not unsigned: the key is the size_t composite of two GetHash() results
-	// built in Tr2RenderContextVulkan.cpp's SetPipeline, so a 32-bit key truncated it
-	// on both insert and lookup -- a collision between two different pipelines, not
-	// just a warning. Only ever iterated for destruction, never serialized.
+	// The graphics pipelines found with g_bindingCacheVulkan off, by PipelineKeyHashVulkan of
+	// their full key; two pipelines whose hashes collide share an entry. size_t, not unsigned: a
+	// 32-bit key truncated the hash. Only ever iterated for destruction, never serialized.
 	std::map<size_t, VkPipeline> m_pipelines;
+
+	// The graphics pipelines found with g_bindingCacheVulkan on, by their full key (the render
+	// context's BuildPipelineKeyVulkan), so a hash collision cannot return another pipeline.
+	struct PipelineKeyHashVulkan
+	{
+		size_t operator()( const std::vector<uint8_t>& key ) const
+		{
+			return std::hash<std::string_view>()( std::string_view( reinterpret_cast<const char*>( key.data() ), key.size() ) );
+		}
+	};
+	std::unordered_map<std::vector<uint8_t>, VkPipeline, PipelineKeyHashVulkan> m_pipelinesByKey;
 };
 
 #endif

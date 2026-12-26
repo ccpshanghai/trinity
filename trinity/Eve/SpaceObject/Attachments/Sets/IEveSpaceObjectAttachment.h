@@ -7,6 +7,7 @@
 #include "Tr2LightManager.h"
 #include "Lights/Tr2Light.h"
 #include "Eve/EveUpdateContext.h"
+#include "EveSpaceObjectAttachmentUtils.h"
 
 class Tr2QuadRenderer;
 class TriFrustum;
@@ -42,5 +43,39 @@ virtual void SetShaderOption( const BlueSharedString& name, const BlueSharedStri
 virtual void UpdateLights( const Matrix& parentTransform, const Float4x3* bones, size_t boneCount, float parentStrength, float boosterGain )
 {
 }
+
+// The kind whose minimum pixel diameter (EveUpdateContext::IsAttachmentCulled) applies to this
+// attachment. OTHER is never culled by size.
+virtual EveAttachmentKind GetAttachmentKind() const
+{
+	return EveAttachmentKind::OTHER;
+}
+
+// The owner sets this each time it updates its visibility: true while the owner is drawn smaller
+// than the kind's minimum pixel diameter. A culled attachment adds no lights; the owner leaves out
+// its quads.
+virtual void SetSizeCulled( bool culled )
+{
+}
 }
 ;
+
+// Sets the size culling of each attachment of an owner drawn pixelDiameter pixels across (negative
+// when the size is unknown, which culls nothing) and returns the mask of the culled kinds
+// (EveAttachmentKindBit).
+template <typename AttachmentList>
+uint32_t UpdateAttachmentSizeCulling( const AttachmentList& attachments, const EveUpdateContext& updateContext, float pixelDiameter )
+{
+	uint32_t culledKinds = 0;
+	for( auto& attachment : attachments )
+	{
+		auto kind = attachment->GetAttachmentKind();
+		bool culled = updateContext.IsAttachmentCulled( kind, pixelDiameter );
+		attachment->SetSizeCulled( culled );
+		if( culled )
+		{
+			culledKinds |= EveAttachmentKindBit( kind );
+		}
+	}
+	return culledKinds;
+}

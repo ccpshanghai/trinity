@@ -7,11 +7,35 @@
 #include "EveSOFUtils.h"
 #include "Eve/SpaceObject/EveSpaceObject2.h"
 #include "ITr2Renderable.h"
+#include "Resources/TriTextureRes.h"
 
 bool FileExists( const std::string& path )
 {
 	std::wstring wstrCopy( path.begin(), path.end() );
 	return BePaths->FileExists( wstrCopy );
+}
+
+// A texture variant exists when the file TriTextureRes would open for it does. Under ktx2
+// substitution that is the .ktx2 sibling of the .dds name (an ASTC-only build ships no .dds for
+// such a texture); on desktop the .dds counts as well, on the mobile builds it does not, because
+// nothing there loads one (TRINITY_TEXTURES_KTX2_ONLY). The caller keeps the .dds name. A path with
+// a query string names no file, so it has no variant.
+static bool TextureVariantExists( const std::string& path )
+{
+	std::wstring substituted;
+	if( TriTextureRes::GetSubstituteKtx2ForDds() &&
+		TriTextureRes::SubstituteKtx2ForDdsInPath( std::wstring( path.begin(), path.end() ), substituted ) )
+	{
+#if TRINITY_TEXTURES_KTX2_ONLY
+		return BePaths->FileExists( substituted );
+#else
+		if( BePaths->FileExists( substituted ) )
+		{
+			return true;
+		}
+#endif
+	}
+	return FileExists( path );
 }
 
 // dna syntax
@@ -1000,7 +1024,7 @@ void EveSOFDNA::ModifyTextureResPath( std::string& resPath, std::unordered_map<s
 				}
 				else
 				{
-					auto exists = FileExists( resPathCopy );
+					auto exists = TextureVariantExists( resPathCopy );
 					( *existingFilesCache )[resPathCopy] = exists;
 					if( exists )
 					{
@@ -1008,7 +1032,7 @@ void EveSOFDNA::ModifyTextureResPath( std::string& resPath, std::unordered_map<s
 					}
 				}
 			}
-			else if( FileExists( resPathCopy ) )
+			else if( TextureVariantExists( resPathCopy ) )
 			{
 				resPath = resPathCopy;
 			}

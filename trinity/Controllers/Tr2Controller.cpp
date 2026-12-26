@@ -226,6 +226,19 @@ void Tr2Controller::Stop()
 	m_isActive = false;
 }
 
+void Tr2Controller::ResetForReuse()
+{
+	for( auto& var : m_variables )
+	{
+		var->SetValue( var->GetDefaultValue() );
+	}
+	if( m_isActive )
+	{
+		Stop();
+		Start();
+	}
+}
+
 
 // param normalizedUpdateFrequency : value [0:1] on how freqeuntly the controller should be updating
 void Tr2Controller::Update( float normalizedUpdateFrequency )

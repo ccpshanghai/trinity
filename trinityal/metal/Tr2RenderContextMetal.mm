@@ -832,6 +832,8 @@ ALResult Tr2RenderContextAL::CreateDevice( uint32_t Adapter,
 		m_caps.m_supportsAstcTextures = [device supportsFamily:MTLGPUFamilyApple2];
 		CCP_LOGNOTICE( m_caps.m_supportsAstcTextures ? "Device samples ASTC textures"
 													: "Device does not sample ASTC textures" );
+		m_caps.m_supportsRg11b10StorageImage =
+			[device supportsFamily:MTLGPUFamilyApple3] || [device supportsFamily:MTLGPUFamilyMac2];
 		if( m_caps.m_supportsRaytracing )
 		{
 			CCP_LOGNOTICE( "Device supports raytracing" );
@@ -1608,8 +1610,9 @@ std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>>
 			continue;
 		}
 
-		auto tech = TrinityALImpl::CreateUpscalingTechnique(
-			*this, technique, Tr2UpscalingAL::Setting::NATIVE, false, adapter );
+		// A probe: CreateUpscalingTechnique returns nothing for a technique this device cannot run.
+		std::unique_ptr<Tr2UpscalingTechniqueAL> tech( TrinityALImpl::CreateUpscalingTechnique(
+			*this, technique, Tr2UpscalingAL::Setting::NATIVE, false, adapter ) );
 		if( tech )
 		{
 			uint32_t allSettings = 0;
@@ -1620,12 +1623,6 @@ std::vector<std::tuple<Tr2UpscalingAL::Technique, uint32_t, bool>>
 			}
 
 			supportedTechniques.push_back( { technique, allSettings, tech->SupportsFrameGeneration() } );
-			tech = nullptr;
-		}
-
-		if( tech )
-		{
-			tech = nullptr;
 		}
 	}
 	return supportedTechniques;

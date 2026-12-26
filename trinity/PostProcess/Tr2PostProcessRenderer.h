@@ -136,6 +136,14 @@ public:
 	void SetPostProcessingQuality( PostProcess::Quality quality );
 	static Matrix GetJitter( uint64_t frameIndex, uint32_t renderWidth, uint32_t renderHeight );
 
+	// Makes the next Execute start the temporal history over: the TAA accumulation restarts and the
+	// upscaler dispatch is told to reset. For a switch of the upscaler, whose old history no longer
+	// matches the frame. Main thread.
+	void RequestHistoryReset()
+	{
+		m_historyResetRequested = true;
+	}
+
 private:
 	struct DownsampleData
 	{
@@ -206,6 +214,11 @@ private:
 	void RenderTaa( const Tr2TextureAL& dest, const Tr2TextureAL& velocity, const Tr2TextureAL& opaqueColor, Tr2GpuResourcePool& gpuResourcePool, Tr2RenderContext& renderContext, Tr2PPTaaEffect* taa, Tr2PPDynamicExposureEffect* dynamic_exposure );
 	Tr2EffectPtr m_taaEffect, m_taaCopyEffect;
 	uint32_t m_taaFrameCounter;
+
+	// Set by RequestHistoryReset until an Execute takes it into m_resetHistory, which holds for
+	// that Execute.
+	bool m_historyResetRequested = false;
+	bool m_resetHistory = false;
 
 	// film grain
 	void RenderFilmGrain( const Tr2TextureAL& dest, Tr2RenderContext& renderContext, Tr2PPFilmGrainEffect* filmGrain );

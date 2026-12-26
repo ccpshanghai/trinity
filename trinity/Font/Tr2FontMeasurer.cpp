@@ -88,7 +88,7 @@ struct Tr2FontRenderData
 Tr2FontMeasurer::Tr2FontMeasurer( IRoot* lockobj /*= NULL */ ) :
 	m_renderData( "Tr2FontMeasurer/m_renderData" ),
 	m_committedRenderData( "Tr2FontMeasurer/m_committedRenderData" ),
-	m_fallbackFace( 0 ),
+	m_fallbackGeneration( 0 ),
 	m_vertices( nullptr ),
 	m_indices( nullptr ),
 	m_fontSize( 12 ),
@@ -167,8 +167,97 @@ void Tr2FontMeasurer::Reset()
 
 unsigned int Tr2FontMeasurer::AddText( const std::wstring& text )
 {
+	// Stops at the first L'\0', as before.
+	return AddTextImpl( text.c_str(), std::char_traits<wchar_t>::length( text.c_str() ) );
+}
+
+unsigned int Tr2FontMeasurer::AddCodepoints( const uint32_t* codepoints, uint32_t count )
+{
+	if( !codepoints )
+	{
+		return 0;
+	}
+	return AddTextImpl( codepoints, count );
+}
+
+namespace
+{
+// The bitmap of charCode in face at imgType's size, or null when the face has no glyph for it.
+CharacterBitmap* LookupBitmap( FaceID face, int cmapIndex, FTC_ImageTypeRec& imgType, FT_UInt32 charCode )
+{
+	const FT_UInt glyphIndex = FTC_CMapCache_Lookup( g_fontManager->GetCmCache(), (FTC_FaceID)face, cmapIndex, charCode );
+	if( !glyphIndex )
+	{
+		return nullptr;
+	}
+	CharacterBitmap* characterBitmap = new CharacterBitmap;
+	FT_Error e = FTC_SBitCache_Lookup( g_fontManager->GetSbitCache(), &imgType, glyphIndex, &characterBitmap->sbit, &characterBitmap->node );
+	if( e )
+	{
+		delete characterBitmap;
+		return nullptr;
+	}
+	return characterBitmap;
+}
+}
+
+void Tr2FontMeasurer::SyncFallbackChain()
+{
+	const uint32_t generation = g_fontManager->GetFallbackGeneration();
+	if( generation == m_fallbackGeneration )
+	{
+		return;
+	}
+	if( m_fallbackGeneration != 0 )
+	{
+		// The current face may be the old chain's: look it up again.
+		m_currentFace = 0;
+	}
+	m_fallbackGeneration = generation;
+	m_fallbackFaces.assign( g_fontManager->GetFallbackChain().size(), FallbackFace() );
+}
+
+Tr2FontMeasurer::FallbackFace* Tr2FontMeasurer::OpenFallbackFace( size_t index, const char* fn )
+{
+	FallbackFace& fb = m_fallbackFaces[index];
+	if( !fb.tried )
+	{
+		fb.tried = true;
+		const char* font = g_fontManager->GetFallbackChain()[index].c_str();
+		fb.face = g_fontManager->GetFaceID( font );
+		FT_Face ftFace = g_fontManager->LookupFace( fb.face );
+		if( !ftFace )
+		{
+			CCP_LOGERR( "%s: fallback font %s not found - check your installation", fn, font );
+			return nullptr;
+		}
+		fb.opened = true;
+		fb.cmapIndex = FT_Get_Charmap_Index( ftFace->charmap );
+		fb.imgType.face_id = (FTC_FaceID)fb.face;
+		fb.imgType.flags = g_fontManager->GetLoadFlag();
+	}
+	if( !fb.opened )
+	{
+		return nullptr;
+	}
+	// The measurer's size can change between AddText calls (SetFontSize), so the size is set on
+	// every use: a fallback glyph is drawn and measured at the size of the text it stands in.
+	fb.imgType.width = m_fontSize;
+	fb.imgType.height = m_fontSize;
+	return &fb;
+}
+
+template <typename CharT>
+unsigned int Tr2FontMeasurer::AddTextImpl( const CharT* text, size_t count )
+{
 	TRINITY_STATS_ZONE( __FUNCTION__ );
 
+	SyncFallbackChain();
+	const std::vector<std::string>& chain = g_fontManager->GetFallbackChain();
+
+	// The font tried below: m_font, else chain[chainIndex].
+	constexpr size_t NOT_IN_CHAIN = size_t( -1 );
+	size_t chainIndex = NOT_IN_CHAIN;
 	const char* font;
 
 	if( !m_font.empty() )
@@ -177,7 +266,8 @@ unsigned int Tr2FontMeasurer::AddText( const std::wstring& text )
 	}
 	else
 	{
-		font = TR2_FONT_FALLBACK;
+		chainIndex = 0;
+		font = chain[0].c_str();
 	}
 
 	while( !m_currentFace || !m_currentFtFace )
@@ -187,19 +277,22 @@ unsigned int Tr2FontMeasurer::AddText( const std::wstring& text )
 
 		if( !m_currentFtFace )
 		{
-			if( font == TR2_FONT_FALLBACK )
+			if( chainIndex != NOT_IN_CHAIN )
 			{
-				// We've already tried the fallback, no point in continuing.
-				// If we get here something must be wrong with the installation.
-
 				CCP_LOGERR( "%s: fallback font %s not found - check your installation", __FUNCTION__, font );
-				return 0;
+				if( ++chainIndex == chain.size() )
+				{
+					// Every font of the chain failed: something must be wrong with the installation.
+					return 0;
+				}
 			}
-
-			CCP_LOGERR( "%s: font %s not found", __FUNCTION__, font );
-
-			// Requested font not found, use the fallback instead.
-			font = TR2_FONT_FALLBACK;
+			else
+			{
+				CCP_LOGERR( "%s: font %s not found", __FUNCTION__, font );
+				// Requested font not found, use the fallback chain instead.
+				chainIndex = 0;
+			}
+			font = chain[chainIndex].c_str();
 			m_currentFace = 0;
 			continue;
 		}
@@ -261,12 +354,13 @@ unsigned int Tr2FontMeasurer::AddText( const std::wstring& text )
 	FTC_SBitCache sbitCache = g_fontManager->GetSbitCache();
 
 	int charactersAdded = 0;
-	const wchar_t* curChar = text.c_str();
-	while( *curChar )
+	const CharT* curChar = text;
+	const CharT* const endChar = text + count;
+	while( curChar != endChar && *curChar )
 	{
 		// Character bitmap is only allocated after we've found the glyph index. The
 		// font may not have a glyph for the character we're asking for - in that case
-		// we look for it in the fallback font.
+		// we look for it in the fallback chain.
 		CharacterBitmap* characterBitmap = NULL;
 
 		// Look for the glyph index for current character in the current font
@@ -284,56 +378,22 @@ unsigned int Tr2FontMeasurer::AddText( const std::wstring& text )
 			}
 		}
 
-		if( !characterBitmap )
+		// Current font didn't have the character requested - try the fallback chain, in order
+		for( size_t i = 0; !characterBitmap && i < chain.size(); ++i )
 		{
-			// Current font didn't have the character requested - try the fallback font
-			if( !m_fallbackFace )
+			if( FallbackFace* fb = OpenFallbackFace( i, __FUNCTION__ ) )
 			{
-				// Set up for handling fall back for characters not in the current font
-				m_fallbackFace = g_fontManager->GetFaceID( TR2_FONT_FALLBACK );
-				m_ftFallbackFace = g_fontManager->LookupFace( m_fallbackFace );
-
-				if( !m_ftFallbackFace )
-				{
-					CCP_LOGERR( "%s: fallback font %s not found - check your installation", __FUNCTION__, TR2_FONT_FALLBACK );
-					break;
-				}
-
-				m_fallbackCmapIndex = FT_Get_Charmap_Index( m_ftFallbackFace->charmap );
-
-				m_imgTypeFallback.face_id = (FTC_FaceID)m_fallbackFace;
-				m_imgTypeFallback.flags = g_fontManager->GetLoadFlag();
-				m_imgTypeFallback.width = m_fontSize;
-				m_imgTypeFallback.height = m_fontSize;
-			}
-
-			glyphIndex = FTC_CMapCache_Lookup( cmCache, (FTC_FaceID)m_fallbackFace, m_fallbackCmapIndex, *curChar );
-			if( glyphIndex )
-			{
-				characterBitmap = new CharacterBitmap;
-				FT_Error e = FTC_SBitCache_Lookup( sbitCache, &m_imgTypeFallback, glyphIndex, &characterBitmap->sbit, &characterBitmap->node );
-				if( e )
-				{
-					delete characterBitmap;
-					characterBitmap = NULL;
-				}
+				characterBitmap = LookupBitmap( fb->face, fb->cmapIndex, fb->imgType, *curChar );
 			}
 		}
 
-		if( !characterBitmap )
+		// No face has a glyph for curChar: charcode 0x25a1, a white box (ArialUni has one), from
+		// the first chain face that has it stands in
+		for( size_t i = 0; !characterBitmap && i < chain.size(); ++i )
 		{
-			// Neither current font nor fallback font has a glyph for curChar
-			// Charcode 0x25a1 is a white box in ArialUni - use that instead
-			glyphIndex = FTC_CMapCache_Lookup( cmCache, (FTC_FaceID)m_fallbackFace, m_fallbackCmapIndex, 0x25a1 );
-			if( glyphIndex )
+			if( FallbackFace* fb = OpenFallbackFace( i, __FUNCTION__ ) )
 			{
-				characterBitmap = new CharacterBitmap;
-				FT_Error e = FTC_SBitCache_Lookup( sbitCache, &m_imgTypeFallback, glyphIndex, &characterBitmap->sbit, &characterBitmap->node );
-				if( e )
-				{
-					delete characterBitmap;
-					characterBitmap = NULL;
-				}
+				characterBitmap = LookupBitmap( fb->face, fb->cmapIndex, fb->imgType, 0x25a1 );
 			}
 		}
 
@@ -345,7 +405,7 @@ unsigned int Tr2FontMeasurer::AddText( const std::wstring& text )
 
 		CCP_ASSERT( characterBitmap );
 
-		characterBitmap->charCode = *curChar;
+		characterBitmap->charCode = wchar_t( *curChar ); // written, never read
 
 		int newCursorX = m_cursorX;
 		newCursorX += characterBitmap->sbit->xadvance;
@@ -379,6 +439,53 @@ unsigned int Tr2FontMeasurer::AddText( const std::wstring& text )
 	}
 
 	return charactersAdded;
+}
+
+uint32_t Tr2FontMeasurer::GetPendingAdvances( float* out, uint32_t cap ) const
+{
+	if( !out || m_renderData.empty() )
+	{
+		return 0;
+	}
+	const Tr2FontRenderData* data = m_renderData.back();
+	uint32_t n = 0;
+	for( const CharacterBitmap* cb = data->sbits.get(); cb && n < cap; cb = cb->next.get() )
+	{
+		out[n++] = float( cb->sbit->xadvance + m_letterSpace );
+	}
+	return n;
+}
+
+bool Tr2FontMeasurer::GetFontMetrics( int& ascender, int& descender ) const
+{
+	FaceID face = m_font.empty() ? 0 : g_fontManager->GetFaceID( m_font.c_str() );
+	if( !face || !g_fontManager->LookupFace( face ) )
+	{
+		face = g_fontManager->FirstFallbackFace();
+		if( !face )
+		{
+			return false;
+		}
+	}
+	FT_Size_Metrics metrics = g_fontManager->LookupMetrics( face, m_fontSize, m_fontSize );
+	ascender = int( metrics.ascender >> 6 );
+	descender = int( metrics.descender >> 6 );
+	return true;
+}
+
+void Tr2FontMeasurer::SetCursorX( int x )
+{
+	m_cursorX = x;
+}
+
+void Tr2FontMeasurer::SetLimit( int limit )
+{
+	m_limit = limit;
+}
+
+void Tr2FontMeasurer::SetLetterSpace( int letterSpace )
+{
+	m_letterSpace = letterSpace;
 }
 
 void Tr2FontMeasurer::CommitText( int shiftX, int shiftY )

@@ -41,6 +41,10 @@ else()
         # The same backend as the Windows Vulkan configuration, minus the two
         # Windows-only feature ports (see vcpkg.json's vulkan feature comment).
         option(BUILD_VULKAN "Build Vulkan." OFF)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # Native desktop Vulkan. The loader is the vulkan-loader port (see the
+        # linux row of the vulkan feature), not Android's OS libvulkan.
+        option(BUILD_VULKAN "Build Vulkan." OFF)
     elseif(APPLE)
         option(BUILD_METAL "Build Metal." OFF)
     endif()
@@ -77,6 +81,12 @@ else()
     # vulkan feature comment.
     if (BUILD_VULKAN AND BUILD_TESTING)
         list(APPEND VCPKG_MANIFEST_FEATURES "vulkan-tests")
+    endif()
+
+    # Arm ASR, the third Vulkan temporal upscaler, is a port outside the default registry.
+    option(WITH_ARM_ASR "Compile the Vulkan backend with Arm ASR upscaling" OFF)
+    if (BUILD_VULKAN AND WITH_ARM_ASR)
+        list(APPEND VCPKG_MANIFEST_FEATURES "arm-asr")
     endif()
 
     if (BUILD_SHADER_COMPILER)

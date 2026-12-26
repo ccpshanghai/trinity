@@ -90,7 +90,6 @@ namespace TrinityALImpl
 	Tr2TextureAL::Tr2TextureAL()
 		:m_owner( nullptr ),
 		m_memory( VK_NULL_HANDLE ),
-		m_storageView( VK_NULL_HANDLE ),
 		m_currentIndex( 0 ),
 		m_cpuUsage( Tr2CpuUsage::NONE ),
 		m_gpuUsage( Tr2GpuUsage::NONE ),
@@ -233,6 +232,7 @@ namespace TrinityALImpl
 
 		VkImage image;
 		VkDeviceMemory memory;
+		const VkFormat imageFormat = GetImageFormatVulkan( desc.GetFormat(), renderContext.m_physicalDevice );
 
 		VkImageCreateFlags imageFlags = srgbFormat != VK_FORMAT_UNDEFINED
 			? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT
@@ -259,7 +259,7 @@ namespace TrinityALImpl
 				// Texture2DArray, so the descriptor's view type matches either way.
 				: desc.GetArraySize() > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
 				: VK_IMAGE_VIEW_TYPE_2D,
-			GetVulkanFormat( desc.GetFormat() ),
+			imageFormat,
 			{
 				VK_COMPONENT_SWIZZLE_IDENTITY,
 				VK_COMPONENT_SWIZZLE_IDENTITY,
@@ -276,7 +276,7 @@ namespace TrinityALImpl
 				// name exactly one aspect (VUID-VkDescriptorImageInfo-imageView-01976).
 				// The attachment views keep both aspects -- they are built separately in
 				// GetAttachmentViewVulkan, where both are required.
-				SampledAspectVulkan( GetVulkanFormat( desc.GetFormat() ) ),
+				SampledAspectVulkan( imageFormat ),
 				0,
 				desc.GetTrueMipCount(),
 				0,
@@ -450,7 +450,7 @@ namespace TrinityALImpl
 		m_gpuUsage = gpuUsage;
 		m_desc = desc;
 		m_msaa = msaa;
-		m_format = GetVulkanFormat( desc.GetFormat() );
+		m_format = imageFormat;
 		m_owner = &renderContext;
 
 		return S_OK;
@@ -463,7 +463,7 @@ namespace TrinityALImpl
 			if( m_memory )
 			{
 				m_owner->DestroyLaterVulkan( m_memory, vkFreeMemory );
-				// Nulled, as Tr2BufferAL::Destroy and Tr2ConstantBufferAL::Destroy do: the
+				// Nulled, as Tr2BufferAL::Destroy does: the
 				// destructor calls Destroy again, and everything else this clears below made
 				// a second pass a no-op -- except the memory, which was queued a second time.
 				// One VkDeviceMemory freed twice at the end of every validated app run on
@@ -485,10 +485,9 @@ namespace TrinityALImpl
 			{
 				m_owner->DestroyLaterVulkan( it->second, vkDestroyImageView );
 			}
-			if( m_storageView != VK_NULL_HANDLE )
+			for( auto it = begin( m_storageViews ); it != end( m_storageViews ); ++it )
 			{
-				m_owner->DestroyLaterVulkan( m_storageView, vkDestroyImageView );
-				m_storageView = VK_NULL_HANDLE;
+				m_owner->DestroyLaterVulkan( it->second, vkDestroyImageView );
 			}
 			if( m_images.size() == 1 )
 			{
@@ -515,6 +514,7 @@ namespace TrinityALImpl
 			m_imageViews.clear();
 			m_srgbImageViews.clear();
 			m_attachmentViews.clear();
+			m_storageViews.clear();
 			m_layouts.clear();
 		}
 		m_currentIndex = 0;
@@ -744,6 +744,8 @@ namespace TrinityALImpl
 		// copy -- the same reasoning Tr2BufferALVulkan.cpp documents for its write paths.
 
 		renderContext.EndRenderPassVulkan();
+		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
 		TransitionVulkan( renderContext.m_commandBuffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL );
 
 		VkBufferImageCopy copy = {
@@ -834,6 +836,8 @@ namespace TrinityALImpl
 		// recorded, and the readback reports ready once that frame has rendered.
 		Tr2RenderContextAL& context = renderContext;
 		context.EndRenderPassVulkan();
+		// Records into the frame: see Tr2PrimaryRenderContextAL::m_frameRecordedWork.
+		m_owner->NoteFrameWorkVulkan( __FUNCTION__ );
 		TransitionVulkan( context.m_commandBuffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL );
 		VkBufferImageCopy copy = {
 			0,
@@ -845,16 +849,16 @@ namespace TrinityALImpl
 		};
 		vkCmdCopyImageToBuffer( context.m_commandBuffer, m_images[m_currentIndex], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy );
 
-		return std::make_shared<Tr2ReadbackAL>( renderContext, buffer, memory, pitch, renderContext.GetRecordingFrameNumber() );
+		return std::make_shared<Tr2ReadbackAL>( renderContext, buffer, memory, pitch );
 	}
 
-	Tr2ReadbackAL::Tr2ReadbackAL( Tr2PrimaryRenderContextAL& owner, VkBuffer buffer, VkDeviceMemory memory, uint32_t rowPitch, uint64_t frameNumber )
+	Tr2ReadbackAL::Tr2ReadbackAL( Tr2PrimaryRenderContextAL& owner, VkBuffer buffer, VkDeviceMemory memory, uint32_t rowPitch )
 		: m_owner( &owner ),
 		m_buffer( buffer ),
 		m_memory( memory ),
 		m_mapped( nullptr ),
 		m_rowPitch( rowPitch ),
-		m_frameNumber( frameNumber )
+		m_copied( owner.GetRecordingPointVulkan() )
 	{
 	}
 
@@ -865,16 +869,26 @@ namespace TrinityALImpl
 
 	bool Tr2ReadbackAL::IsReady( Tr2PrimaryRenderContextAL& renderContext ) const
 	{
-		return renderContext.GetRenderedFrameNumber() >= m_frameNumber;
+		return renderContext.IsFinishedVulkan( m_copied );
 	}
 
 	ALResult Tr2ReadbackAL::Map( const void*& pointer, uint32_t& rowPitch, Tr2PrimaryRenderContextAL& renderContext ) const
 	{
 		pointer = nullptr;
 		rowPitch = 0;
-		if( !IsValid() || !IsReady( renderContext ) )
+		if( !IsValid() )
 		{
 			return E_INVALIDCALL;
+		}
+		if( !IsReady( renderContext ) )
+		{
+			// Waiting here is what dx12 and Metal do. Without an open frame there is nothing to
+			// submit, and FlushAndSyncVulkan must not be called.
+			if( !renderContext.IsRecordingFrameVulkan() )
+			{
+				return E_INVALIDCALL;
+			}
+			CR_RETURN_HR( renderContext.FlushAndSyncVulkan() );
 		}
 		if( !m_mapped )
 		{
@@ -977,12 +991,19 @@ namespace TrinityALImpl
 			return;
 		}
 		vkUnmapMemory( m_owner->m_device, m_mapMemory );
+		CopyFromStagingVulkan( m_mapBuffer, m_mapMemory, m_mapRegion, renderContext );
+		m_mapBuffer = VK_NULL_HANDLE;
+		m_mapMemory = VK_NULL_HANDLE;
+		m_mapIsWrite = false;
+	}
 
+	void Tr2TextureAL::CopyFromStagingVulkan( VkBuffer buffer, VkDeviceMemory memory, const Tr2TextureSubresource& region, Tr2RenderContextAL& renderContext )
+	{
 		VkOffset3D offset;
 		VkExtent3D extent;
 		uint32_t pitch = 0;
 		VkDeviceSize size = 0;
-		DescribeMappedRegion( m_mapRegion, m_desc, offset, extent, pitch, size );
+		DescribeMappedRegion( region, m_desc, offset, extent, pitch, size );
 
 		const VkImageLayout restore = GetLayoutVulkan();
 		renderContext.EndRenderPassVulkan();
@@ -993,11 +1014,11 @@ namespace TrinityALImpl
 			0,
 			0,
 			0,
-			{ GetAspectMaskVulkan( m_format ), m_mapRegion.m_startMipLevel, m_mapRegion.m_startFace, 1 },
+			{ GetAspectMaskVulkan( m_format ), region.m_startMipLevel, region.m_startFace, 1 },
 			offset,
 			extent
 		};
-		vkCmdCopyBufferToImage( renderContext.m_commandBuffer, m_mapBuffer, m_images[m_currentIndex], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy );
+		vkCmdCopyBufferToImage( renderContext.m_commandBuffer, buffer, m_images[m_currentIndex], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy );
 
 		// Back to where it was, so that a texture being sampled every frame does not have
 		// to wait for SetPass to notice. UNDEFINED means it had never been used, and
@@ -1007,11 +1028,103 @@ namespace TrinityALImpl
 			TransitionVulkan( renderContext.m_commandBuffer, restore );
 		}
 
-		m_owner->DestroyLaterVulkan( m_mapBuffer, &vkDestroyBuffer );
-		m_owner->DestroyLaterVulkan( m_mapMemory, &vkFreeMemory );
-		m_mapBuffer = VK_NULL_HANDLE;
-		m_mapMemory = VK_NULL_HANDLE;
-		m_mapIsWrite = false;
+		m_owner->DestroyLaterVulkan( buffer, &vkDestroyBuffer );
+		m_owner->DestroyLaterVulkan( memory, &vkFreeMemory );
+	}
+
+	ALResult Tr2TextureAL::UpdateSubresource( const Tr2TextureSubresource& region, const void* source, uint32_t pitch, uint32_t slicePitch, Tr2RenderContextAL& renderContext )
+	{
+		// The same refusals as the other backends: a WRITE_OFTEN texture is written through
+		// MapForWriting, and an immutable one not at all.
+		if( HasFlag( m_cpuUsage, Tr2CpuUsage::WRITE_OFTEN ) )
+		{
+			return E_INVALIDCALL;
+		}
+		if( !HasFlag( m_cpuUsage, Tr2CpuUsage::WRITE ) && !IsWritable( m_gpuUsage ) )
+		{
+			return E_INVALIDCALL;
+		}
+		if( !IsValid() || !m_owner || m_currentIndex >= m_images.size() )
+		{
+			return E_INVALIDCALL;
+		}
+		if( !source || !region.IsValidForBitmap( m_desc ) || !region.IsSingleSubresource() )
+		{
+			return E_INVALIDARG;
+		}
+
+		const Tr2RenderContextEnum::PixelFormat format = m_desc.GetFormat();
+		const bool isCompressed = Tr2RenderContextEnum::IsCompressedFormat( format );
+		const uint32_t blockWidth = isCompressed ? Tr2RenderContextEnum::GetBlockWidth( format ) : 1u;
+		const uint32_t blockHeight = isCompressed ? Tr2RenderContextEnum::GetBlockHeight( format ) : 1u;
+		if( isCompressed && region.HasBox() )
+		{
+			// vkCmdCopyBufferToImage addresses whole blocks: the image offset has to be a multiple
+			// of the block extent, and the copy extent one too unless it reaches the mip's edge.
+			const uint32_t mipWidth = m_desc.GetMipWidth( region.m_startMipLevel );
+			const uint32_t mipHeight = m_desc.GetMipHeight( region.m_startMipLevel );
+			if( region.m_box.left % blockWidth || region.m_box.top % blockHeight
+				|| ( region.m_box.right % blockWidth && region.m_box.right != mipWidth )
+				|| ( region.m_box.bottom % blockHeight && region.m_box.bottom != mipHeight ) )
+			{
+				return E_INVALIDARG;
+			}
+		}
+
+		VkOffset3D offset;
+		VkExtent3D extent;
+		uint32_t stagingPitch = 0;
+		VkDeviceSize size = 0;
+		DescribeMappedRegion( region, m_desc, offset, extent, stagingPitch, size );
+		if( size == 0 )
+		{
+			return S_OK;
+		}
+
+		const uint32_t rows = Tr2RenderContextEnum::GetBlockCount( extent.height, blockHeight );
+		if( ( rows > 1 && pitch < stagingPitch ) || ( extent.depth > 1 && slicePitch < uint64_t( pitch ) * rows ) )
+		{
+			return E_INVALIDARG;
+		}
+
+		VkBuffer buffer = VK_NULL_HANDLE;
+		VkDeviceMemory memory = VK_NULL_HANDLE;
+		CR_RETURN_HR( CreateBuffer(
+			buffer,
+			memory,
+			size_t( size ),
+			VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+			VkMemoryPropertyFlagBits( VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ),
+			*m_owner ) );
+
+		void* mapped = nullptr;
+		const ALResult mappedResult = Vk2Al( vkMapMemory( m_owner->m_device, memory, 0, VK_WHOLE_SIZE, 0, &mapped ) );
+		if( FAILED( mappedResult ) )
+		{
+			m_owner->DestroyLaterVulkan( buffer, &vkDestroyBuffer );
+			m_owner->DestroyLaterVulkan( memory, &vkFreeMemory );
+			return mappedResult;
+		}
+
+		// Row by row, because the source rows are `pitch` apart and the staging buffer is
+		// tightly packed. HOST_COHERENT, so no flush.
+		uint8_t* destination = static_cast<uint8_t*>( mapped );
+		const uint8_t* slice = static_cast<const uint8_t*>( source );
+		for( uint32_t z = 0; z < extent.depth; ++z )
+		{
+			const uint8_t* row = slice;
+			for( uint32_t y = 0; y < rows; ++y )
+			{
+				memcpy( destination, row, stagingPitch );
+				destination += stagingPitch;
+				row += pitch;
+			}
+			slice += slicePitch;
+		}
+		vkUnmapMemory( m_owner->m_device, memory );
+
+		CopyFromStagingVulkan( buffer, memory, region, renderContext );
+		return S_OK;
 	}
 
 	ALResult Tr2TextureAL::CopySubresourceRegion( const Tr2TextureSubresource& destSubresource, Tr2TextureAL& source, const Tr2TextureSubresource& sourceSubresource, Tr2RenderContextAL& renderContext )
@@ -1028,6 +1141,10 @@ namespace TrinityALImpl
 		if( m_currentIndex >= m_images.size() || source.m_currentIndex >= source.m_images.size() )
 		{
 			return E_INVALIDCALL;
+		}
+		if( renderContext.IsPrepareOnlyVulkan() )
+		{
+			return S_OK;
 		}
 
 		VkOffset3D srcOffset, dstOffset;
@@ -1139,6 +1256,10 @@ namespace TrinityALImpl
 			return destination.CopySubresourceRegion( Tr2TextureSubresource(), *this, Tr2TextureSubresource(), renderContext );
 		}
 
+		if( renderContext.IsPrepareOnlyVulkan() )
+		{
+			return S_OK;
+		}
 		if( !IsValid() || !destination.IsValid() || !m_owner )
 		{
 			return E_INVALIDCALL;
@@ -1181,6 +1302,10 @@ namespace TrinityALImpl
 		if( !IsValid() || !m_owner || m_currentIndex >= m_images.size() )
 		{
 			return E_INVALIDCALL;
+		}
+		if( renderContext.IsPrepareOnlyVulkan() )
+		{
+			return S_OK;
 		}
 		const uint32_t mipCount = m_desc.GetTrueMipCount();
 		if( mipCount <= 1 )
@@ -1482,24 +1607,33 @@ namespace TrinityALImpl
 		return view;
 	}
 
-	VkImageView Tr2TextureAL::GetStorageViewVulkan()
+	VkImageView Tr2TextureAL::GetStorageViewVulkan( uint32_t mip )
 	{
-		if( m_desc.GetType() != Tr2RenderContextEnum::TEX_TYPE_CUBE )
+		if( m_currentIndex >= m_images.size() || mip >= m_desc.GetTrueMipCount() )
+		{
+			return VK_NULL_HANDLE;
+		}
+		const bool cube = m_desc.GetType() == Tr2RenderContextEnum::TEX_TYPE_CUBE;
+		if( !cube && m_desc.GetTrueMipCount() == 1 )
 		{
 			return m_imageViews[m_currentIndex];
 		}
-		if( m_storageView != VK_NULL_HANDLE )
+		const uint32_t key = ( m_currentIndex << 16 ) | mip;
+		auto found = m_storageViews.find( key );
+		if( found != m_storageViews.end() )
 		{
-			return m_storageView;
+			return found->second;
 		}
-		// The shader-resource view's extent -- every level, every layer -- with the one
-		// difference a storage descriptor of a cube needs: 2D_ARRAY, six layers, not CUBE.
+		// The shader-resource view's layers and type, one level: base mip `mip`, levelCount 1.
+		// A cube is 2D_ARRAY over its six layers, not CUBE (see the header).
 		VkImageViewCreateInfo createInfo = {
 			VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
 			nullptr,
 			0,
 			m_images[m_currentIndex],
-			VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+			m_desc.GetType() == Tr2RenderContextEnum::TEX_TYPE_3D ? VK_IMAGE_VIEW_TYPE_3D
+				: cube || m_desc.GetArraySize() > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
+				: VK_IMAGE_VIEW_TYPE_2D,
 			m_format,
 			{
 				VK_COMPONENT_SWIZZLE_IDENTITY,
@@ -1509,18 +1643,19 @@ namespace TrinityALImpl
 			},
 			{
 				GetAspectMaskVulkan( m_format ),
-				0,
-				VK_REMAINING_MIP_LEVELS,
+				mip,
+				1,
 				0,
 				VK_REMAINING_ARRAY_LAYERS
 			}
 		};
-		if( FAILED( Vk2Al( vkCreateImageView( m_owner->m_device, &createInfo, nullptr, &m_storageView ) ) ) )
+		VkImageView view = VK_NULL_HANDLE;
+		if( FAILED( Vk2Al( vkCreateImageView( m_owner->m_device, &createInfo, nullptr, &view ) ) ) )
 		{
-			m_storageView = VK_NULL_HANDLE;
-			return m_imageViews[m_currentIndex];
+			return VK_NULL_HANDLE;
 		}
-		return m_storageView;
+		m_storageViews[key] = view;
+		return view;
 	}
 
 	uint32_t Tr2TextureAL::GetSrvIndexInHeap( Tr2RenderContextEnum::ColorSpace ) const

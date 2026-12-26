@@ -181,6 +181,10 @@ private:
 	int m_primitiveCount;
 	Tr2BufferAL m_indexBuffer;
 	void CreateIndexBuffer();
+	bool NeedsIndexUpdate() const;
+	// Builds the index buffer once its geometry is loaded. Main thread only: it uses the
+	// main render context and the index trees that all pins share.
+	void UpdateIndices();
 
 	int m_rebuildIndices;
 	EveSpherePinIndexTree* m_tree;

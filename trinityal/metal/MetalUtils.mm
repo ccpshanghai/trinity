@@ -174,9 +174,11 @@ void MetalUtils::SetupPixelFormatConversionTable( id<MTLDevice> device )
 	PixelFormatConversionTable[Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_6x6_UNORM_SRGB] = MTLPixelFormatASTC_6x6_sRGB;
 	PixelFormatConversionTable[Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_8x8_UNORM] = MTLPixelFormatASTC_8x8_LDR;
 	PixelFormatConversionTable[Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_8x8_UNORM_SRGB] = MTLPixelFormatASTC_8x8_sRGB;
-	// ASTC HDR: Apple6 (A13) and later sample it; the A14 is Apple7.
+	// ASTC HDR carries BC6H content on GPUs without BC. Apple GPUs sample it from Apple6 (A13) on,
+	// and the iOS simulator and Apple silicon Macs create it.
 	PixelFormatConversionTable[Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_4x4_SFLOAT] = MTLPixelFormatASTC_4x4_HDR;
 	PixelFormatConversionTable[Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_6x6_SFLOAT] = MTLPixelFormatASTC_6x6_HDR;
+	PixelFormatConversionTable[Tr2RenderContextEnum::PIXEL_FORMAT_ASTC_8x8_SFLOAT] = MTLPixelFormatASTC_8x8_HDR;
 }
 
 MTLPixelFormat MetalUtils::GetMTLPixelFormat( Tr2RenderContextEnum::PixelFormat pixelFormat )
@@ -459,6 +461,19 @@ ConstantBufferAllocator::Entry ConstantBufferAllocator::Allocate( const void* da
 		{
 			auto pageIndex = offset >> 32;
 			++pageIndex;
+			if( pageIndex >= MAX_PAGE_COUNT )
+			{
+				// Every page is taken within one frame. Starting the last page again overwrites
+				// constants of this frame, which draws wrong but stays inside the pages.
+				static bool s_logged = false;
+				if( !s_logged )
+				{
+					CCP_AL_LOGERR( "Metal constant buffer: %u pages of %u bytes are full within one frame; the last page is reused",
+								   unsigned( MAX_PAGE_COUNT ), unsigned( CONST_PAGE_SIZE ) );
+					s_logged = true;
+				}
+				pageIndex = MAX_PAGE_COUNT - 1;
+			}
 			if( !m_pages[pageIndex] )
 			{
 				CreatePage( uint32_t( pageIndex ) );

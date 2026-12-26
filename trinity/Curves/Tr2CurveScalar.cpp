@@ -94,6 +94,13 @@ void Tr2CurveScalar::SetName( const char* name )
 }
 
 // --------------------------------------------------------------------------------
+void Tr2CurveScalar::ResetForReuse()
+{
+	m_currentValue = 0.f;
+	m_lastSegment = 0;
+}
+
+// --------------------------------------------------------------------------------
 void Tr2CurveScalar::UpdateValue( double time )
 {
 	m_currentValue = GetValue( time );

@@ -9,6 +9,7 @@
 
 #include "../include/Tr2TextureAL.h"
 #include "../Tr2HalHelperStructures.h"
+#include "RecordingPointVulkan.h"
 
 class Tr2RenderContextAL;
 
@@ -21,13 +22,14 @@ namespace TrinityALImpl
 {
 	// Upstream #96's asynchronous texture readback. CreateReadback records a copy of the region
 	// into a host-visible buffer on the frame being recorded and returns at once; the copy is
-	// ready once GetRenderedFrameNumber reaches that frame, and Map hands out the pointer.
-	// Same shape as Tr2ReadbackAL in the Metal backend. The engine uses it for picking
-	// (EveSpaceScene), where a stall per click is what MapForReading would cost.
+	// ready once that frame has rendered or a FlushAndSyncVulkan has run it. Map hands out the
+	// pointer. On a readback that is not ready it submits the frame and waits, so a caller that
+	// must not stall asks IsReady first. EveSpaceScene's immediate picks map at once and its
+	// async picks wait for IsReady.
 	class Tr2ReadbackAL : public Tr2DeviceResourceAL<Tr2ReadbackAL>
 	{
 	public:
-		Tr2ReadbackAL( Tr2PrimaryRenderContextAL& owner, VkBuffer buffer, VkDeviceMemory memory, uint32_t rowPitch, uint64_t frameNumber );
+		Tr2ReadbackAL( Tr2PrimaryRenderContextAL& owner, VkBuffer buffer, VkDeviceMemory memory, uint32_t rowPitch );
 		~Tr2ReadbackAL();
 
 		bool IsReady( Tr2PrimaryRenderContextAL& renderContext ) const;
@@ -45,7 +47,7 @@ namespace TrinityALImpl
 		// Mapped on the first Map and kept until Destroy; HOST_COHERENT, so no invalidate.
 		mutable void* m_mapped;
 		uint32_t m_rowPitch;
-		uint64_t m_frameNumber;
+		RecordingPointVulkan m_copied;
 	};
 
 	class Tr2TextureAL : public Tr2DeviceResourceAL<Tr2TextureAL>
@@ -87,10 +89,13 @@ namespace TrinityALImpl
 		ALResult MapForWriting( const Tr2TextureSubresource& region, void*& data, uint32_t& pitch, Tr2RenderContextAL& renderContext );
 		void UnmapForWriting( Tr2RenderContextAL& renderContext );
 
-		ALResult UpdateSubresource( const Tr2TextureSubresource& region, const void* source, uint32_t pitch, uint32_t slicePitch, Tr2RenderContextAL& renderContext )
-		{
-			return E_NOTIMPL;
-		}
+		// Records an upload of `source` into one mip of one face or array layer, through a
+		// staging buffer of its own, so it works while a map of the same texture is open.
+		// `pitch` is the byte distance between source rows (block rows for a compressed
+		// format); `slicePitch` the distance between depth slices, read only when the
+		// region is deeper than one slice. A compressed region must start on a block
+		// boundary and end on one or at the mip's edge.
+		ALResult UpdateSubresource( const Tr2TextureSubresource& region, const void* source, uint32_t pitch, uint32_t slicePitch, Tr2RenderContextAL& renderContext );
 		ALResult CopySubresourceRegion( const Tr2TextureSubresource& destSubresource, Tr2TextureAL& source, const Tr2TextureSubresource& sourceSubresource, Tr2RenderContextAL& renderContext );
 		ALResult GenerateMipMaps( Tr2RenderContextAL& renderContext );
 		ALResult Resolve( Tr2TextureAL& destination, Tr2RenderContextAL& renderContext );
@@ -164,13 +169,23 @@ namespace TrinityALImpl
 		// shader-resource view is already the right shape and is returned unchanged.
 		VkImageView GetAttachmentViewVulkan( uint32_t mip, uint32_t layer, bool srgb = false );
 
-		// The storage-image (UAV) view. For every texture but a cube it is the shader-resource
-		// view; a cube's shader-resource view is a CUBE view, and the RWTexture2DArray a compute
-		// shader writes it through needs a 2D_ARRAY view over the same six layers -- the two
-		// dims are not interchangeable in a descriptor (VUID-vkCmdDispatch-viewType-07752, the
-		// reflection probe's `tex_lo_res` on the S23, 2026-09-10). Created on demand, destroyed
-		// with the rest.
-		VkImageView GetStorageViewVulkan();
+		// The storage-image (UAV) view of one mip level: what SetUav( ..., mip ) binds, as dx11
+		// and dx12 bind m_uav[mip] and metal GetUAVMetalTexture( mip ). A storage descriptor
+		// addresses the view's base level only, so a view from level 0 -- the shader-resource
+		// view, which this used to return for every mip -- made every write land in level 0:
+		// the reflection probe's filter wrote its seven roughness levels (tex_out0..6, mips
+		// 1-7) all into mip 0, and rough reflections sampled black (carbon-bind, 2026-11-16).
+		//
+		// One level, every layer, the shader-resource view's type except for a cube: a cube's
+		// shader-resource view is a CUBE view, and the RWTexture2DArray a compute shader writes
+		// it through needs a 2D_ARRAY view over the same six layers -- the two dims are not
+		// interchangeable in a descriptor (VUID-vkCmdDispatch-viewType-07752, the reflection
+		// probe's `tex_lo_res` on the S23, 2026-09-10). A one-level texture that is not a cube
+		// gets its shader-resource view, which is already that shape. Created on demand per
+		// image and mip, destroyed with the rest (Destroy, which every recreation passes
+		// through). VK_NULL_HANDLE for a mip the texture does not have, or if creating the view
+		// failed.
+		VkImageView GetStorageViewVulkan( uint32_t mip );
 		void Describe( Tr2DeviceResourceDescriptionAL& description ) const;
 		ALResult SetName( const char* name );
 		const char* GetName() const;
@@ -179,6 +194,11 @@ namespace TrinityALImpl
 		uint32_t GetUavIndexInHeap( uint32_t mip ) const;
 
 	private:
+		// Records the copy of a tightly packed, already unmapped staging buffer into `region`,
+		// leaving the image in the layout it had (or TRANSFER_DST if it had none). Takes
+		// ownership of the buffer and its memory and destroys them once the frame retires.
+		void CopyFromStagingVulkan( VkBuffer buffer, VkDeviceMemory memory, const Tr2TextureSubresource& region, Tr2RenderContextAL& renderContext );
+
 		std::vector<VkImage> m_images;
 		std::vector<VkImageView> m_imageViews;
 
@@ -192,8 +212,9 @@ namespace TrinityALImpl
 		// GetAttachmentViewVulkan.
 		std::map<uint32_t, VkImageView> m_attachmentViews;
 
-		// GetStorageViewVulkan's, for a cube texture only; VK_NULL_HANDLE otherwise.
-		VkImageView m_storageView;
+		// GetStorageViewVulkan's, keyed by image index and mip packed together. Empty for a
+		// texture never bound as a UAV, and for a one-level texture that is not a cube.
+		std::map<uint32_t, VkImageView> m_storageViews;
 
 		// What SetName was given, kept the way metal keeps it. Tr2GpuResourcePool names every
 		// texture it hands out ("cascadedShadowDepth", "shadowMapResult", ...), so with this

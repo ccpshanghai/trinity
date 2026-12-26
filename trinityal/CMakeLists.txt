@@ -45,6 +45,7 @@ set(PUBLIC_AL_HEADER_FILES
 
 set(_SOURCES
     ALLog.h
+    ALTelemetry.h
     ALResult.cpp
     ALResult.h
     BcDecompress.cpp
@@ -329,6 +330,7 @@ set(_SOURCES
     stub/Tr2VideoAdapterInfoALStub.h
     stub/upscaling/Tr2UpscalingALStub.cpp
     stub/upscaling/Tr2UpscalingALStub.h
+    vulkan/SpirvReflectVulkan.h
     vulkan/Tr2BufferALVulkan.cpp
     vulkan/Tr2BufferALVulkan.h
     vulkan/Tr2CapsALVulkan.h
@@ -337,6 +339,11 @@ set(_SOURCES
     vulkan/Tr2DescriptorPoolGroupsVulkan.cpp
     vulkan/Tr2DescriptorPoolGroupsVulkan.h
     vulkan/Tr2FenceALVulkan.h
+    vulkan/Tr2FrameConstantsVulkan.cpp
+    vulkan/Tr2FrameConstantsVulkan.h
+    vulkan/RecordingPointVulkan.h
+    vulkan/Tr2MemoryBlocksVulkan.cpp
+    vulkan/Tr2MemoryBlocksVulkan.h
     vulkan/Tr2GpuTimerALVulkan.h
     vulkan/Tr2OcclusionQueryALVulkan.h
     vulkan/Tr2PipelineStatsQueryALVulkan.cpp
@@ -349,6 +356,16 @@ set(_SOURCES
     vulkan/Tr2RenderContextVulkan.h
     vulkan/Tr2ResourceBindingsVulkan.cpp
     vulkan/Tr2ResourceBindingsVulkan.h
+    vulkan/Tr2RtBottomLevelAccelerationStructureALVulkan.cpp
+    vulkan/Tr2RtBottomLevelAccelerationStructureALVulkan.h
+    vulkan/Tr2RtPipelineStateALVulkan.cpp
+    vulkan/Tr2RtPipelineStateALVulkan.h
+    vulkan/Tr2RtShaderTableALVulkan.cpp
+    vulkan/Tr2RtShaderTableALVulkan.h
+    vulkan/Tr2RtTopLevelAccelerationStructureALVulkan.cpp
+    vulkan/Tr2RtTopLevelAccelerationStructureALVulkan.h
+    vulkan/Tr2RtUtilitiesVulkan.cpp
+    vulkan/Tr2RtUtilitiesVulkan.h
     vulkan/Tr2SamplerStateALVulkan.cpp
     vulkan/Tr2SamplerStateALVulkan.h
     vulkan/Tr2ShaderALVulkan.cpp
@@ -362,11 +379,22 @@ set(_SOURCES
     vulkan/Tr2VertexLayoutALVulkan.h
     vulkan/Tr2VideoAdapterInfoALVulkan.cpp
     vulkan/Tr2VideoAdapterInfoALVulkan.h
+    vulkan/upscaling/Tr2ArmAsrUpscaling.cpp
+    vulkan/upscaling/Tr2ArmAsrUpscaling.h
+    vulkan/upscaling/Tr2Sgsr2Upscaling.cpp
+    vulkan/upscaling/Tr2Sgsr2Upscaling.h
+    vulkan/upscaling/sgsr2/sgsr2_cs_activate.spv.h
+    vulkan/upscaling/sgsr2/sgsr2_cs_convert.spv.h
+    vulkan/upscaling/sgsr2/sgsr2_cs_upscale.spv.h
+    vulkan/upscaling/sgsr2/sgsr2_fs_convert_ps.spv.h
+    vulkan/upscaling/sgsr2/sgsr2_fs_upscale_ps.spv.h
+    vulkan/upscaling/sgsr2/sgsr2_fullscreen_vs.spv.h
     vulkan/upscaling/Tr2UpscalingALVulkan.cpp
     vulkan/upscaling/Tr2UpscalingALVulkan.h
     vulkan/UtilitiesVulkan.cpp
     vulkan/UtilitiesVulkan.h
     vulkan/VkResult.h
+    vulkan/VmaImpl.cpp
 )
 
 # Ensure that we have a sane file grouping for XCode and VS project files
@@ -559,11 +587,12 @@ if(WIN32)
                                                     GPUOpen::VulkanMemoryAllocator
                                                     Vulkan::Loader
                                                     dxgi)
-        # FSR1's constants for Tr2Fsr1Upscaling.cpp, which builds on Vulkan since
-        # prototype-frame-pacing; header-only. Linked on Android only at first, which left the
-        # Windows Vulkan target without ffx_a.h. No find_package here: the Windows section above
-        # already found it, and its config cannot be loaded twice ("another target with the
-        # same name already exists").
+        # FSR1's constants for Tr2Fsr1Upscaling.cpp, header-only. The DirectX section above finds
+        # the package when it runs, and its config cannot be loaded twice ("another target with
+        # the same name already exists"); with both DirectX backends off nothing has found it yet.
+        if(NOT TARGET AMD::FidelityFX::fsr)
+            find_package(amd-fidelityfx-fsr REQUIRED)
+        endif()
         target_link_libraries(TrinityAL_vulkan PUBLIC AMD::FidelityFX::fsr)
         set_shared_trinityal_properties(vulkan)
     endif()
@@ -601,6 +630,37 @@ elseif(ANDROID)
         target_link_libraries(TrinityAL_vulkan PUBLIC games-frame-pacing::swappy_static)
         # FSR1's constants (FsrEasuCon, A_CPU) for Tr2Fsr1Upscaling.cpp, which builds on Vulkan
         # now (prototype-frame-pacing); header-only, as on Metal.
+        find_package(amd-fidelityfx-fsr REQUIRED)
+        target_link_libraries(TrinityAL_vulkan PUBLIC AMD::FidelityFX::fsr)
+        set_shared_trinityal_properties(vulkan)
+    endif()
+
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+
+    if(BUILD_VULKAN)
+
+        # Desktop Wayland. The loader is the vcpkg port (Vulkan::Loader), not
+        # Android's NDK libvulkan and not dxgi. VK_USE_PLATFORM_WAYLAND_KHR
+        # selects the shell-owned {wl_display, wl_surface} surface path.
+        find_package(VulkanHeaders CONFIG REQUIRED)
+        find_package(VulkanMemoryAllocator CONFIG REQUIRED)
+        find_package(VulkanLoader CONFIG REQUIRED)
+        # The distro ships wayland-client.pc, not WaylandConfig.cmake.
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+
+        # The metal .mm files are in _SOURCES for every target; GCC will not
+        # treat them as empty C++. Same exclusion as the Android branch.
+        list(FILTER _SOURCES EXCLUDE REGEX "\\.mm$")
+
+        ccp_add_library(TrinityAL_vulkan STATIC)
+        target_compile_definitions(TrinityAL_vulkan PUBLIC TRINITY_PLATFORM=TRINITY_VULKAN VK_USE_PLATFORM_WAYLAND_KHR)
+        target_link_libraries(TrinityAL_vulkan PUBLIC
+                                                    Vulkan::Headers
+                                                    GPUOpen::VulkanMemoryAllocator
+                                                    Vulkan::Loader
+                                                    PkgConfig::WAYLAND_CLIENT)
+        # FSR1's constants (FsrEasuCon, A_CPU) for Tr2Fsr1Upscaling.cpp; header-only, as on Android.
         find_package(amd-fidelityfx-fsr REQUIRED)
         target_link_libraries(TrinityAL_vulkan PUBLIC AMD::FidelityFX::fsr)
         set_shared_trinityal_properties(vulkan)
@@ -648,6 +708,22 @@ elseif(APPLE)
     endif()
 else()
     message(FATAL_ERROR "Unsupported trinity platform, only stub would be available!")
+endif()
+
+# Arm ASR (Tr2ArmAsrUpscaling.cpp) is compiled in only with the arm-asr manifest feature, which the root
+# CMakeLists requests for WITH_ARM_ASR; without it the technique reports itself unavailable.
+if(TARGET TrinityAL_vulkan AND WITH_ARM_ASR)
+    find_package(arm-asr CONFIG REQUIRED)
+    target_link_libraries(TrinityAL_vulkan PRIVATE arm-asr::arm-asr)
+    target_compile_definitions(TrinityAL_vulkan PRIVATE TRINITY_WITH_ARM_ASR=1)
+endif()
+
+# The Vulkan render context's unlocked state may be used only on the render thread. Builds with asserts
+# always check that; this option also checks it in any other build. A violation stops the process.
+# PUBLIC, because the check is in a header the engine compiles too.
+option(TRINITYAL_CHECK_RENDER_THREAD "Stop the process when the Vulkan render context is used off the render thread" OFF)
+if(TARGET TrinityAL_vulkan AND TRINITYAL_CHECK_RENDER_THREAD)
+    target_compile_definitions(TrinityAL_vulkan PUBLIC TRINITYAL_CHECK_RENDER_THREAD=1)
 endif()
 
 if(BUILD_TESTING)

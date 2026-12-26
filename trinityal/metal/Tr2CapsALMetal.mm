@@ -40,13 +40,14 @@ bool Tr2CapsAL::SupportsAstcTextures() const
 	return m_supportsAstcTextures;
 }
 
-Tr2CapsAL::Tr2CapsAL() : m_supportsRaytracing( false ), m_supportsAstcTextures( false )
+Tr2CapsAL::Tr2CapsAL() : m_supportsRaytracing( false ), m_supportsAstcTextures( false ), m_supportsRg11b10StorageImage( true )
 {
 }
 
 Tr2CapsAL::Tr2CapsAL( const Tr2CapsAL& other ) :
 	m_supportsRaytracing( other.m_supportsRaytracing ),
-	m_supportsAstcTextures( other.m_supportsAstcTextures )
+	m_supportsAstcTextures( other.m_supportsAstcTextures ),
+	m_supportsRg11b10StorageImage( other.m_supportsRg11b10StorageImage )
 {
 }
 
@@ -54,6 +55,7 @@ Tr2CapsAL& Tr2CapsAL::operator=( const Tr2CapsAL& other )
 {
 	m_supportsRaytracing = other.m_supportsRaytracing;
 	m_supportsAstcTextures = other.m_supportsAstcTextures;
+	m_supportsRg11b10StorageImage = other.m_supportsRg11b10StorageImage;
 	return *this;
 }
 
