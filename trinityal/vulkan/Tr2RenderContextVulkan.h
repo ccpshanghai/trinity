@@ -255,7 +255,7 @@ public:
 	// Real, not the stub it was: with this set the depth attachment is bound in
 	// DEPTH_STENCIL_READ_ONLY_OPTIMAL, which is what lets the same depth buffer be
 	// sampled by the very draw that is depth-testing against it -- the only reason a
-	// caller sets this.
+	// caller sets this. RS_ZWRITEENABLE has no effect until it is cleared again.
 	void SetReadOnlyDepth( bool enable ) throw( )
 	{
 		if( m_readOnlyDepth != enable )

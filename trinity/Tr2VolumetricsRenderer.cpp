@@ -676,7 +676,10 @@ Tr2GpuResourcePool::Texture Tr2VolumetricsRenderer::RenderFog(
 	renderContext.SetConstants( m_fogConstantBuffer, Tr2RenderContextEnum::COMPUTE_SHADER, Tr2Renderer::GetPerObjectVSStartRegister() );
 
 
-	Tr2BitmapDimensions dimensions( Tr2RenderContextEnum::TEX_TYPE_3D, Tr2RenderContextEnum::PIXEL_FORMAT_R11G11B10_FLOAT, width, height, depth, 1, 1 );
+	const auto fogFormat = renderContext.GetPrimaryRenderContext().GetCaps().SupportsStorageImage( Tr2RenderContextEnum::PIXEL_FORMAT_R11G11B10_FLOAT )
+		? Tr2RenderContextEnum::PIXEL_FORMAT_R11G11B10_FLOAT
+		: Tr2RenderContextEnum::PIXEL_FORMAT_R16G16B16A16_FLOAT;
+	Tr2BitmapDimensions dimensions( Tr2RenderContextEnum::TEX_TYPE_3D, fogFormat, width, height, depth, 1, 1 );
 	auto fogFroxels = gpuResourcePool.GetTempTexture(
 		"FogFroxels",
 		dimensions,

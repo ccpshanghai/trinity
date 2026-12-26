@@ -1754,9 +1754,9 @@ ALResult Tr2RenderContextAL::SetPass()
 	//
 	// The loadOp/storeOp discipline is unchanged from the render-pass version -- LOAD and
 	// STORE, taken from the same attachment descriptions SetRenderTarget and
-	// SetDepthStencil have always written. On a tiler those ops are where bandwidth goes,
-	// and 1.3 relocates them into VkRenderingAttachmentInfo without changing what they
-	// mean.
+	// SetDepthStencil have always written, except that read-only depth is not stored. On a
+	// tiler those ops are where bandwidth goes, and 1.3 relocates them into
+	// VkRenderingAttachmentInfo without changing what they mean.
 	const uint32_t srgbMask = SrgbWriteMaskVulkan();
 	VkRenderingAttachmentInfo colorAttachments[RENDER_TARGET_COUNT];
 	uint32_t colorAttachmentCount = 0;
