@@ -392,6 +392,30 @@ TEST_F( Compute, CopiesEveryLevelAndFaceOfARange )
 	ExpectEveryMipLevelFilled( *renderContext, halves, 6 );
 }
 
+// The destination can have fewer levels than the range that is copied. Metal went on to levels the
+// destination does not have.
+TEST_F( Compute, CopiesOnlyTheLevelsTheDestinationHas )
+{
+	ENSURE_GPU_OR_SKIP
+	uint8_t bytecode[] = {
+#include INCLUDE_SHADER_CODE( FillTexture.cs )
+	};
+	Tr2TextureAL source;
+	ASSERT_NO_FATAL_FAILURE( FillEveryMipLevel( *renderContext, bytecode, Tr2ShaderRegisterAL::UAV_TEXTURE2D, TEX_TYPE_2D, source ) );
+
+	Tr2TextureAL oneLevel;
+	ASSERT_HRESULT_SUCCEEDED( oneLevel.Create( Tr2BitmapDimensions( TEX_TYPE_2D, PIXEL_FORMAT_R11G11B10_FLOAT, CUBE_SIZE / 2, CUBE_SIZE / 2, 1, 1 ), Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::COPY_DESTINATION, Tr2CpuUsage::READ, *renderContext ) );
+	Tr2TextureSubresource fromTheSecond;
+	fromTheSecond.m_startMipLevel = 1;
+	ASSERT_HRESULT_SUCCEEDED( oneLevel.CopySubresourceRegion( Tr2TextureSubresource(), source, fromTheSecond, *renderContext ) );
+
+	const void* data = nullptr;
+	uint32_t pitch = 0;
+	ASSERT_HRESULT_SUCCEEDED( oneLevel.MapForReading( Tr2TextureSubresource( 0, 0 ), data, pitch, *renderContext ) );
+	EXPECT_EQ( ( 16u << 6 ) | ( 17u << 17 ) | ( 14u << 27 ), *static_cast<const uint32_t*>( data ) );
+	oneLevel.UnmapForReading( *renderContext );
+}
+
 // The reflection probe fills level 0 of a cube and generates the rest. Vulkan did so for the first
 // face only, and the light of the other five directions was missing from every hull.
 TEST_F( Compute, GeneratesTheMipsOfEveryCubeFace )

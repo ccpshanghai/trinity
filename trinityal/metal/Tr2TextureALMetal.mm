@@ -988,7 +988,7 @@ ALResult Tr2TextureAL::CopySubresourceRegion( const Tr2TextureSubresource& destS
 	MetalContext* metalContext = renderContext.GetMetalContext();
 
 	uint32_t slices = src.m_endFace - src.m_startFace;
-	uint32_t mips = src.m_endMipLevel - src.m_startMipLevel;
+	uint32_t mips = std::min( src.GetMipCount(), dst.GetMipCount() );
 
 	for( uint32_t slice = 0; slice < slices; ++slice )
 	{
