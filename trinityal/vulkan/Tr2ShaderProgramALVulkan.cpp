@@ -289,6 +289,8 @@ namespace TrinityALImpl
 	{
 		if( m_owner )
 		{
+			m_owner->DestroyPipelinesOfVulkan( m_pipelineId );
+			m_pipelineId = 0;
 			m_owner->DestroyLaterVulkan( m_resourceLayout, vkDestroyDescriptorSetLayout );
 			m_owner->DestroyLaterVulkan( m_constantLayout, vkDestroyDescriptorSetLayout );
 			m_owner->DestroyLaterVulkan( m_emptyLayout, vkDestroyDescriptorSetLayout );

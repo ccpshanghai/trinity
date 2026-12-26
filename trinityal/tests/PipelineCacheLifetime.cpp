@@ -2,6 +2,9 @@
 
 #include "StdAfx.h"
 #include "WithValidRenderContextFixture.h"
+#if TRINITY_PLATFORM == TRINITY_DIRECTX12
+#include "dx12/Tr2ShaderProgramALDx12.h"
+#endif
 
 using namespace Tr2RenderContextEnum;
 
@@ -156,3 +159,109 @@ TEST_F( PipelineCacheLifetime, ANewProgramIsNotDrawnWithADestroyedOnesPipeline )
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetConstants( Tr2ConstantBufferAL(), VERTEX_SHADER, 0 ) );
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
 }
+
+#if TRINITY_PLATFORM == TRINITY_DIRECTX12 || TRINITY_PLATFORM == TRINITY_VULKAN
+namespace
+{
+size_t CachedPipelines( const Tr2PrimaryRenderContextAL& renderContext )
+{
+#if TRINITY_PLATFORM == TRINITY_DIRECTX12
+	return renderContext.m_pipelineStates.size();
+#else
+	return renderContext.m_pipelines.size();
+#endif
+}
+
+void DestroyProgram( Tr2ShaderProgramAL& program )
+{
+#if TRINITY_PLATFORM == TRINITY_DIRECTX12
+	// The cache holds a reference of its own here, so letting go of this one destroys nothing.
+	program.TrinityALImpl_GetObject()->Destroy();
+#endif
+	program = Tr2ShaderProgramAL();
+}
+}
+
+// The cache kept the pipelines of destroyed programs and vertex layouts until the device went. Both
+// are destroyed here while the frame that draws with them is still being recorded: the picture has
+// to be right, and validation finds a pipeline that is destroyed before the GPU is done with it.
+TEST_F( PipelineCacheLifetime, ADestroyedProgramOrLayoutTakesItsPipelinesAlong )
+{
+	ENSURE_GPU_OR_SKIP
+
+	Tr2ShaderAL vs, ps;
+	ASSERT_HRESULT_SUCCEEDED( CreateStillVS( vs, *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( CreateRedPS( ps, *renderContext ) );
+	Tr2ShaderAL shaders[] = { vs, ps };
+
+	Tr2BufferAL vb;
+	ASSERT_HRESULT_SUCCEEDED( vb.Create( VB_STRIDE, sizeof( VERTICES ) / VB_STRIDE, Tr2GpuUsage::VERTEX_BUFFER,
+		Tr2CpuUsage::NONE, VERTICES, *renderContext ) );
+	Tr2VertexDefinition definition;
+	definition.Add( Tr2VertexDefinition::FLOAT32_3, Tr2VertexDefinition::POSITION );
+
+	Tr2TextureAL rt;
+	ASSERT_HRESULT_SUCCEEDED( rt.Create( Tr2BitmapDimensions( RT_WIDTH, RT_HEIGHT, 1, PIXEL_FORMAT_B8G8R8A8_UNORM ),
+		Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, *renderContext ) );
+
+	for( const bool destroyProgram : { true, false } )
+	{
+#if TRINITY_PLATFORM == TRINITY_DIRECTX12
+		if( !destroyProgram )
+		{
+			// The cache's own reference keeps a layout alive as well, and nothing here can destroy it.
+			break;
+		}
+#endif
+		SCOPED_TRACE( destroyProgram ? "program" : "vertex layout" );
+		Tr2ShaderProgramAL sp;
+		ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 2, *renderContext ) );
+		Tr2VertexLayoutAL vertexLayout;
+		ASSERT_HRESULT_SUCCEEDED( vertexLayout.Create( definition, *renderContext ) );
+		const size_t before = CachedPipelines( *renderContext );
+
+		ASSERT_HRESULT_SUCCEEDED( renderContext->BeginScene() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->PushRenderTarget() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderTarget( rt ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->PushDepthStencil() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetDepthStencil( Tr2TextureAL() ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetViewport( Tr2Viewport( RT_WIDTH, RT_HEIGHT ) ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->Clear( CLEARFLAGS_TARGET, CLEAR_ARGB, 1.0f ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, vb, 0, VB_STRIDE ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetVertexLayout( vertexLayout ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ZENABLE, 0 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_ALPHABLENDENABLE, 0 ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderState( RS_CULLMODE, CULLMODE_NONE ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetTopology( TOP_TRIANGLES ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->DrawPrimitive( 0, 1 ) );
+		EXPECT_EQ( before + 1, CachedPipelines( *renderContext ) );
+
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetVertexLayout( Tr2VertexLayoutAL() ) );
+		if( destroyProgram )
+		{
+			DestroyProgram( sp );
+		}
+		else
+		{
+			vertexLayout = Tr2VertexLayoutAL();
+		}
+		EXPECT_EQ( before, CachedPipelines( *renderContext ) );
+
+		ASSERT_HRESULT_SUCCEEDED( renderContext->PopDepthStencil() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->PopRenderTarget() );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->EndScene() );
+
+		const void* mapped = nullptr;
+		uint32_t pitch = 0;
+		ASSERT_HRESULT_SUCCEEDED( rt.MapForReading( Tr2TextureSubresource( 0 ), mapped, pitch, *renderContext ) );
+		ASSERT_NE( nullptr, mapped );
+		const uint32_t middle = PixelAt( static_cast<const uint8_t*>( mapped ), pitch, RT_WIDTH / 2, RT_HEIGHT - 1 );
+		rt.UnmapForReading( *renderContext );
+		EXPECT_EQ( RED_ARGB, middle );
+	}
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
+}
+#endif

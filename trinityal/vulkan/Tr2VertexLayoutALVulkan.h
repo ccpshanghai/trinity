@@ -17,6 +17,7 @@ namespace TrinityALImpl
 	{
 	public:
 		Tr2VertexLayoutAL();
+		~Tr2VertexLayoutAL();
 
 		ALResult Create( const Tr2VertexDefinition& definition, Tr2PrimaryRenderContextAL& renderContext );
 		bool IsValid() const;
@@ -36,6 +37,7 @@ namespace TrinityALImpl
 		bool m_isValid;
 		// See Tr2ShaderProgramAL::m_pipelineId.
 		uint64_t m_pipelineId = 0;
+		Tr2PrimaryRenderContextAL* m_owner = nullptr;
 
 		// ::-qualified for the same reason as the other impl headers: an unqualified
 		// friend inside namespace TrinityALImpl names a namespace-local phantom on clang.

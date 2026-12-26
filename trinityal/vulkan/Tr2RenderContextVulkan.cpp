@@ -194,9 +194,8 @@ size_t Tr2RenderContextAL::RenderPassSource::GetHash() const
 
 size_t Tr2RenderContextAL::PipelineSource::GetHash() const
 {
-	// The bytes of this struct name the program and the layout by address, and a pipeline
-	// outlives its program in the cache: a new program at a freed address was drawn with the
-	// old one's pipeline. The ids tell them apart. They have the key's upper half to
+	// The bytes of this struct name the program and the layout by address, and a new one can
+	// get a freed one's address. The ids tell them apart. They have the key's upper half to
 	// themselves, because CcpHashFNV1 is 32 bits and the cache compares nothing but the key.
 	const uint64_t ids[] = {
 		m_shaderProgram.m_program ? m_shaderProgram.m_program->m_pipelineId : 0,
@@ -311,6 +310,9 @@ void Tr2RenderContextAL::Destroy() throw( )
 	}
 	ReleaseUpscaling();
 	m_pipelineSource.m_shaderProgram = Tr2ShaderProgramAL();
+	// A layout takes its pipelines out of the owner's cache when it goes, so it cannot wait for
+	// the destructor either.
+	m_pipelineSource.m_layout = Tr2VertexLayoutAL();
 	m_drawUPHelper.Destroy();
 
 	// The bound attachments and the push/pop stacks hold texture references too, and for
@@ -1870,11 +1872,15 @@ ALResult Tr2RenderContextAL::SetPipeline()
 	if( found == m_owner->m_pipelines.end() )
 	{
 		FORWARD_HR( CreatePipeline( pipeline ) );
-		m_owner->m_pipelines[hash] = pipeline;
+		m_owner->m_pipelines[hash] = {
+			pipeline,
+			m_pipelineSource.m_shaderProgram.m_program->m_pipelineId,
+			m_pipelineSource.m_layout.m_layout->m_pipelineId
+		};
 	}
 	else
 	{
-		pipeline = found->second;
+		pipeline = found->second.pipeline;
 	}
 	vkCmdBindPipeline( m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
 

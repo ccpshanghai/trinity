@@ -83,6 +83,10 @@ public:
 		}
 	}
 
+	// A shader program or vertex layout is going, named by its m_pipelineId: its pipelines leave the
+	// cache, and are destroyed once the GPU is done with this frame. dx12 has the same pair of calls.
+	void DestroyPipelinesOfVulkan( uint64_t pipelineId );
+
 	VkBuffer GetZeroBufferVulkan() const;
 
 	// `size` bytes of host-visible, persistently mapped upload memory that stays valid until
@@ -460,11 +464,19 @@ private:
 
 public:
 
+	struct CachedPipeline
+	{
+		VkPipeline pipeline;
+		// The m_pipelineId of the shader program and the vertex layout it was made for.
+		uint64_t programId;
+		uint64_t layoutId;
+	};
+
 	// size_t, not unsigned: the key is the size_t composite of two GetHash() results
 	// built in Tr2RenderContextVulkan.cpp's SetPipeline, so a 32-bit key truncated it
 	// on both insert and lookup -- a collision between two different pipelines, not
 	// just a warning. Only ever iterated for destruction, never serialized.
-	std::map<size_t, VkPipeline> m_pipelines;
+	std::map<size_t, CachedPipeline> m_pipelines;
 };
 
 #endif

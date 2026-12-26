@@ -1128,7 +1128,7 @@ void Tr2PrimaryRenderContextAL::Destroy()
 
 	for( auto it = begin( m_pipelines ); it != end( m_pipelines ); ++it )
 	{
-		vkDestroyPipeline( m_device, it->second, nullptr );
+		vkDestroyPipeline( m_device, it->second.pipeline, nullptr );
 	}
 	m_pipelines.clear();
 
@@ -1764,6 +1764,22 @@ ALResult Tr2PrimaryRenderContextAL::SubmitSetupCommandsVulkan( VkCommandBuffer c
 		vkFreeCommandBuffers( m_device, m_commandPool, 1, &commandBuffer );
 	}
 	return Vk2Al( result );
+}
+
+void Tr2PrimaryRenderContextAL::DestroyPipelinesOfVulkan( uint64_t pipelineId )
+{
+	for( auto it = begin( m_pipelines ); it != end( m_pipelines ); )
+	{
+		if( it->second.programId == pipelineId || it->second.layoutId == pipelineId )
+		{
+			DestroyLaterVulkan( it->second.pipeline, vkDestroyPipeline );
+			it = m_pipelines.erase( it );
+		}
+		else
+		{
+			++it;
+		}
+	}
 }
 
 void Tr2PrimaryRenderContextAL::DestroyZeroImagesVulkan()
