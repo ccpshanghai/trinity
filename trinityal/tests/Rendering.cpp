@@ -4443,4 +4443,40 @@ TEST_F( Rendering, RendersToEveryCubeFace )
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
 }
 
+// Reads the first pixel of one layer, 0xAABBGGRR.
+static void ReadLayer( Tr2PrimaryRenderContextAL& renderContext, Tr2TextureAL& texture, uint32_t layer, uint32_t& pixel )
+{
+	const void* mapped = nullptr;
+	uint32_t pitch = 0;
+	ASSERT_HRESULT_SUCCEEDED( texture.MapForReading( Tr2TextureSubresource( layer, 0 ), mapped, pitch, renderContext ) );
+	memcpy( &pixel, mapped, sizeof( pixel ) );
+	texture.UnmapForReading( renderContext );
+}
+
+// The volumetric fog renders to the four layers of one array.
+TEST_F( Rendering, RendersToEveryArrayLayer )
+{
+	ENSURE_GPU_OR_SKIP
+	const uint32_t LAYERS = 4;
+	Tr2TextureAL array;
+	ASSERT_HRESULT_SUCCEEDED( array.Create( Tr2BitmapDimensions( TEX_TYPE_2D, PIXEL_FORMAT_R8G8B8A8_UNORM, 16, 16, 1, 1, LAYERS ), Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::RENDER_TARGET, Tr2CpuUsage::READ, *renderContext ) );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->BeginScene() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PushRenderTarget() );
+	for( uint32_t layer = 0; layer < LAYERS; ++layer )
+	{
+		ASSERT_HRESULT_SUCCEEDED( renderContext->SetRenderTarget( array, 0, layer ) );
+		ASSERT_HRESULT_SUCCEEDED( renderContext->Clear( CLEARFLAGS_TARGET, 0xff000000 | ( ( layer + 1 ) * 20 * 0x010101 ), 1.0f ) );
+	}
+	ASSERT_HRESULT_SUCCEEDED( renderContext->PopRenderTarget() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->EndScene() );
+
+	for( uint32_t layer = 0; layer < LAYERS; ++layer )
+	{
+		uint32_t pixel = 0;
+		ASSERT_NO_FATAL_FAILURE( ReadLayer( *renderContext, array, layer, pixel ) );
+		EXPECT_EQ( 0xff000000 | ( ( layer + 1 ) * 20 * 0x010101 ), pixel ) << "layer " << layer << " holds 0x" << std::hex << pixel;
+	}
+}
+
 #endif
