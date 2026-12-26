@@ -3222,6 +3222,23 @@ TEST_F( Rendering, CanSampleSrgbTexture )
 TEST_F( Rendering, CanOutputToSrgbTarget )
 {
 	ENSURE_GPU_OR_SKIP
+#if TRINITY_PLATFORM == TRINITY_VULKAN && defined( __ANDROID__ )
+	// An sRGB view of the back buffer needs this extension, which comes from Android's
+	// own Vulkan loader, not from the GPU driver. The device is asked here, not the
+	// backend: an E_NOTIMPL on a device that has the extension is a failure.
+	{
+		uint32_t count = 0;
+		ASSERT_EQ( VK_SUCCESS, vkEnumerateDeviceExtensionProperties( renderContext->m_physicalDevice, nullptr, &count, nullptr ) );
+		std::vector<VkExtensionProperties> extensions( count );
+		ASSERT_EQ( VK_SUCCESS, vkEnumerateDeviceExtensionProperties( renderContext->m_physicalDevice, nullptr, &count, extensions.data() ) );
+		if( std::none_of( extensions.begin(), extensions.end(), []( const VkExtensionProperties& extension ) {
+				return strcmp( extension.extensionName, VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME ) == 0;
+			} ) )
+		{
+			GTEST_SKIP() << "The device has no " << VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME;
+		}
+	}
+#endif
 	Tr2ShaderAL vs;
 	ASSERT_HRESULT_SUCCEEDED( CreateTexCoordAndPositionVS( vs, *renderContext ) );
 
