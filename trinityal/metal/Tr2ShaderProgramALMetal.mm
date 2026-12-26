@@ -30,6 +30,11 @@ Tr2ShaderProgramAL::Tr2ShaderProgramAL() :
 	m_iaInputs.clear();
 }
 
+Tr2ShaderProgramAL::~Tr2ShaderProgramAL()
+{
+	Destroy();
+}
+
 // Like the DX12 implementation we'll do everything here rather than in the shader abstraction.
 ALResult Tr2ShaderProgramAL::Create( ::Tr2ShaderAL* shaders, size_t count, Tr2PrimaryRenderContextAL& renderContext )
 {
@@ -62,7 +67,7 @@ ALResult Tr2ShaderProgramAL::Create( ::Tr2ShaderAL* shaders, size_t count, Tr2Pr
 		return E_INVALIDARG;
 	}
 
-	m_metalContext = renderContext.GetMetalContext();
+	m_metalContext = renderContext.GetMetalContext()->GetWeakReference();
 	for( size_t i = 0; i < count; ++i )
 	{
 		::Tr2ShaderAL* shader = &shaders[i];
@@ -151,7 +156,7 @@ id<MTLFunction> Tr2ShaderProgramAL::CompileShader( const ::Tr2ShaderAL& shader,
 												   NSString* entryFunction,
 												   Tr2PrimaryRenderContextAL& renderContext )
 {
-	id<MTLDevice> mtlDevice = m_metalContext->GetDevice();
+	id<MTLDevice> mtlDevice = renderContext.GetMetalContext()->GetDevice();
 
 	dispatch_data_t shaderData = dispatch_data_create( shader.m_shader->m_bytecode.get(),
 													   shader.m_shader->m_bytecode.size(),
@@ -181,6 +186,11 @@ id<MTLFunction> Tr2ShaderProgramAL::CompileShader( const ::Tr2ShaderAL& shader,
 void Tr2ShaderProgramAL::Destroy()
 {
 	m_isValid = false;
+	if( auto metalContext = m_metalContext.lock() )
+	{
+		metalContext->ReleasePipelinesOf( m_pipelineId );
+	}
+	m_metalContext.reset();
 #if !__has_feature( objc_arc )
 	[m_vertexFunction release];
 	[m_fragmentFunction release];

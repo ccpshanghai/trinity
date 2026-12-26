@@ -89,10 +89,21 @@ public:
 	double GetGpuTimerRate() const;
 
 	id<MTLRenderPipelineState> GetCachedRenderPipelineState( size_t renderPipelineDescriptorHash );
-	void AddRenderPipelineStateToCache( size_t renderPipelineDescriptorHash, id<MTLRenderPipelineState> pipelineState );
+	void AddRenderPipelineStateToCache( size_t renderPipelineDescriptorHash,
+										uint64_t programId,
+										id<MTLRenderPipelineState> pipelineState );
 	id<MTLComputePipelineState> GetCachedComputePipelineState( size_t computePipelineDescriptorHash );
 	void AddComputePipelineStateToCache( size_t computePipelineDescriptorHash,
+										 uint64_t programId,
 										 id<MTLComputePipelineState> pipelineState );
+	// A shader program is going, named by its GetPipelineId: its pipelines leave the caches, and are
+	// released once the GPU is done with this frame. Not while other threads encode: they read the
+	// caches without a lock.
+	void ReleasePipelinesOf( uint64_t programId );
+	size_t GetCachedPipelineCount() const;
+
+	// For what can outlive the context. Empty once the context is gone.
+	std::weak_ptr<MetalContext> GetWeakReference() const;
 
 	uint32_t BeginParallelEncoding( uint32_t requestedEncodersCount );
 	void EndParallelEncoding();
@@ -138,9 +149,20 @@ private:
 	ResourceArrayArgumentBuffer m_resourceHeap;
 
 
-	std::unordered_map<size_t, id<MTLRenderPipelineState>> m_renderPipelineStateMap;
-	std::unordered_map<size_t, id<MTLRenderPipelineState>> m_newRenderPipelineStateMap;
-	std::unordered_map<size_t, id<MTLComputePipelineState>> m_computePipelineStateMap;
+	struct CachedRenderPipeline
+	{
+		id<MTLRenderPipelineState> pipeline;
+		// Tr2ShaderProgramAL::GetPipelineId of the program it was made for, 0 for none.
+		uint64_t programId;
+	};
+	struct CachedComputePipeline
+	{
+		id<MTLComputePipelineState> pipeline;
+		uint64_t programId;
+	};
+	std::unordered_map<size_t, CachedRenderPipeline> m_renderPipelineStateMap;
+	std::unordered_map<size_t, CachedRenderPipeline> m_newRenderPipelineStateMap;
+	std::unordered_map<size_t, CachedComputePipeline> m_computePipelineStateMap;
 	std::mutex m_pipelineCacheMutex;
 
 	std::vector<void*> m_destroyedConstantBuffers;
@@ -151,6 +173,9 @@ private:
 		uint64_t frame;
 	};
 	std::vector<ReleasingItem> m_pendingRelease;
+
+	// Owns nothing; see GetWeakReference.
+	std::shared_ptr<MetalContext> m_self;
 
 	void GenerateDummyTexture();
 	void GenerateDummyBuffer();

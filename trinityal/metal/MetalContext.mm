@@ -25,7 +25,8 @@ MetalContext::MetalContext() :
 	m_gpuTimerRate( 1 ),
 	m_beginCpuTime( 0 ),
 	m_beginGpuTime( 0 ),
-	m_gpuTimerRateMeasured( false )
+	m_gpuTimerRateMeasured( false ),
+	m_self( this, []( MetalContext* ) {} )
 {
 	// MetalUtils' pixel-format table needs the device to query D24S8 support
 	// (spec D7), so the device must exist before MetalUtils does.
@@ -79,6 +80,7 @@ MetalContext::MetalContext() :
 
 MetalContext::~MetalContext()
 {
+	m_self.reset();
 	m_pendingRelease.clear();
 
 	delete m_utils;
@@ -533,7 +535,7 @@ id<MTLRenderPipelineState> MetalContext::GetCachedRenderPipelineState( size_t re
 	auto pipelineStateIt = m_renderPipelineStateMap.find( renderPipelineDescriptorHash );
 	if( pipelineStateIt != m_renderPipelineStateMap.end() )
 	{
-		pipelineState = pipelineStateIt->second;
+		pipelineState = pipelineStateIt->second.pipeline;
 	}
 	else if( IsInParallelEncoding() )
 	{
@@ -541,7 +543,7 @@ id<MTLRenderPipelineState> MetalContext::GetCachedRenderPipelineState( size_t re
 		pipelineStateIt = m_newRenderPipelineStateMap.find( renderPipelineDescriptorHash );
 		if( pipelineStateIt != m_newRenderPipelineStateMap.end() )
 		{
-			pipelineState = pipelineStateIt->second;
+			pipelineState = pipelineStateIt->second.pipeline;
 		}
 		m_pipelineCacheMutex.unlock();
 	}
@@ -549,17 +551,18 @@ id<MTLRenderPipelineState> MetalContext::GetCachedRenderPipelineState( size_t re
 }
 
 void MetalContext::AddRenderPipelineStateToCache( size_t renderPipelineDescriptorHash,
+												  uint64_t programId,
 												  id<MTLRenderPipelineState> pipelineState )
 {
 	if( IsInParallelEncoding() )
 	{
 		m_pipelineCacheMutex.lock();
-		m_newRenderPipelineStateMap.emplace( renderPipelineDescriptorHash, pipelineState );
+		m_newRenderPipelineStateMap.emplace( renderPipelineDescriptorHash, CachedRenderPipeline{ pipelineState, programId } );
 		m_pipelineCacheMutex.unlock();
 	}
 	else
 	{
-		m_renderPipelineStateMap.emplace( renderPipelineDescriptorHash, pipelineState );
+		m_renderPipelineStateMap.emplace( renderPipelineDescriptorHash, CachedRenderPipeline{ pipelineState, programId } );
 	}
 }
 
@@ -570,15 +573,53 @@ id<MTLComputePipelineState> MetalContext::GetCachedComputePipelineState( size_t 
 	auto pipelineStateIt = m_computePipelineStateMap.find( computePipelineDescriptorHash );
 	if( pipelineStateIt != m_computePipelineStateMap.end() )
 	{
-		pipelineState = pipelineStateIt->second;
+		pipelineState = pipelineStateIt->second.pipeline;
 	}
 	return pipelineState;
 }
 
 void MetalContext::AddComputePipelineStateToCache( size_t computePipelineDescriptorHash,
+												   uint64_t programId,
 												   id<MTLComputePipelineState> pipelineState )
 {
-	m_computePipelineStateMap.emplace( computePipelineDescriptorHash, pipelineState );
+	m_computePipelineStateMap.emplace( computePipelineDescriptorHash, CachedComputePipeline{ pipelineState, programId } );
+}
+
+void MetalContext::ReleasePipelinesOf( uint64_t programId )
+{
+	if( programId == 0 )
+	{
+		// No program: the queue's own functions, which stay.
+		return;
+	}
+	auto releaseFrom = [&]( auto& pipelines ) {
+		for( auto it = begin( pipelines ); it != end( pipelines ); )
+		{
+			if( it->second.programId == programId )
+			{
+				ReleaseLater( it->second.pipeline );
+				it = pipelines.erase( it );
+			}
+			else
+			{
+				++it;
+			}
+		}
+	};
+	releaseFrom( m_renderPipelineStateMap );
+	releaseFrom( m_computePipelineStateMap );
+	std::lock_guard<std::mutex> lock( m_pipelineCacheMutex );
+	releaseFrom( m_newRenderPipelineStateMap );
+}
+
+size_t MetalContext::GetCachedPipelineCount() const
+{
+	return m_renderPipelineStateMap.size() + m_computePipelineStateMap.size();
+}
+
+std::weak_ptr<MetalContext> MetalContext::GetWeakReference() const
+{
+	return m_self;
 }
 
 uint32_t MetalContext::BeginParallelEncoding( uint32_t requestedEncodersCount )

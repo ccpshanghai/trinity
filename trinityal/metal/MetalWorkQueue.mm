@@ -1832,7 +1832,7 @@ bool MetalWorkQueue::EmitRenderPipelineState()
 		}
 
 #if METAL_ENABLE_RENDER_STATE_CACHING
-		m_context->AddRenderPipelineStateToCache( hashVal, pipelineState );
+		m_context->AddRenderPipelineStateToCache( hashVal, m_programId, pipelineState );
 #endif
 	}
 
@@ -2029,7 +2029,7 @@ bool MetalWorkQueue::EmitComputePipelineState()
 		}
 
 #if METAL_ENABLE_COMPUTE_STATE_CACHING
-		m_context->AddComputePipelineStateToCache( hashVal, pipelineState );
+		m_context->AddComputePipelineStateToCache( hashVal, m_programId, pipelineState );
 #endif
 	}
 

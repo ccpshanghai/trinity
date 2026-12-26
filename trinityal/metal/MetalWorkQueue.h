@@ -522,8 +522,7 @@ private:
 	id<MTLDepthStencilState> m_depthStencilStateCache[METAL_DEPTHSTENCIL_CACHE_SIZE];
 
 	// Tr2ShaderProgramAL::GetPipelineId of the program the functions below come from. Part of every
-	// pipeline's key: a cached pipeline outlives its functions, and a new function can get a
-	// released one's address.
+	// pipeline's key, because a new function can get a released one's address.
 	uint64_t m_programId;
 	id<MTLFunction> m_vertexFunction;
 	id<MTLFunction> m_fragmentFunction;

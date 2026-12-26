@@ -160,13 +160,15 @@ TEST_F( PipelineCacheLifetime, ANewProgramIsNotDrawnWithADestroyedOnesPipeline )
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
 }
 
-#if TRINITY_PLATFORM == TRINITY_DIRECTX12 || TRINITY_PLATFORM == TRINITY_VULKAN
+#if TRINITY_PLATFORM == TRINITY_DIRECTX12 || TRINITY_PLATFORM == TRINITY_VULKAN || TRINITY_PLATFORM == TRINITY_METAL
 namespace
 {
-size_t CachedPipelines( const Tr2PrimaryRenderContextAL& renderContext )
+size_t CachedPipelines( Tr2PrimaryRenderContextAL& renderContext )
 {
 #if TRINITY_PLATFORM == TRINITY_DIRECTX12
 	return renderContext.m_pipelineStates.size();
+#elif TRINITY_PLATFORM == TRINITY_METAL
+	return renderContext.GetMetalContext()->GetCachedPipelineCount();
 #else
 	return renderContext.m_pipelines.size();
 #endif
@@ -206,10 +208,11 @@ TEST_F( PipelineCacheLifetime, ADestroyedProgramOrLayoutTakesItsPipelinesAlong )
 
 	for( const bool destroyProgram : { true, false } )
 	{
-#if TRINITY_PLATFORM == TRINITY_DIRECTX12
+#if TRINITY_PLATFORM == TRINITY_DIRECTX12 || TRINITY_PLATFORM == TRINITY_METAL
 		if( !destroyProgram )
 		{
-			// The cache's own reference keeps a layout alive as well, and nothing here can destroy it.
+			// DX12: the cache's own reference keeps a layout alive as well, and nothing here can
+			// destroy it. Metal: a pipeline is keyed on what the layout says, and equal ones share it.
 			break;
 		}
 #endif
@@ -264,4 +267,56 @@ TEST_F( PipelineCacheLifetime, ADestroyedProgramOrLayoutTakesItsPipelinesAlong )
 
 	ASSERT_HRESULT_SUCCEEDED( renderContext->SetStreamSource( 0, Tr2BufferAL(), 0, 0 ) );
 }
+
+#if TRINITY_PLATFORM == TRINITY_METAL
+// Metal keeps compute pipelines in a cache of their own, under the same number.
+TEST_F( PipelineCacheLifetime, ADestroyedComputeProgramTakesItsPipelineAlong )
+{
+	ENSURE_GPU_OR_SKIP
+	// The slot of the first UAV on Metal, as in Compute.cpp.
+	const uint32_t UAV_0 = 24;
+
+	uint8_t bytecode[] = {
+#include INCLUDE_SHADER_CODE( FillTexture.cs )
+	};
+	auto signature = Tr2ShaderSignatureAL()
+						 .Add( Tr2ShaderRegisterAL::UAV_TEXTURE2D, UAV_0 )
+						 .Add( Tr2ShaderRegisterAL::CONSTANT_BUFFER, 1 )
+						 .Add( Tr2ShaderThreadGroupSizeAL( 8, 8, 1 ) );
+	Tr2ShaderAL cs;
+	ASSERT_HRESULT_SUCCEEDED( cs.Create( COMPUTE_SHADER, bytecode, signature, "", *renderContext ) );
+	Tr2ShaderAL shaders[] = { cs };
+	Tr2ShaderProgramAL sp;
+	ASSERT_HRESULT_SUCCEEDED( sp.Create( shaders, 1, *renderContext ) );
+
+	Tr2TextureAL texture;
+	ASSERT_HRESULT_SUCCEEDED( texture.Create( Tr2BitmapDimensions( 8, 8, 1, PIXEL_FORMAT_R11G11B10_FLOAT ),
+		Tr2GpuUsage::SHADER_RESOURCE | Tr2GpuUsage::UNORDERED_ACCESS, Tr2CpuUsage::READ, *renderContext ) );
+	const float value[4] = { 1.0f, 2.0f, 0.5f, 1.0f };
+	Tr2ConstantBufferAL constants;
+	ASSERT_HRESULT_SUCCEEDED( constants.Create( sizeof( value ), *renderContext ) );
+	void* data = nullptr;
+	ASSERT_HRESULT_SUCCEEDED( constants.Lock( &data, *renderContext ) );
+	memcpy( data, value, sizeof( value ) );
+	ASSERT_HRESULT_SUCCEEDED( constants.Unlock( *renderContext ) );
+
+	const size_t before = CachedPipelines( *renderContext );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( sp ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetConstants( constants, COMPUTE_SHADER, 1 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetUav( COMPUTE_SHADER, UAV_0, texture ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->RunComputeShader( 1, 1, 1 ) );
+	EXPECT_EQ( before + 1, CachedPipelines( *renderContext ) );
+
+	ASSERT_HRESULT_SUCCEEDED( renderContext->ResetResourceBindings() );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
+	DestroyProgram( sp );
+	EXPECT_EQ( before, CachedPipelines( *renderContext ) );
+
+	const void* mapped = nullptr;
+	uint32_t pitch = 0;
+	ASSERT_HRESULT_SUCCEEDED( texture.MapForReading( Tr2TextureSubresource( 0 ), mapped, pitch, *renderContext ) );
+	EXPECT_EQ( ( 15u << 6 ) | ( 16u << 17 ) | ( 14u << 27 ), *static_cast<const uint32_t*>( mapped ) );
+	texture.UnmapForReading( *renderContext );
+}
+#endif
 #endif
