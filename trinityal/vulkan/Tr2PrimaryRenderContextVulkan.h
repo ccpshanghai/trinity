@@ -872,11 +872,9 @@ private:
 
 public:
 
-	// size_t, not unsigned: the key is the size_t composite of two GetHash() results
-	// built in Tr2RenderContextVulkan.cpp's SetPipeline, so a 32-bit key truncated it
-	// on both insert and lookup -- a collision between two different pipelines, not
-	// just a warning. Only ever iterated for destruction, never serialized. Used with
-	// g_bindingCacheVulkan off; two pipelines whose hashes collide share an entry.
+	// The graphics pipelines found with g_bindingCacheVulkan off, by PipelineKeyHashVulkan of
+	// their full key; two pipelines whose hashes collide share an entry. size_t, not unsigned: a
+	// 32-bit key truncated the hash. Only ever iterated for destruction, never serialized.
 	std::map<size_t, VkPipeline> m_pipelines;
 
 	// The graphics pipelines found with g_bindingCacheVulkan on, by their full key (the render

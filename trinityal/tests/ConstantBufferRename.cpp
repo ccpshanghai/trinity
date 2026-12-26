@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <numeric>
 #include <ostream>
 #include <string>
@@ -708,6 +709,52 @@ TEST_P( ConstantBufferPaths, EveryDrawOfALongFrameReadsItsOwnContents )
 	for( uint32_t i = 0; i < COLUMNS * ROWS; ++i )
 	{
 		cells.Expect( i % COLUMNS, i / COLUMNS, expected( i ), ConstantCells::WHOLE_CELL, "a draw of a long frame" );
+	}
+}
+
+// Programs made and released over and over in one device, which keeps their pipelines. A new program
+// often gets the memory of one that is gone, and must not get its pipeline with it: the pipeline runs
+// the other program's shaders. Each program draws another color from the same constants.
+TEST_P( ConstantBufferPaths, AProgramMadeWhereAnotherWasDrawsWithItsOwnShaders )
+{
+	const uint32_t ROUNDS = 96;
+	const uint32_t argb = MakeTestArgb( 0, 1 );
+	// In an order that does not repeat with the few addresses the allocator goes round, or each
+	// address would see one program only.
+	const auto programOf = []( uint32_t round ) { return ConstantCells::ProgramId( ( round + round / ConstantCells::PROGRAM_COUNT ) % ConstantCells::PROGRAM_COUNT ); };
+	const uint32_t expected[ConstantCells::PROGRAM_COUNT] = { ConstantCells::POSITION_ARGB, argb & 0xffffff00u, argb };
+	ConstantCells cells;
+	ASSERT_HRESULT_SUCCEEDED( cells.Create( ROUNDS, 1, *renderContext ) );
+	Tr2ConstantBufferAL position, color;
+	ASSERT_HRESULT_SUCCEEDED( CreateConstants( position, CellPosition{ ConstantCells::WHOLE_CELL }, *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( color.Create( sizeof( CellLargeColor ), *renderContext ) );
+	ASSERT_HRESULT_SUCCEEDED( WriteLargeColor( color, argb, *renderContext ) );
+
+	std::map<const void*, ConstantCells::ProgramId> drawnFrom;
+	uint32_t reused = 0;
+	ASSERT_HRESULT_SUCCEEDED( cells.Begin( true ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetConstants( position, VERTEX_SHADER, 0 ) );
+	ASSERT_HRESULT_SUCCEEDED( renderContext->SetConstants( color, PIXEL_SHADER, 0 ) );
+	for( uint32_t i = 0; i < ROUNDS; ++i )
+	{
+		const auto program = programOf( i );
+		ASSERT_HRESULT_SUCCEEDED( cells.Recreate( program ) );
+		const auto before = drawnFrom.find( cells.AddressOf( program ) );
+		reused += before != drawnFrom.end() && before->second != program ? 1 : 0;
+		drawnFrom[cells.AddressOf( program )] = program;
+		ASSERT_HRESULT_SUCCEEDED( cells.Use( program ) );
+		ASSERT_HRESULT_SUCCEEDED( cells.Draw( i, 0 ) );
+	}
+	ASSERT_HRESULT_SUCCEEDED( cells.End() );
+
+	ASSERT_HRESULT_SUCCEEDED( cells.Read() );
+	for( uint32_t i = 0; i < ROUNDS; ++i )
+	{
+		cells.Expect( i, 0, expected[programOf( i )], ConstantCells::WHOLE_CELL, "a program made anew" );
+	}
+	if( reused == 0 )
+	{
+		GTEST_SKIP() << "no program got the memory of another one, so this test shows nothing";
 	}
 }
 

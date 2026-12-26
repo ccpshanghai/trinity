@@ -136,15 +136,13 @@ public:
 									   .Add( Tr2ShaderRegisterAL::CONSTANT_BUFFER, 0 );
 		const auto colorInput = Tr2ShaderSignatureAL().Add( Tr2ShaderRegisterAL::CONSTANT_BUFFER, 0 );
 
-		Tr2ShaderAL vs, pixelShaders[PROGRAM_COUNT];
-		FORWARD_HR( vs.Create( VERTEX_SHADER, positionBytecode, positionInput, "", renderContext ) );
-		FORWARD_HR( pixelShaders[POSITION].Create( PIXEL_SHADER, redBytecode, Tr2ShaderSignatureAL(), "", renderContext ) );
-		FORWARD_HR( pixelShaders[POSITION_AND_COLOR].Create( PIXEL_SHADER, colorBytecode, colorInput, "", renderContext ) );
-		FORWARD_HR( pixelShaders[POSITION_AND_LARGE_COLOR].Create( PIXEL_SHADER, largeColorBytecode, colorInput, "", renderContext ) );
+		FORWARD_HR( m_vertexShader.Create( VERTEX_SHADER, positionBytecode, positionInput, "", renderContext ) );
+		FORWARD_HR( m_pixelShaders[POSITION].Create( PIXEL_SHADER, redBytecode, Tr2ShaderSignatureAL(), "", renderContext ) );
+		FORWARD_HR( m_pixelShaders[POSITION_AND_COLOR].Create( PIXEL_SHADER, colorBytecode, colorInput, "", renderContext ) );
+		FORWARD_HR( m_pixelShaders[POSITION_AND_LARGE_COLOR].Create( PIXEL_SHADER, largeColorBytecode, colorInput, "", renderContext ) );
 		for( int i = 0; i < PROGRAM_COUNT; ++i )
 		{
-			Tr2ShaderAL shaders[] = { vs, pixelShaders[i] };
-			FORWARD_HR( m_programs[i].Create( shaders, 2, renderContext ) );
+			FORWARD_HR( CreateProgram( ProgramId( i ) ) );
 		}
 
 		// Covers the whole viewport, whose edges cut off the rest. CellPosition::x of 1 moves its
@@ -191,6 +189,25 @@ public:
 	ALResult Use( ProgramId program )
 	{
 		return m_renderContext->SetShaderProgram( m_programs[program] );
+	}
+
+	// Releases every program and makes this one again from the same shaders, so that it can get the
+	// memory of another. The others cannot be drawn with until they are made again too, and the
+	// render context has no program until Use.
+	ALResult Recreate( ProgramId program )
+	{
+		FORWARD_HR( m_renderContext->SetShaderProgram( Tr2ShaderProgramAL() ) );
+		for( Tr2ShaderProgramAL& old : m_programs )
+		{
+			old = Tr2ShaderProgramAL();
+		}
+		return CreateProgram( program );
+	}
+
+	// Where the program's object is in memory.
+	const void* AddressOf( ProgramId program ) const
+	{
+		return m_programs[program].TrinityALImpl_GetObject();
 	}
 
 	// Fills one cell with the constants bound now.
@@ -240,6 +257,12 @@ private:
 	static constexpr uint32_t CELL_SIZE = 4;
 	static constexpr uint32_t VERTEX_STRIDE = 3 * sizeof( float );
 
+	ALResult CreateProgram( ProgramId program )
+	{
+		Tr2ShaderAL shaders[] = { m_vertexShader, m_pixelShaders[program] };
+		return m_programs[program].Create( shaders, 2, *m_renderContext );
+	}
+
 	uint32_t PixelAt( uint32_t column, uint32_t row, uint32_t x ) const
 	{
 		const size_t y = size_t( row ) * CELL_SIZE + CELL_SIZE / 2;
@@ -249,6 +272,8 @@ private:
 	Tr2PrimaryRenderContextAL* m_renderContext = nullptr;
 	uint32_t m_columns = 0;
 	uint32_t m_rows = 0;
+	Tr2ShaderAL m_vertexShader;
+	Tr2ShaderAL m_pixelShaders[PROGRAM_COUNT];
 	Tr2ShaderProgramAL m_programs[PROGRAM_COUNT];
 	Tr2BufferAL m_vertices;
 	Tr2VertexLayoutAL m_vertexLayout;

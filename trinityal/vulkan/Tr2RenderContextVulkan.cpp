@@ -198,16 +198,6 @@ namespace
 
 }
 
-size_t Tr2RenderContextAL::RenderPassSource::GetHash() const
-{
-	return CcpHashFNV1( this, sizeof( *this ) );
-}
-
-size_t Tr2RenderContextAL::PipelineSource::GetHash() const
-{
-	return CcpHashFNV1( this, sizeof( *this ) );
-}
-
 Tr2RenderContextAL::Tr2RenderContextAL() throw( )
 	:m_dirtyPso( true ),
 	m_dirtyPass( true ),
@@ -1923,8 +1913,6 @@ ALResult Tr2RenderContextAL::SetPipeline()
 		if( g_bindingCacheVulkan )
 		{
 			m_boundPipelineKey = m_pipelineKey;
-			m_boundPipelineProgram = m_pipelineSource.m_shaderProgram;
-			m_boundPipelineLayout = m_pipelineSource.m_layout;
 			m_dirtyPso = false;
 		}
 	}
@@ -1948,8 +1936,22 @@ void Tr2RenderContextAL::BuildPipelineKeyVulkan()
 	m_pipelineKey.resize( sizeof( PipelineSource ) + sizeof( RenderPassSource ) + sizeof( srgbMask ) );
 	uint8_t* key = m_pipelineKey.data();
 	memcpy( key, &m_pipelineSource, sizeof( PipelineSource ) );
-	// A stream the vertex layout does not read is zeroed, for the reason FindOrCreatePipelineVulkan gives.
 	const uint8_t* const sourceBytes = reinterpret_cast<const uint8_t*>( &m_pipelineSource );
+	// The program and the vertex layout go in by id, not by address. A pipeline stays in the
+	// device's cache after its program is gone, and a new program at the same address was handed
+	// the old one's pipeline: another shader, against another descriptor set layout.
+	const auto nameById = [&]( const auto& reference, uint64_t id ) {
+		uint8_t* const bytes = key + size_t( reinterpret_cast<const uint8_t*>( &reference ) - sourceBytes );
+		memset( bytes, 0, sizeof( reference ) );
+		memcpy( bytes, &id, sizeof( id ) );
+	};
+	const auto* const program = m_pipelineSource.m_shaderProgram.m_program.get();
+	const auto* const layout = m_pipelineSource.m_layout.m_layout.get();
+	nameById( m_pipelineSource.m_shaderProgram, program ? program->m_id : 0 );
+	nameById( m_pipelineSource.m_layout, layout ? layout->m_id : 0 );
+	// A stream the vertex layout does not read keeps the stride of whatever draw bound it last,
+	// and CreatePipeline ignores it. Left in the key, it gave one pipeline several keys depending
+	// on the draws before it, so a pipeline created ahead of time was not found by the real draw.
 	for( uint32_t i = usedStreams; i < MAX_VERTEX_STREAMS; ++i )
 	{
 		const size_t offset = size_t( reinterpret_cast<const uint8_t*>( &m_pipelineSource.m_streams[i] ) - sourceBytes );
@@ -1963,12 +1965,12 @@ ALResult Tr2RenderContextAL::FindOrCreatePipelineVulkan( VkPipeline& pipeline, b
 {
 	CCP_STATS_INC( pipelineLookups );
 	Tr2TelemetryZoneAL keyZone( "PipelineKey", __FILE__, __LINE__ );
+	if( !keyBuilt )
+	{
+		BuildPipelineKeyVulkan();
+	}
 	if( g_bindingCacheVulkan )
 	{
-		if( !keyBuilt )
-		{
-			BuildPipelineKeyVulkan();
-		}
 		auto found = m_owner->m_pipelinesByKey.find( m_pipelineKey );
 		if( found != m_owner->m_pipelinesByKey.end() )
 		{
@@ -1981,25 +1983,7 @@ ALResult Tr2RenderContextAL::FindOrCreatePipelineVulkan( VkPipeline& pipeline, b
 		m_owner->CountPipelineCreationVulkan( Tr2PrimaryRenderContextAL::PIPELINE_GRAPHICS, m_prepareOnly );
 		return S_OK;
 	}
-	// A stream the vertex layout does not read keeps the stride of whatever draw bound it last,
-	// and CreatePipeline ignores it. Left in the key, it gave one pipeline several keys depending
-	// on the draws before it, so a pipeline created ahead of time was not found by the real draw.
-	const uint32_t usedStreams = m_pipelineSource.m_layout.m_layout ? m_pipelineSource.m_layout.m_layout->m_streamCount : 0;
-	VkVertexInputBindingDescription unusedStreams[MAX_VERTEX_STREAMS];
-	for( uint32_t i = usedStreams; i < MAX_VERTEX_STREAMS; ++i )
-	{
-		unusedStreams[i] = m_pipelineSource.m_streams[i];
-		m_pipelineSource.m_streams[i] = VkVertexInputBindingDescription();
-	}
-	const size_t pipelineHash = m_pipelineSource.GetHash();
-	for( uint32_t i = usedStreams; i < MAX_VERTEX_STREAMS; ++i )
-	{
-		m_pipelineSource.m_streams[i] = unusedStreams[i];
-	}
-	auto hash = pipelineHash ^ ( m_renderPassSource.GetHash() * 0x9e3779b9u )
-		// The sRGB write mask changes the attachment formats the pipeline is created
-		// against without touching either source struct, so it has to be in the key.
-		^ ( size_t( SrgbWriteMaskVulkan() ) * 0x85ebca6bu );
+	const size_t hash = Tr2PrimaryRenderContextAL::PipelineKeyHashVulkan()( m_pipelineKey );
 	auto found = m_owner->m_pipelines.find( hash );
 	if( found != m_owner->m_pipelines.end() )
 	{
