@@ -68,6 +68,10 @@ namespace TrinityALImpl
 
 		std::vector<VkDescriptorPoolSize> m_poolSizes;
 
+		// Names this program in the device's pipeline cache, whose pipelines outlive it. Set by
+		// every Create; 0 for a program that was never created.
+		uint64_t m_id = 0;
+
 	private:
 		// Set 0 and set 1 layouts from their bindings, and the pipeline layout over them; the
 		// common tail of Create and CreateRtGlobalVulkan.

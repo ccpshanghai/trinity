@@ -459,14 +459,14 @@ private:
 	ALResult CreatePipeline( VkPipeline& pipeline );
 	// The device's pipeline for the current pipeline and attachment state, created and counted
 	// when the device has none yet.
-	// With g_bindingCacheVulkan on, `keyBuilt` says m_pipelineKey already holds the current key.
+	// `keyBuilt` says m_pipelineKey already holds the current key.
 	ALResult FindOrCreatePipelineVulkan( VkPipeline& pipeline, bool keyBuilt = false );
 	// SetPipeline in prepare-only mode: the pipeline is created if missing, and nothing is bound
 	// or recorded.
 	ALResult PreparePipelineVulkan();
 	// Fills m_pipelineKey with the bytes that decide the graphics pipeline: the pipeline source
-	// with the streams the vertex layout does not read zeroed, the attachments, and the sRGB
-	// write mask.
+	// with the streams the vertex layout does not read zeroed and the program and vertex layout
+	// named by their ids, the attachments, and the sRGB write mask.
 	void BuildPipelineKeyVulkan();
 	// Assigns `value` to a pipeline state field and marks the pipeline dirty when it differs,
 	// or always with g_bindingCacheVulkan off.
@@ -507,8 +507,6 @@ private:
 		VkPipelineColorBlendAttachmentState m_attachmentBlend[4];
 
 		VkVertexInputBindingDescription m_streams[MAX_VERTEX_STREAMS];
-
-		size_t GetHash() const;
 	} m_pipelineSource;
 
 	// What vkCmdBindVertexBuffers / vkCmdBindIndexBuffer were last given, and the buffer it
@@ -538,13 +536,11 @@ private:
 	// Still an array of VkAttachmentDescription even though no VkRenderPass is created
 	// from it any more: the struct carries exactly the fields dynamic rendering needs
 	// (format, samples, the four ops, the layouts), SetRenderTarget/SetDepthStencil
-	// already fill it in, and its hash doubles as the attachment half of the pipeline
+	// already fill it in, and its bytes double as the attachment half of the pipeline
 	// key. Slot 0 is the depth attachment, slots 1-4 the colour slots.
 	struct RenderPassSource
 	{
 		VkAttachmentDescription m_rt[5]; //  0 - ds
-
-		size_t GetHash() const;
 	} m_renderPassSource;
 	// BuildPipelineKeyVulkan's output, kept so a lookup allocates nothing.
 	std::vector<uint8_t> m_pipelineKey;
@@ -552,18 +548,12 @@ private:
 	// on; empty when that is not known. A state that changes and changes back marks the
 	// pipeline dirty without changing the key, and then the bound pipeline is kept.
 	std::vector<uint8_t> m_boundPipelineKey;
-	// The program and vertex layout the bound key names by address, held so that neither address
-	// can be reused by another object while the key says it is bound.
-	Tr2ShaderProgramAL m_boundPipelineProgram;
-	Tr2VertexLayoutAL m_boundPipelineLayout;
 	// Marks the pipeline dirty and the bound one unknown: something other than SetPipeline may
 	// have bound another, or the command buffer is new.
 	void ForgetBoundPipelineVulkan()
 	{
 		m_dirtyPso = true;
 		m_boundPipelineKey.clear();
-		m_boundPipelineProgram = Tr2ShaderProgramAL();
-		m_boundPipelineLayout = Tr2VertexLayoutAL();
 	}
 	// The topology in the AL's own terms. m_pipelineSource.m_topology is the translated
 	// VkPrimitiveTopology, and Tr2DrawUPHelper needs the untranslated one to work out how

@@ -9,6 +9,7 @@
 #include <string_view>
 #include <functional>
 #include <algorithm>
+#include <atomic>
 #include "ALResult.h"
 #include "Tr2PrimaryRenderContextVulkan.h"
 
@@ -306,6 +307,12 @@ namespace TrinityALImpl
 	uint64_t HashBytesVulkan( const void* data, size_t size )
 	{
 		return uint64_t( std::hash<std::string_view>()( std::string_view( static_cast<const char*>( data ), size ) ) );
+	}
+
+	uint64_t NewObjectIdVulkan()
+	{
+		static std::atomic<uint64_t> s_lastId( 0 );
+		return ++s_lastId;
 	}
 
 	namespace
